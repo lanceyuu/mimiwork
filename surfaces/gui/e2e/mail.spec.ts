@@ -1,4 +1,5 @@
 import { test, expect } from "./fixtures";
+import { MAIL_THREADS } from "./mail-data";
 import type { Page } from "@playwright/test";
 
 // Mail as a reader: the inbox as conversations, an email shown as it was sent, an
@@ -216,4 +217,30 @@ test("with no mailbox connected, Mail says what to connect and where", async ({ 
 
   await page.getByTestId("mail-open-connectors").click();
   await expect(page.getByTestId("mail-page")).toHaveCount(0);
+});
+
+test("a long inbox scrolls in its own pane, and the window itself has nowhere to scroll to", async ({ page }, testInfo) => {
+  // Every row is unread and has an attachment, so each carries the two labels that only a
+  // screen reader reads out. Those labels once sat outside the list's own scrolling, which
+  // made the whole window as tall as the list: scrolling on past the end of an email then
+  // slid the app up out of its window.
+  const threads = Array.from({ length: 200 }, (_, i) => ({
+    ...MAIL_THREADS[1], key: `x${i}`.padEnd(16, "0"), subject: `Invoice ${i}`, unread: true, has_attachments: true,
+    category: "", summary: "",
+  }));
+  await page.route(/\/v1\/mail\/threads(\?.*)?$/, (route) => route.fulfill({ json: { ok: true, threads } }));
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("nav-mail").click();
+  await expect(page.getByTestId("mail-row")).toHaveCount(200);
+
+  const windowHeight = () => page.evaluate(() => document.documentElement.scrollHeight);
+  expect(await windowHeight()).toBe(900);
+
+  // The list still reaches its last row, by scrolling itself and nothing else.
+  await page.getByTestId("mail-row").last().scrollIntoViewIfNeeded();
+  await expect(page.getByTestId("mail-row").last()).toBeInViewport();
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  expect(await windowHeight()).toBe(900);
+  await page.screenshot({ path: testInfo.outputPath("mail-long-inbox.png") });
 });
