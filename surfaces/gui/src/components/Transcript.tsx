@@ -580,7 +580,7 @@ export function Transcript({ items, onApprove, runTask, unattended, running, sin
                         a.kind === "image" ? (
                           <img key={i} className="msg-img" src={a.data_url} alt={a.name} />
                         ) : (
-                          <span key={i} className="msg-file">📄 {a.name}</span>
+                          <span key={i} className="msg-file"><Icon name="file" size={12} className="inline-block align-[-2px]" /> {a.name}</span>
                         ),
                       )}
                     </div>

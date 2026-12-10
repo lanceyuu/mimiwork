@@ -1,8 +1,10 @@
 import type { TodoItem } from "../types";
+import { Icon } from "./Icon";
 
 export function TodoPanel({ items }: { items: TodoItem[] }) {
   if (!items || items.length === 0) return null;
-  const box = (s: string) => (s === "done" ? "☑" : s === "in_progress" ? "◉" : "☐");
+  const box = (s: string) =>
+    s === "done" ? <Icon name="check" size={12} /> : s === "in_progress" ? "●" : "○";
   return (
     <div className="todo">
       <h4>Tasks</h4>

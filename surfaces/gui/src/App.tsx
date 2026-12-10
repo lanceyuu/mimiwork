@@ -97,9 +97,9 @@ const newId = () =>
   (crypto as any).randomUUID ? crypto.randomUUID().slice(0, 12) : Math.random().toString(36).slice(2, 14);
 
 const SUGGESTIONS = [
-  { ico: "⚙", text: "Run the test suite and summarize any failures." },
-  { ico: "✦", text: "Read the project and give me a 5-bullet overview." },
-  { ico: "↻", text: "Find and fix the failing build." },
+  { ico: "gear" as const, text: "Run the test suite and summarize any failures." },
+  { ico: "book" as const, text: "Read the project and give me a 5-bullet overview." },
+  { ico: "wrench" as const, text: "Find and fix the failing build." },
 ];
 
 // Tools whose success means a new/changed file should show up under Artifacts right away.
@@ -2198,7 +2198,7 @@ export function App() {
                 ) : (
                   <div className="hero">
                     <h1 className="greeting">
-                      <span className="mark">✦</span>
+                      <span className="mark"><Icon name="logo" size={22} className="inline-block align-[-2px]" /></span>
                       {agent === "chat" ? "How can I help?" : "Let's build something."}
                     </h1>
                     {needsWorkspace(agent) && (
@@ -2206,7 +2206,7 @@ export function App() {
                         <div className="suggest-head">Try a task</div>
                         {SUGGESTIONS.map((s, i) => (
                           <div className="suggest" key={i} onClick={() => workspace && send(s.text)}>
-                            <span className="ico">{s.ico}</span>
+                            <span className="ico"><Icon name={s.ico} size={14} /></span>
                             {s.text}
                           </div>
                         ))}

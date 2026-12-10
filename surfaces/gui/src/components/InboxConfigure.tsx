@@ -277,7 +277,7 @@ function SubscriptionsCard() {
                       className="ml-1.5 text-[11px] text-warnInk bg-warnSoft/70 border border-warnInk/15 rounded px-1.5 py-0.5"
                       title="This channel is also your Inbox-routing target — inbound and outbound on one channel conflate broadcast with request/reply."
                     >
-                      ⚠ collides
+                      <Icon name="alert" size={12} className="inline-block align-[-2px]" /> collides
                     </span>
                   )}
                 </td>

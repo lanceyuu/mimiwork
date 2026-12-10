@@ -489,7 +489,7 @@ function ChannelsInline({
                   className="text-[10.5px] text-warnInk bg-warnSoft/70 border border-warnInk/15 rounded px-1 shrink-0"
                   title="This channel is also this session's Inbox-routing target — inbound and outbound collide."
                 >
-                  ⚠
+                  <Icon name="alert" size={12} className="inline-block align-[-2px]" />
                 </span>
               )}
               <button

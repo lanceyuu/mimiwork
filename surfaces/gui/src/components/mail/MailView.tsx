@@ -386,7 +386,7 @@ export function MailView({
         <div className="app-head-actions">
           {onAsk && (
             <button className="btn sm" data-testid="mail-ask" aria-expanded={askOpen} onClick={() => setAskOpen((now) => !now)}>
-              <Icon name="sparkle" size={14} /> {t("Ask Mimi")}
+              <Icon name="logo" size={14} /> {t("Ask Mimi")}
             </button>
           )}
           <button className="btn sm" data-testid="mail-new" onClick={() => void newMessage()}>

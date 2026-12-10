@@ -22,7 +22,7 @@ import {
 } from "../api";
 import { AppFrame, AskLog, type AskEntry } from "./AppFrame";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Icon } from "./Icon";
+import { Icon, chosenIcon } from "./Icon";
 import { InlineNotice } from "./InlineNotice";
 import { PanelHead } from "./IntegrationsView";
 import { RunSettings } from "./ScheduledView";
@@ -167,7 +167,7 @@ export function AppsView({ onBuild, initialOpenId }: Props) {
               onClick={() => setOpenId(a.id)}
             >
               <div className="flex items-center gap-2 text-[13.5px] font-medium">
-                <span aria-hidden>{a.icon}</span>
+                <Icon name={chosenIcon(a.icon, "diamond")} size={15} className="shrink-0 text-muted" />
                 <span className="truncate flex-1">{a.title}</span>
                 <span
                   className="text-faint hover:text-danger"
@@ -207,7 +207,7 @@ export function AppsView({ onBuild, initialOpenId }: Props) {
                   .map((s) => (
                     <div className={CARD + " p-3.5 flex flex-col gap-1.5"} key={s.name} data-testid={`app-starter-${s.name}`}>
                       <div className="flex items-center gap-2 text-[13.5px] font-medium">
-                        <span aria-hidden>{s.icon}</span>
+                        <Icon name={chosenIcon(s.icon, "diamond")} size={15} className="shrink-0 text-muted" />
                         {s.title}
                       </div>
                       <div className="text-[12.5px] text-muted flex-1">{s.description}</div>
@@ -348,7 +348,7 @@ function AppDetail({
           <Icon name="arrowLeft" size={16} />
         </button>
         <span className="app-icon" aria-hidden>
-          {app.icon}
+          <Icon name={chosenIcon(app.icon, "diamond")} size={20} />
         </span>
         <div className="app-head-text">
           {renaming ? (

@@ -10,6 +10,7 @@ import { ConnectorBadge } from "../../connectors/ConnectorIcon";
 import type { DetailProps } from "./ConnectorsSection";
 import { ToolsDisclosure } from "./ToolsDisclosure";
 import { FOOT, GRP, GRP_H, PILL_ACCENT, ROW, TAG_ACCENT, TAG_WARN, XBTN } from "./ui";
+import { Icon } from "../Icon";
 
 // The Gmail detail page (UX-DECISIONS §21): connected mailboxes (multi-account,
 // Default badge, per-account disconnect) + "Never show agents" privacy filters.
@@ -96,7 +97,7 @@ function AccountRow({ a, onChanged }: { a: GmailAccount; onChanged: () => void }
       <span className="min-w-0 flex-1 flex items-center gap-2">
         <span className="text-[13px] font-medium truncate">{a.email}</span>
         {a.default && <span className={TAG_ACCENT}>Default</span>}
-        {a.needs_reauth && <span className={TAG_WARN}>⚠ Sign in again</span>}
+        {a.needs_reauth && <span className={TAG_WARN}><Icon name="alert" size={12} className="inline-block align-[-2px]" /> Sign in again</span>}
       </span>
       {!a.default && (
         <button

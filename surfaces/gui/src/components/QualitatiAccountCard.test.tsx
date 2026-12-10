@@ -420,7 +420,7 @@ describe("QualitatiAccountCard footprint", () => {
     render(<QualitatiAccountCard />);
     const line = await screen.findByTestId("qualitati-footprint");
     expect(line.textContent).toContain("Your impact this month, roughly: 550 mg CO₂e · 18.0 mL water · from 2 calls on the French grid");
-    expect(line.textContent).toContain("Whole Mimi service, measured by Scaleway, Paris 🇫🇷: 812.50 g CO₂e · 3.20 L water");
+    expect(line.textContent).toContain("Whole Mimi service, measured by Scaleway, Paris: 812.50 g CO₂e · 3.20 L water");
   });
   it("stands on the estimate alone when the measurement is down", async () => {
     stubFetch([

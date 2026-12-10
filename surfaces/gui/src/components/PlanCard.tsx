@@ -21,7 +21,7 @@ export function PlanCard({
   return (
     <div className="dirreq-card plan-card">
       <div className="dirreq-head">
-        <Icon name="sparkle" size={16} className="ico" />
+        <Icon name="audit" size={16} className="ico" />
         <span>The agent proposed a plan</span>
       </div>
       <div className="plan-body">

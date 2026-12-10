@@ -98,7 +98,7 @@ const BTN_BORDERED =
 type TabDef = {
   key: SetTab;
   label: string;
-  icon: "sliders" | "code" | "mic" | "archive" | "sparkle" | "book" | "file";
+  icon: "sliders" | "code" | "mic" | "archive" | "chat" | "upload" | "book" | "file";
 };
 
 // Eight equal entries made a first-time user's own tool look like a control panel
@@ -117,8 +117,8 @@ const SET_TABS: TabDef[] = [
 const MORE_TABS: TabDef[] = [
   { key: "voice", label: "Voice input", icon: "mic" },
   { key: "memory", label: "Memory", icon: "archive" },
-  { key: "personas", label: "Personas", icon: "sparkle" },
-  { key: "transfer", label: "Transfer guide", icon: "sparkle" },
+  { key: "personas", label: "Personas", icon: "chat" },
+  { key: "transfer", label: "Transfer guide", icon: "upload" },
 ];
 
 export function SettingsView({

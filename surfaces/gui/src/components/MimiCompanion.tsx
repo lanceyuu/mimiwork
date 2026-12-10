@@ -72,11 +72,11 @@ function Sprite({ phase, sheet: name, onDone }: { phase: Phase; sheet: Sheet; on
 // What Mimi says while she works — rotated so the bubble feels alive, not static.
 const BUSY_LINES = [
   (what: string) => `Working on ${what}…`,
-  (what: string) => `Still on ${what} — thinking it through 🤔`,
+  (what: string) => `Still on ${what} — thinking it through.`,
   (what: string) => `${what} in progress — I'll tell you the moment it's done.`,
 ];
-const DONE_LINE = "All done! Click me to take a look 🎉";
-const ALERT_LINE = "I need your OK to continue — click me ✋";
+const DONE_LINE = "All done. Click me to take a look.";
+const ALERT_LINE = "I need your OK to continue. Click me.";
 const TEAL_BUSY_LINES = [
   (what: string) => `Working on ${what}…`,
   (what: string) => `Making progress on ${what}…`,

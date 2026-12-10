@@ -171,7 +171,7 @@ describe("flowSteps — the chain is read off the instructions", () => {
 
   it("prose is split on its clauses and only clauses that DO something survive", () => {
     const steps = flowSteps(NEWS);
-    expect(steps.map((n) => n.icon)).toEqual(["🔎", "✍️", "📄"]);
+    expect(steps.map((n) => n.icon)).toEqual(["search", "pencil", "file"]);
     expect(steps[0].title).toBe("Search the web");
     expect(steps.map((n) => n.id)).toEqual(["step-0", "step-1", "step-2"]);
   });
@@ -179,16 +179,16 @@ describe("flowSteps — the chain is read off the instructions", () => {
   it("a numbered list is taken as written, capped with a 'more' node", () => {
     const steps = flowSteps(SCOUT);
     expect(steps).toHaveLength(5);
-    expect(steps[0].icon).toBe("🔎");
-    expect(steps[2].icon).toBe("✅"); // CHECK THE LICENSE
+    expect(steps[0].icon).toBe("search");
+    expect(steps[2].icon).toBe("check"); // CHECK THE LICENSE
     expect(steps[4].title).toBe("2 more steps");
   });
 
   it("a script-driven job shows its runs, translation and publish", () => {
     const icons = flowSteps(BLOG).map((n) => n.icon);
-    expect(icons).toContain("⌘");
-    expect(icons).toContain("🌐");
-    expect(icons).toContain("📤");
+    expect(icons).toContain("terminal");
+    expect(icons).toContain("globe");
+    expect(icons).toContain("upload");
   });
 
   it("no instructions means no steps — the chain is what it was", () => {

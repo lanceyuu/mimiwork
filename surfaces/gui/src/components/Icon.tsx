@@ -43,7 +43,33 @@ export type IconName =
   | "table"
   | "mic"
   | "stop"
-  | "x";
+  | "x"
+  | "check"
+  | "alert"
+  | "lock"
+  | "globe"
+  | "upload"
+  | "terminal"
+  | "chart"
+  | "calendar"
+  | "flask"
+  | "briefcase"
+  | "bulb"
+  | "target"
+  | "star";
+
+// What a person may pick for a project, and what Mimi may pick for an app.
+export const CHOOSABLE_ICONS: IconName[] = [
+  "folder", "book", "chat", "pencil", "mail", "table", "chart", "calendar",
+  "image", "code", "terminal", "globe", "search", "clock", "flask", "briefcase",
+  "bulb", "target", "star", "shield", "wrench", "mic", "diamond", "inbox",
+];
+
+/** A stored icon is one of the names above. Older versions stored an emoji there:
+ *  those, and anything else unknown, draw the fallback rather than a platform glyph. */
+export function chosenIcon(value: string | null | undefined, fallback: IconName): IconName {
+  return value && (CHOOSABLE_ICONS as string[]).includes(value) ? (value as IconName) : fallback;
+}
 
 export function Icon({
   name,
@@ -368,6 +394,100 @@ export function Icon({
           <path d="M10 11v6M14 11v6" />
           <path d="M6.5 7l.9 12c.1.9.8 1.5 1.7 1.5h7.8c.9 0 1.6-.6 1.7-1.5l.9-12" />
           <path d="M9.2 7V4.9c0-.5.4-.9.9-.9h3.8c.5 0 .9.4.9.9V7" />
+        </svg>
+      );
+    case "check":
+      return (
+        <svg {...s}>
+          <path d="M5 12.5l4.5 4.5L19 7.5" />
+        </svg>
+      );
+    case "alert":
+      return (
+        <svg {...s}>
+          <path d="M12 4.2 21 19.5H3L12 4.2z" />
+          <path d="M12 10v4.2" />
+          <circle cx="12" cy="16.9" r="0.7" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "lock":
+      return (
+        <svg {...s}>
+          <rect x="5.5" y="10.5" width="13" height="9.5" rx="2.5" />
+          <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" />
+        </svg>
+      );
+    case "globe":
+      return (
+        <svg {...s}>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M3.5 12h17" />
+          <path d="M12 3.5c2.6 2.4 3.9 5.2 3.9 8.5s-1.3 6.1-3.9 8.5c-2.6-2.4-3.9-5.2-3.9-8.5s1.3-6.1 3.9-8.5z" />
+        </svg>
+      );
+    case "upload":
+      return (
+        <svg {...s}>
+          <path d="M12 15.5V4.5M7.5 9 12 4.5 16.5 9" />
+          <path d="M4.5 15v3c0 .8.7 1.5 1.5 1.5h12c.8 0 1.5-.7 1.5-1.5v-3" />
+        </svg>
+      );
+    case "terminal":
+      return (
+        <svg {...s}>
+          <rect x="3.5" y="4.5" width="17" height="15" rx="3" />
+          <path d="M7.5 9.5l3 2.5-3 2.5" />
+          <path d="M13 15h3.5" />
+        </svg>
+      );
+    case "chart":
+      return (
+        <svg {...s}>
+          <path d="M4.5 19.5h15" />
+          <path d="M7.5 16v-4M12 16V7.5M16.5 16v-6.5" />
+        </svg>
+      );
+    case "calendar":
+      return (
+        <svg {...s}>
+          <rect x="4" y="5.5" width="16" height="14.5" rx="2.5" />
+          <path d="M4 10h16M8.5 3.5v4M15.5 3.5v4" />
+        </svg>
+      );
+    case "flask":
+      return (
+        <svg {...s}>
+          <path d="M9.5 3.5h5M10.5 3.5v5.2L5.6 17.4c-.6 1.1.2 2.6 1.5 2.6h9.8c1.3 0 2.1-1.5 1.5-2.6l-4.9-8.7V3.5" />
+          <path d="M8 14.5h8" />
+        </svg>
+      );
+    case "briefcase":
+      return (
+        <svg {...s}>
+          <rect x="3.5" y="7.5" width="17" height="12" rx="2.5" />
+          <path d="M9 7.5V6c0-.8.7-1.5 1.5-1.5h3c.8 0 1.5.7 1.5 1.5v1.5" />
+          <path d="M3.5 13h17" />
+        </svg>
+      );
+    case "bulb":
+      return (
+        <svg {...s}>
+          <path d="M12 3.5a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1.1 2v1.2h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0 0 12 3.5z" />
+          <path d="M10 20.5h4" />
+        </svg>
+      );
+    case "target":
+      return (
+        <svg {...s}>
+          <circle cx="12" cy="12" r="8.5" />
+          <circle cx="12" cy="12" r="4.5" />
+          <circle cx="12" cy="12" r="0.9" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "star":
+      return (
+        <svg {...s}>
+          <path d="M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z" />
         </svg>
       );
   }

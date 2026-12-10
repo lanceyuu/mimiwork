@@ -20,15 +20,9 @@ import {
   type ProjectDetail,
 } from "../api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Icon } from "./Icon";
+import { CHOOSABLE_ICONS, Icon, chosenIcon } from "./Icon";
 import { useT } from "../i18n";
 import { ReportProblem } from "./ReportProblem";
-
-const EMOJIS = [
-  "📁", "🎓", "📊", "📝", "🧪", "💼", "🎯", "📚",
-  "🧠", "✍️", "🔬", "📈", "🗂️", "🎨", "🛠️", "🌱",
-  "🏛️", "💡", "🧭", "🗣️", "📣", "🧾", "🗓️", "🚀",
-];
 
 function relTime(iso: string | null | undefined): string {
   if (!iso) return "";
@@ -145,20 +139,21 @@ export function ProjectView(props: {
               title="Choose an icon"
               onClick={() => setEmojiOpen((v) => !v)}
             >
-              {proj.emoji || "📁"}
+              <Icon name={chosenIcon(proj.emoji, "folder")} size={20} />
             </button>
             {emojiOpen && (
               <div className="absolute z-20 mt-1.5 p-2 rounded-xl2 border border-line bg-panel shadow-xl grid grid-cols-8 gap-1 w-[280px]">
-                {EMOJIS.map((e) => (
+                {CHOOSABLE_ICONS.map((e) => (
                   <button
                     key={e}
-                    className="w-8 h-8 rounded-lg hover:bg-paper text-[17px]"
+                    className="w-8 h-8 rounded-lg hover:bg-paper flex items-center justify-center text-muted hover:text-ink"
+                    data-testid={`project-icon-${e}`}
                     onClick={() => {
                       setEmojiOpen(false);
                       void patch({ emoji: e });
                     }}
                   >
-                    {e}
+                    <Icon name={e} size={17} />
                   </button>
                 ))}
               </div>

@@ -1036,7 +1036,7 @@ export function Composer(props: Props) {
               aria-label="No model connected — connect a model"
             >
               <span className="pill-label">No model</span>
-              <span className="model-warn-ico" aria-hidden>⚠</span>
+              <span className="model-warn-ico" aria-hidden><Icon name="alert" size={12} className="inline-block align-[-2px]" /></span>
             </button>
           ) : modelsLoaded ? (
             <Dropdown value={props.model} options={modelOptions} onChange={props.onModelChange} align="right" />

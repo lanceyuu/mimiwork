@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getRecentWorkspaces, openWorkspace, type RecentWorkspace } from "../api";
 import { chooseFolder } from "../tauri";
 import { ReportProblem } from "./ReportProblem";
+import { Icon } from "./Icon";
 
 // The mandatory workspace picker for project-scoped personas. Deliberately no
 // "switch persona" escape hatch: if a persona needs a folder, the choice here is
@@ -58,7 +59,7 @@ export function FolderGate({ onChoose, onCancel, create, mode = "session" }: Pro
   return (
     <div className="gate-overlay">
       <div className="gate">
-        <div className="gate-mark">✦</div>
+        <div className="gate-mark"><Icon name="logo" size={22} /></div>
         <h2 data-testid="gate-title">
           {project ? "New project" : create ? "New project folder" : "Choose a project folder"}
         </h2>

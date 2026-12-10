@@ -5272,7 +5272,7 @@ class SessionManager:
                 # Chattiness tiers (§31): untagged channel traffic is judgement-only —
                 # silence is the default; the must-respond framing is the mention path's.
                 msg = (
-                    f"💬 New message on {src.chat_name or channel} from {who}: {text}\n"
+                    f"New message on {src.chat_name or channel} from {who}: {text}\n"
                     f"(You're subscribed to this channel but were NOT mentioned. Use your "
                     f"judgement: stay silent unless the message clearly concerns your job and "
                     f"a reply adds real value — most channel chatter needs no response from "
@@ -5324,7 +5324,7 @@ class SessionManager:
         if subs:
             # The user connected a coworker to this channel — it answers tags; no spawn.
             msg = (
-                f"🔔 You were tagged by {who} in {chan}: {event.text}\n"
+                f"You were tagged by {who} in {chan}: {event.text}\n"
                 f"(You are subscribed to this channel and were mentioned directly — you must "
                 f"respond. Reply in the thread with the send_message tool, target "
                 f'"{thread_target}".)'
@@ -5343,7 +5343,7 @@ class SessionManager:
         if sid and self.session_store.load(sid) is not None:
             # Follow-up tag in a thread we already own → steer the same session.
             msg = (
-                f"💬 Follow-up in your Slack thread ({chan}) from {who}: {event.text}\n"
+                f"Follow-up in your Slack thread ({chan}) from {who}: {event.text}\n"
                 f'(Reply in the thread with the send_message tool, target "{thread_target}" '
                 f"— replies there are pre-approved.)"
             )
@@ -5391,7 +5391,7 @@ class SessionManager:
         recent = self.channel_buffer.recent(f"{src.platform}:{src.chat_id}", 7)[:-1]
         context = "\n".join(f"- {m['from']}: {m['text']}" for m in recent)
         opening = (
-            f"🔔 You were mentioned on Slack in {chan} by {who}: {event.text}\n\n"
+            f"You were mentioned on Slack in {chan} by {who}: {event.text}\n\n"
             f"You own this Slack thread. Reply in the thread using the send_message tool "
             f'with target "{thread_target}" — replies to this thread are pre-approved and '
             f"never prompt the user. Anything else (other channels, files, external "

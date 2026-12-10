@@ -17,6 +17,7 @@ import { AddConnectionModal } from "./AddConnectionModal";
 import type { DetailProps } from "./ConnectorsSection";
 import { ToolsDisclosure } from "./ToolsDisclosure";
 import { FOOT, GRP, GRP_H, PILL_ACCENT, PILL_LINE, ROW, TAG_WARN, XBTN } from "./ui";
+import { Icon } from "../Icon";
 
 // The GitHub detail page (github-relay-spec §8), the Slack page's shape: one
 // group per App INSTALLATION (the allow-list scope) — People (sender logins
@@ -188,7 +189,7 @@ function InstallationGroup({
         </span>
         {!tokenOk && (
           <span className={TAG_WARN} data-testid={`token-warn-${inst.installation_id}`}>
-            ⚠ Installation revoked — reinstall
+            <Icon name="alert" size={12} className="inline-block align-[-2px]" /> Installation revoked — reinstall
           </span>
         )}
       </div>

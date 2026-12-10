@@ -23,7 +23,7 @@ import type { SessionInfo } from "../types";
 import { compactAge } from "../time";
 import { isProjectScoped, shortPersonaName } from "../personaScope";
 import { ConnectorIcon } from "../connectors/ConnectorIcon";
-import { Icon, type IconName } from "./Icon";
+import { Icon, type IconName, chosenIcon } from "./Icon";
 import { PersonaGlyph, personaGlyph } from "./personaIcon";
 import { MissionControl } from "./MissionControl";
 import { SearchModal } from "./SearchModal";
@@ -907,7 +907,7 @@ export function Sidebar(props: Props) {
                       onClick={() => props.onOpenProject(p.id)}
                     >
                       <span className="w-4 text-center shrink-0 text-[13px] leading-none">
-                        {p.emoji || <Icon name="folder" size={14} className="inline-block text-faint" />}
+                        <Icon name={chosenIcon(p.emoji, "folder")} size={14} className="inline-block text-faint" />
                       </span>
                       <span className="flex-1 truncate">{p.name}</span>
                       {p.pinned && <Icon name="pin" size={11} className="shrink-0 text-faint" />}
@@ -983,7 +983,7 @@ export function Sidebar(props: Props) {
                     onClick={() => props.onOpenProject(p.id)}
                   >
                     <span className="w-4 text-center shrink-0 text-[13px] leading-none">
-                      {p.emoji || <Icon name="folder" size={14} className="inline-block" />}
+                      <Icon name={chosenIcon(p.emoji, "folder")} size={14} className="inline-block" />
                     </span>
                     <span className="flex-1 truncate">{p.name}</span>
                   </button>
@@ -1360,7 +1360,7 @@ export function Sidebar(props: Props) {
           data-testid="nav-apps"
           onClick={props.onOpenApps}
         >
-          <Icon name="sparkle" size={15} className="shrink-0" />
+          <Icon name="diamond" size={15} className="shrink-0" />
           <span className="flex-1">Apps</span>
         </button>
         <button
@@ -1545,7 +1545,7 @@ export function Sidebar(props: Props) {
                     <div className="h-px bg-line my-1 mx-2" />
                     {/* Credits are bought on the site; the app only opens the page
                         (owner ask 2026-09-02). */}
-                    {appMenuItem("sparkle", site === "cn" ? "充值积分 · 质见中国" : t("Top up credits"), () =>
+                    {appMenuItem("plus", site === "cn" ? "充值积分 · 质见中国" : t("Top up credits"), () =>
                       openExternal(`${QUALITATI_SITE_URL[site]}/recharge`),
                     )}
                     {appMenuItem("signOut", site === "cn" ? "退出质见中国" : t("Sign out of QualiTaTi"), async () => {

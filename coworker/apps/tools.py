@@ -29,7 +29,15 @@ _CREATE = {
             "type": "object",
             "properties": {
                 "title": {"type": "string", "description": "Short name, e.g. 'Translator'."},
-                "icon": {"type": "string", "description": "One emoji for the sidebar."},
+                "icon": {
+                    "type": "string",
+                    # The app draws its own line icons; an emoji here would be ignored.
+                    "description": (
+                        "One icon name, never an emoji: folder, book, chat, pencil, mail, "
+                        "table, chart, calendar, image, code, terminal, globe, search, clock, "
+                        "flask, briefcase, bulb, target, star, shield, wrench, mic, diamond, inbox."
+                    ),
+                },
                 "description": {
                     "type": "string",
                     "description": "One sentence: what it does, for the overview card.",
@@ -110,7 +118,7 @@ def _tool(func: Callable, schema: dict) -> Callable:
 
 def app_tools(store: AppStore, *, session_id: str = "") -> list[Callable[..., Any]]:
     def create_app(
-        title, html, icon="✨", description="", model=None, intro="", suggestions=None
+        title, html, icon="diamond", description="", model=None, intro="", suggestions=None
     ):
         try:
             app = store.create(

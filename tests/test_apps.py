@@ -196,7 +196,7 @@ def test_the_radio_app_is_installed_once_on_first_run(tmp_path, monkeypatch):
     monkeypatch.setenv("COWORKER_SEED_BUILTIN_APPS", "1")
     store = AppStore(tmp_path / "apps", seed_builtin=True)
     (radio,) = store.list()
-    assert radio.title == "Radio" and radio.icon == "📻" and len(radio.suggestions) == 4
+    assert radio.title == "Radio" and radio.icon == "mic" and len(radio.suggestions) == 4
     assert "bbc_world_service" in store.html(radio.id)
     # Deleting it is respected: a restart does not bring it back.
     store.delete(radio.id)

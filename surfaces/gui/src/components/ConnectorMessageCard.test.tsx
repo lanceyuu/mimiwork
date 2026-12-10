@@ -69,7 +69,7 @@ describe("ConnectorMessageCard", () => {
 describe("itemsFromMessages", () => {
   it("maps a user message carrying source.connector to a `connector` item", () => {
     const items = itemsFromMessages([
-      { role: "user", content: "💬 New message on slack:#ocw-test …", source: SOURCE },
+      { role: "user", content: "New message on slack:#ocw-test …", source: SOURCE },
     ]);
     expect(items).toHaveLength(1);
     expect(items[0].kind).toBe("connector");

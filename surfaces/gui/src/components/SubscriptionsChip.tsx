@@ -227,7 +227,13 @@ export function ChannelPicker({
               }}
             >
               <span className="text-[12.5px] text-ink">
-                {r.is_private ? "🔒 " : "#"}
+                {r.is_private ? (
+                    <span role="img" aria-label="Private" title="Private">
+                      <Icon name="lock" size={11} className="inline-block align-[-1px] mr-1" />
+                    </span>
+                  ) : (
+                    "#"
+                  )}
                 {r.name}
               </span>
               {r.workspace && (

@@ -33,7 +33,7 @@ def validate_html(html: str) -> Optional[str]:
 class App:
     id: str
     title: str
-    icon: str = "✨"
+    icon: str = "diamond"
     description: str = ""
     model: Optional[str] = None
     builder_session: str = ""
@@ -141,7 +141,7 @@ class AppStore:
         *,
         title: str,
         html: str,
-        icon: str = "✨",
+        icon: str = "diamond",
         description: str = "",
         builder_session: str = "",
         model: Optional[str] = None,
@@ -154,7 +154,7 @@ class AppStore:
         app = App(
             id=f"app-{secrets.token_hex(4)}",
             title=(title or "Untitled app").strip()[:80],
-            icon=(icon or "✨").strip()[:4] or "✨",
+            icon=(icon or "diamond").strip()[:24] or "diamond",
             description=(description or "").strip()[:300],
             model=(model or "").strip() or None,
             builder_session=builder_session or "",
@@ -211,7 +211,7 @@ class AppStore:
         if changes.get("title") is not None:
             app.title = str(changes["title"]).strip()[:80] or app.title
         if changes.get("icon") is not None:
-            app.icon = str(changes["icon"]).strip()[:4] or app.icon
+            app.icon = str(changes["icon"]).strip()[:24] or app.icon
         if changes.get("description") is not None:
             app.description = str(changes["description"]).strip()[:300]
         if "model" in changes:
@@ -313,7 +313,7 @@ def builtin_starters() -> list[dict[str, Any]]:
             {
                 "name": path.name.removesuffix(".mimiapp.html"),
                 "title": manifest["title"],
-                "icon": manifest.get("icon") or "✨",
+                "icon": manifest.get("icon") or "diamond",
                 "category": manifest.get("category") or "Tools",
                 "description": manifest.get("description") or "",
                 "intro": manifest.get("intro") or "",

@@ -176,7 +176,7 @@ export function InboxView({
               Configure
               {unroutedCount > 0 && (
                 <span className="text-[11px] px-1.5 rounded-full bg-warnSoft text-warnInk leading-4">
-                  ⚠ {unroutedCount}
+                  <Icon name="alert" size={12} className="inline-block align-[-2px]" /> {unroutedCount}
                 </span>
               )}
             </button>

@@ -3,6 +3,7 @@ import { type Connector, type SlackStatus } from "../../api";
 import { ConnectorBadge } from "../../connectors/ConnectorIcon";
 import { AddConnectionModal } from "./AddConnectionModal";
 import { CHIP_OK, CHIP_OFF, CHIP_WARN, GRP, GRP_H, FOOT, PILL_QUIET, ROW } from "./ui";
+import { Icon } from "../Icon";
 
 // The Connectors LIST (UX-DECISIONS §21): connected first in their own inset group —
 // rows navigate to the connector's detail subpage; problems surface as a chip in the
@@ -149,7 +150,7 @@ function healthChip(c: Connector, slack: SlackStatus | null) {
     if (slack.relay.state === "reconnecting")
       return <span className={CHIP_WARN}>● Reconnecting</span>;
     if (Object.values(slack.teams).some((t) => !t.token_ok))
-      return <span className={CHIP_WARN}>⚠ Token</span>;
+      return <span className={CHIP_WARN}><Icon name="alert" size={12} className="inline-block align-[-2px]" /> Token</span>;
     return <span className={CHIP_OK}>● Live</span>;
   }
   if (c.two_way && c.connected) return <span className={CHIP_OK}>● Live</span>;

@@ -108,7 +108,7 @@ export function PersonasTab({ onOpenPersona }: { onOpenPersona?: (id: string) =>
             <div className="min-w-0 flex-1">
               <div className="text-[13.5px] font-medium flex items-center gap-1.5">
                 <span className="truncate">{p.name}</span>
-                {p.default && <span className="text-accent" title="Default for new sessions">★</span>}
+                {p.default && <span className="text-accent" title="Default for new sessions"><Icon name="star" size={12} className="inline-block" /></span>}
                 {p.builtin && <span className="text-[11px] text-faint font-normal">· built-in</span>}
               </div>
               <div className="text-[12px] text-muted truncate">{p.tagline}</div>

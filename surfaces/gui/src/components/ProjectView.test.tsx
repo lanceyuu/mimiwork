@@ -51,7 +51,9 @@ describe("ProjectView — a group, not a folder", () => {
     render(<ProjectView projectId="grp_1" onSelectSession={vi.fn()} />);
 
     expect(await screen.findByDisplayValue("Thesis")).toBeTruthy();
-    expect(screen.getByTestId("project-emoji").textContent).toBe("🎓");
+    // A project saved with an emoji by an older version draws a line icon, never the emoji.
+    expect(screen.getByTestId("project-emoji").textContent).toBe("");
+    expect(screen.getByTestId("project-emoji").querySelector("svg")).toBeTruthy();
     expect(screen.getByTestId("project-session").textContent).toContain("Lit review");
     // The page must not offer a path anywhere — a group does not have one.
     expect(document.body.textContent).not.toContain("/p/thesis");

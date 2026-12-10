@@ -1501,7 +1501,7 @@ button.btn.ghost:hover { color: var(--ink); }
 .inbox-chip-ico { width: 18px; height: 18px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: #fff; flex: none; }
 .inbox-chip-ico.ico-cowork { background: #16a34a; }
 .inbox-chip-ico.ico-chat { background: var(--accent); }
-.inbox-chip-ico.ico-code { background: #7c3aed; }
+.inbox-chip-ico.ico-code { background: #475569; }
 .inbox-chip-ico.ico-ops { background: #ea580c; }
 .inbox-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-chip-go { flex: none; color: var(--faint); }

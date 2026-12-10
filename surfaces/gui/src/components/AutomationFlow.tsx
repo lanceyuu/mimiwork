@@ -19,6 +19,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { Automation } from "../api";
+import { Icon, type IconName } from "./Icon";
 
 const NODE_W = 170;
 const NODE_H = 58;
@@ -30,7 +31,7 @@ const BRANCH_RISE = 46;
 
 type FlowNode = {
   id: string;
-  icon: string;
+  icon: IconName;
   title: string;
   sub: string;
   tone: "trigger" | "agent" | "action" | "output" | "muted" | "danger";
@@ -38,12 +39,15 @@ type FlowNode = {
 
 const TONES: Record<FlowNode["tone"], { border: string; chip: string }> = {
   trigger: { border: "#0d9488", chip: "rgba(13,148,136,0.12)" },
-  agent: { border: "#6366f1", chip: "rgba(99,102,241,0.12)" },
+  agent: { border: "#475569", chip: "rgba(71,85,105,0.12)" },
   action: { border: "#f59e0b", chip: "rgba(245,158,11,0.14)" },
   output: { border: "#10b981", chip: "rgba(16,185,129,0.12)" },
   danger: { border: "#ef4444", chip: "rgba(239,68,68,0.12)" },
   muted: { border: "var(--line)", chip: "var(--paper)" },
 };
+
+// A muted node's border is a hairline, too faint to draw an icon in.
+const iconInk = (n: FlowNode) => (n.tone === "muted" ? "var(--muted)" : TONES[n.tone].border);
 
 /** The model's short name — "qualitati:mimi-wolf" is a routing address, "mimi-wolf" is
  *  what the user picked it under. */
@@ -62,12 +66,12 @@ function basename(path: string): string {
   return name;
 }
 
-function toolIcon(tool: string): string {
-  if (tool.includes("send") || tool.includes("mail")) return "📨";
-  if (tool.includes("shell") || tool.includes("bash")) return "⌘";
-  if (tool.includes("file") || tool.includes("write")) return "📄";
-  if (tool.includes("search") || tool.includes("browser")) return "🔎";
-  return "🔧";
+function toolIcon(tool: string): IconName {
+  if (tool.includes("send") || tool.includes("mail")) return "mail";
+  if (tool.includes("shell") || tool.includes("bash")) return "terminal";
+  if (tool.includes("file") || tool.includes("write")) return "file";
+  if (tool.includes("search") || tool.includes("browser")) return "search";
+  return "wrench";
 }
 
 // ── Steps: what THIS automation does, read off its own instructions ─────────────
@@ -80,16 +84,16 @@ const VERB =
   "run|execut|writ|draft|compos|summar|digest|sav|overwrit|export|updat|read|open|fetch|inspect|" +
   "profil|extract|pars|check|compar|judg|review|verif|validat|generat|creat|prepar|prep|list|flag";
 const ACTION = new RegExp(`\\b(?:${VERB})\\w*\\b`, "i");
-const STEP_ICONS: [RegExp, string][] = [
-  [/\b(?:search|scout|find|browse|research)\w*/i, "🔎"],
-  [/\btranslat\w*/i, "🌐"],
-  [/\b(?:publish|deploy|upload|wix)\w*/i, "📤"],
-  [/\b(?:send|email|e-mail|mail|slack|telegram|notif|message)\w*/i, "📨"],
-  [/\b(?:run|execut|python|script|shell|command)\w*/i, "⌘"],
-  [/\b(?:writ|draft|compos|report|briefing|summar|digest)\w*/i, "✍️"],
-  [/\b(?:sav|overwrit|export|markdown|file|folder|json)\w*/i, "📄"],
-  [/\b(?:read|open|fetch|inspect|profil|extract|pars)\w*/i, "📖"],
-  [/\b(?:check|compar|judg|review|verif|validat|license|test)\w*/i, "✅"],
+const STEP_ICONS: [RegExp, IconName][] = [
+  [/\b(?:search|scout|find|browse|research)\w*/i, "search"],
+  [/\btranslat\w*/i, "globe"],
+  [/\b(?:publish|deploy|upload|wix)\w*/i, "upload"],
+  [/\b(?:send|email|e-mail|mail|slack|telegram|notif|message)\w*/i, "mail"],
+  [/\b(?:run|execut|python|script|shell|command)\w*/i, "terminal"],
+  [/\b(?:writ|draft|compos|report|briefing|summar|digest)\w*/i, "pencil"],
+  [/\b(?:sav|overwrit|export|markdown|file|folder|json)\w*/i, "file"],
+  [/\b(?:read|open|fetch|inspect|profil|extract|pars)\w*/i, "book"],
+  [/\b(?:check|compar|judg|review|verif|validat|license|test)\w*/i, "check"],
 ];
 const MAX_STEPS = 5;
 
@@ -101,7 +105,7 @@ function stepNode(clause: string, i: number): FlowNode {
     .filter(Boolean);
   // The verb leads: "run the translation script" is a run, not a translation.
   const pick = (s: string) => STEP_ICONS.find(([re]) => re.test(s))?.[1];
-  const icon = pick(words[0] ?? "") ?? pick(clause) ?? "🔧";
+  const icon = pick(words[0] ?? "") ?? pick(clause) ?? "wrench";
   const head = words.slice(0, 3).join(" ");
   return {
     id: `step-${i}`,
@@ -134,7 +138,7 @@ export function flowSteps(instructions: string | null | undefined): FlowNode[] {
   const shown = clauses.slice(0, MAX_STEPS - 1).map(stepNode);
   shown.push({
     id: `step-${MAX_STEPS - 1}`,
-    icon: "⋯",
+    icon: "moreHorizontal",
     title: `${clauses.length - (MAX_STEPS - 1)} more steps`,
     sub: "in the instructions",
     tone: "muted",
@@ -158,7 +162,7 @@ export type FlowModel = {
 export function flowNodes(task: Automation): FlowModel {
   const trigger: FlowNode = {
     id: "trigger",
-    icon: "⏰",
+    icon: "clock",
     title: task.enabled ? "Schedule" : "Schedule · paused",
     sub: task.schedule || "manual",
     tone: task.enabled ? "trigger" : "muted",
@@ -166,7 +170,7 @@ export function flowNodes(task: Automation): FlowModel {
 
   const agent: FlowNode = {
     id: "agent",
-    icon: "🐶",
+    icon: "logo",
     title: task.agent === "cowork" ? "MimiWork" : task.agent,
     sub:
       task.mode === "auto"
@@ -182,14 +186,14 @@ export function flowNodes(task: Automation): FlowModel {
   const subs: FlowNode[] = [
     {
       id: "model",
-      icon: "🧠",
+      icon: "sliders",
       title: shortModel(task.model) || "App default",
       sub: "model",
       tone: "muted",
     },
     {
       id: "folder",
-      icon: "📁",
+      icon: "folder",
       title: basename(task.workspace) || "workspace",
       sub: "works in",
       tone: "muted",
@@ -208,7 +212,7 @@ export function flowNodes(task: Automation): FlowModel {
   const delivery = (task.always_allowed || []).find((g) => g.tool.includes("send"));
   const success: FlowNode = {
     id: "output",
-    icon: "📬",
+    icon: "inbox",
     title: delivery?.target ? "Delivered" : "Saved",
     sub: delivery?.target
       ? `${delivery.target}${task.notify_on_completion ? " + note" : ""}`
@@ -220,7 +224,7 @@ export function flowNodes(task: Automation): FlowModel {
 
   const failure: FlowNode = {
     id: "failure",
-    icon: "⚠️",
+    icon: "alert",
     title: "If it fails",
     // Deliberately concrete: this is what the app actually does, and it is the half of
     // the picture every generic flow diagram leaves out.
@@ -263,9 +267,9 @@ function Card({
       />
       {noted ? <circle cx={NODE_W - 10} cy={10} r={4} fill="#f59e0b" /> : null}
       <rect x={10} y={13} width={32} height={32} rx={9} fill={tone.chip} />
-      <text x={26} y={34} textAnchor="middle" fontSize={15}>
-        {n.icon}
-      </text>
+      <g transform="translate(18, 21)" style={{ color: iconInk(n) }}>
+        <Icon name={n.icon} size={16} />
+      </g>
       <text x={50} y={26} fontSize={12} fontWeight={600} fill="var(--ink)">
         {n.title.length > 17 ? n.title.slice(0, 16) + "…" : n.title}
       </text>
@@ -306,9 +310,9 @@ function SubNode({
     >
       <circle r={SUB_R} fill="var(--panel)" stroke={tone.border} strokeWidth={1.4} />
       <circle r={SUB_R - 4} fill={tone.chip} />
-      <text y={5} textAnchor="middle" fontSize={15}>
-        {n.icon}
-      </text>
+      <g transform="translate(-8, -8)" style={{ color: iconInk(n) }}>
+        <Icon name={n.icon} size={16} />
+      </g>
       {noted ? <circle cx={SUB_R - 3} cy={-SUB_R + 3} r={4} fill="#f59e0b" /> : null}
       {/* The diamond port n8n puts on top of a sub-node. */}
       <path d={`M 0 ${-SUB_R - 5} l 4.5 4.5 l -4.5 4.5 l -4.5 -4.5 z`} fill={tone.border} />

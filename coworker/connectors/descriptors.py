@@ -476,7 +476,7 @@ DESCRIPTORS: list[ConnectorDescriptor] = [
     ConnectorDescriptor(
         name="slack",
         title="Slack",
-        icon="💬",
+        icon="#",
         blurb="Two-way messaging through your own Slack app (Socket Mode).",
         auth="socket_app",
         two_way=True,

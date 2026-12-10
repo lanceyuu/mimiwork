@@ -292,7 +292,7 @@ function SceneMention({ meFirst, meInitial }: { meFirst: string; meInitial: stri
           <div className="hiw-slmsgs">
             <SlackDate label="Today" />
             <Msg av="P" avBg="#7c6cd0" name="Priya N" ts="6:31 PM">
-              signups are spiking since the post 📈
+              signups are spiking since the post
             </Msg>
             <Msg
               av={meInitial} avBg="#3b82c4" name={meFirst} ts="6:33 PM" delay=".8s"
@@ -354,7 +354,7 @@ function SceneThread({ meFirst, meInitial }: { meFirst: string; meInitial: strin
           <div className="hiw-slmsgs">
             <SlackDate label="Today" />
             <Msg av="P" avBg="#7c6cd0" name="Priya N" ts="6:31 PM">
-              signups are spiking since the post 📈
+              signups are spiking since the post
             </Msg>
             <Msg
               av={meInitial} avBg="#3b82c4" name={meFirst} ts="6:33 PM"

@@ -2251,8 +2251,8 @@ export async function mockApi(page: import("@playwright/test").Page) {
     // apps
     if (p.endsWith("/v1/apps/builtin")) {
       return json([
-        { name: "translator", title: "Translator", icon: "🌐", category: "Writing", description: "Translates what you paste.", intro: "Paste the text, choose the language, press Translate.", suggestions: ["Into French"], html: APP_HTML },
-        { name: "flashcards", title: "Flashcard drill", icon: "🃏", category: "Teaching", description: "Cards from your notes.", intro: "Paste notes.", suggestions: ["Ten cards"], html: APP_HTML },
+        { name: "translator", title: "Translator", icon: "globe", category: "Writing", description: "Translates what you paste.", intro: "Paste the text, choose the language, press Translate.", suggestions: ["Into French"], html: APP_HTML },
+        { name: "flashcards", title: "Flashcard drill", icon: "bulb", category: "Teaching", description: "Cards from your notes.", intro: "Paste notes.", suggestions: ["Ten cards"], html: APP_HTML },
       ]);
     }
     if (p.endsWith("/v1/apps") && m === "GET") return json({ apps });

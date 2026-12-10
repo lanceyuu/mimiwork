@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { setWorkspaceTrusted, type WorkspaceCommandTrust } from "../api";
 import { ReportProblem } from "./ReportProblem";
+import { Icon } from "./Icon";
 
 export function WorkspaceTrustPrompt({
   request,
@@ -27,7 +28,7 @@ export function WorkspaceTrustPrompt({
   return (
     <div className="gate-overlay" role="dialog" aria-modal="true" aria-labelledby="workspace-trust-title">
       <div className="gate max-w-[560px]">
-        <div className="gate-mark">✦</div>
+        <div className="gate-mark"><Icon name="logo" size={22} /></div>
         <h2 id="workspace-trust-title">Trust this workspace&rsquo;s commands?</h2>
         <p className="gate-sub">
           This project asks MimiWork to run the commands below without individual approval.

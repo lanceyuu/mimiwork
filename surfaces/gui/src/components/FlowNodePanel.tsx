@@ -12,6 +12,7 @@ import type { Automation } from "../api";
 import { flowNodes } from "./AutomationFlow";
 import { MODES, fromCron, toCron } from "./RunSettings";
 import { ReportProblem } from "./ReportProblem";
+import { Icon } from "./Icon";
 
 type Revise = (nodeTitle: string, comment: string) => Promise<{ ok: boolean; error?: string }>;
 
@@ -130,7 +131,7 @@ export function FlowNodePanel({
     <div className="flow-note" data-testid="flow-note">
       <div className="flow-note-head">
         <span>
-          {n.icon} <b>{n.title}</b>
+          <Icon name={n.icon} size={13} className="inline-block align-[-2px]" /> <b>{n.title}</b>
           {n.sub ? <span className="dim"> · {n.sub}</span> : null}
         </span>
         <button className="link" onClick={onClose}>

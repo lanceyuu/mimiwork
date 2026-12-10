@@ -39,6 +39,7 @@ import {
 import mimiMark from "../assets/mimi/mimi-line.png";
 import { openExternal } from "../tauri";
 import { ReportProblem } from "./ReportProblem";
+import { Icon } from "./Icon";
 
 // Password policy mirrors QualiTaTi's server rule (auth.validate_password_complexity) so the
 // form can say no BEFORE a round trip; the server's own message is still shown if it disagrees.
@@ -454,7 +455,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                 },
                 {
                   id: "eu" as const,
-                  title: "Strict GDPR · Paris 🇫🇷",
+                  title: "Strict GDPR · Paris",
                   blurb: "Scaleway — data stays in Europe, costs more",
                 },
               ]
@@ -497,7 +498,6 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
         <div className="mt-2 flex flex-col gap-0.5 text-[11.5px] text-muted" data-testid={tid("qualitati-footprint")}>
           {footprint.you && (
             <div className="flex items-center gap-1.5" title={footprint.you.method}>
-              <span aria-hidden>🌱</span>
               <span>
                 Your impact this month, roughly:{" "}
                 <span className="text-ink font-medium tabular-nums">{fmtCarbon(footprint.you.carbon_g)} CO₂e</span> ·{" "}
@@ -510,7 +510,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
           {footprint.carbon_g !== undefined && (
             <div className="flex items-center gap-1.5 pl-5" title={`${footprint.scope ?? ""} — ${footprint.measured_by ?? ""}`}>
               <span>
-                Whole Mimi service, measured by Scaleway, Paris 🇫🇷:{" "}
+                Whole Mimi service, measured by Scaleway, Paris:{" "}
                 <span className="tabular-nums">{fmtCarbon(footprint.carbon_g)} CO₂e</span> ·{" "}
                 <span className="tabular-nums">{fmtWater(footprint.water_l ?? 0)}</span> water
               </span>
@@ -687,7 +687,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                   data-testid={tid("qualitati-reg-hint")}
                   data-state="problem"
                 >
-                  <span aria-hidden="true">⚠</span>
+                  <span aria-hidden="true"><Icon name="alert" size={12} className="inline-block align-[-2px]" /></span>
                   <span>Password needs {policy}. Rule: 8+ characters with upper &amp; lower case, a number and a symbol.</span>
                 </div>
               ) : confirm && password !== confirm ? (
@@ -697,7 +697,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                   data-testid={tid("qualitati-reg-hint")}
                   data-state="problem"
                 >
-                  <span aria-hidden="true">⚠</span>
+                  <span aria-hidden="true"><Icon name="alert" size={12} className="inline-block align-[-2px]" /></span>
                   <span>Passwords don't match.</span>
                 </div>
               ) : (

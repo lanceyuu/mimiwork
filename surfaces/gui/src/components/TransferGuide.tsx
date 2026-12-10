@@ -168,7 +168,7 @@ export function TransferGuide() {
       </div>
 
       <p className="text-[12px] text-muted mt-4 flex items-start gap-2 leading-relaxed">
-        <Icon name="sparkle" size={14} className="text-faint mt-0.5 shrink-0" />
+        <Icon name="bulb" size={14} className="text-faint mt-0.5 shrink-0" />
         <span>
           One difference worth knowing: those tools ask you to trust a folder from a
           terminal, while MimiWork asks in the app and remembers per folder. The permission
