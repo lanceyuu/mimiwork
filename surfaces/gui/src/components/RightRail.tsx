@@ -249,6 +249,29 @@ export function RightRail({
     };
   }, [selected?.path, sessionId]);
 
+  // The open file is read again when Mimi has changed it. The list above is refreshed after
+  // every file write and at the end of a turn, and carries each file's modified time; the
+  // preview used to be read only when a file was opened, so a revision asked for from the
+  // preview left the old text on screen and looked as if nothing had been done (owner
+  // report 2026-12-10). The old text stays up until the new one arrives, so nothing blinks.
+  const listedAt = selected ? artifacts.find((a) => a.path === selected.path)?.modified_at : undefined;
+  const shownAt = useRef<{ path: string; at: number } | null>(null);
+  useEffect(() => {
+    if (!selected || listedAt === undefined) return;
+    const last = shownAt.current;
+    shownAt.current = { path: selected.path, at: listedAt };
+    // First sight of this file, or its time has not moved: what is on screen is current.
+    if (!last || last.path !== selected.path || last.at === listedAt) return;
+    let live = true;
+    readArtifact(sessionId, selected.path)
+      .then((c) => live && c.kind !== "error" && setContent(c))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.path, listedAt, sessionId]);
+
   // Notify the app when a preview opens/closes (drives the left-nav auto-collapse).
   // The builder's app preview is a preview too: it wants the width. Only TRANSITIONS
   // fire: the callback's identity changes whenever the nav collapses or expands, and

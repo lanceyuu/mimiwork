@@ -55,4 +55,27 @@ describe("text size", () => {
     expect(setZoom).toHaveBeenCalledWith(1.25);
     vi.unstubAllGlobals();
   });
+
+  it("steps with Cmd or Ctrl and + or -, stops at the largest, and Cmd 0 puts it back", async () => {
+    const setZoom = vi.fn(async (_factor: number) => undefined);
+    vi.stubGlobal("__TAURI__", { webview: { getCurrentWebview: () => ({ setZoom }) } });
+    const { setLook, getLook, initTextSizeKeys } = await import("./theme");
+    initTextSizeKeys();
+    setLook("size", "larger");
+    const press = (key: string, with_: KeyboardEventInit = { metaKey: true }) =>
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true, ...with_ }));
+
+    expect(press("=")).toBe(false); // taken, so the webview does nothing else with it
+    expect(getLook().size).toBe("largest");
+    press("+");
+    expect(getLook().size).toBe("largest");
+    press("-", { ctrlKey: true });
+    expect(getLook().size).toBe("larger");
+    press("=", {}); // typed without Cmd or Ctrl: left alone
+    expect(getLook().size).toBe("larger");
+    press("0");
+    expect(getLook().size).toBe("default");
+    expect(setZoom).toHaveBeenLastCalledWith(1);
+    vi.unstubAllGlobals();
+  });
 });

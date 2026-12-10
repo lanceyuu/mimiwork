@@ -645,7 +645,7 @@ function AppearanceSection() {
   );
 }
 
-const SIZE_LABELS: Record<TextSize, string> = { small: "Small", default: "Default", large: "Large", larger: "Larger" };
+const SIZE_LABELS: Record<TextSize, string> = { small: "Small", default: "Default", large: "Large", larger: "Larger", largest: "Largest" };
 const FONT_LABELS: Record<(typeof FONTS)[number], string> = { default: "Default", rounded: "Rounded", serif: "Serif" };
 const BG_LABELS: Record<(typeof BACKGROUNDS)[number], string> = { plain: "Plain", warm: "Warm", cool: "Cool", mint: "Mint" };
 // The light-theme tints from styles.css, shown as swatches so the choice reads before it is made.
@@ -660,12 +660,17 @@ function LookCard() {
       {isTauri() && (
         <>
           <div className={FIELD_LABEL + " mb-2.5"}>{tr("Text size")}</div>
-          <div className="seg mb-4" role="radiogroup" aria-label={tr("Text size")}>
+          <div className="seg mb-2" role="radiogroup" aria-label={tr("Text size")}>
             {(Object.keys(SIZE_LABELS) as TextSize[]).map((v) => (
               <button key={v} role="radio" aria-checked={look.size === v} className={look.size === v ? "active" : ""} onClick={() => setLook("size", v)}>
                 {tr(SIZE_LABELS[v])}
               </button>
             ))}
+          </div>
+          <div className={FIELD_HELP + " mb-4"} data-testid="text-size-keys">
+            {tr(platformOS() === "macos"
+              ? "From anywhere: ⌘ + makes it larger, ⌘ − smaller, ⌘ 0 puts it back."
+              : "From anywhere: Ctrl + makes it larger, Ctrl − smaller, Ctrl 0 puts it back.")}
           </div>
         </>
       )}

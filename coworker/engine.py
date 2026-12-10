@@ -150,6 +150,15 @@ _FIGURES_TEXT = (
     "each one readable (labels, legend, scale) and does it show what you intended? Fix and "
     "redraw any that are not."
 )
+# A picture already checked in this turn is shown again without the request to fix it. Asked
+# every time, a weak model finds something to redraw every time: on 2026-12-09 Puppy was
+# asked 23 times in one turn, redrew three finished charts eleven times and stopped only at
+# the step checkpoint. A picture that has changed is checked again, at most this many times.
+_FIGURE_CHECKS = 2
+_FIGURES_AGAIN_TEXT = (
+    "The images you opened are attached. You have already checked them in this turn. Do "
+    "not redraw them unless one is plainly wrong: go on with what is left, or finish."
+)
 _FIGURES_SEEN_TEXT = "(You were shown these images after that step: {names}.)"
 _FIGURES_LEFT_TEXT = (
     " Only the first {shown} could be attached. Not shown: {names}. Open those again, at "
@@ -290,6 +299,8 @@ class TurnEngine:
         self._steering: list[tuple[str, Optional[dict[str, Any]]]] = []
         # Absolute paths of images this tool batch produced (a tool's private `_images` key).
         self._pending_images: list[str] = []
+        # Per turn: each picture as it was when last shown, and how often its check was asked.
+        self._figures_shown: dict[str, tuple[Any, int]] = {}
         # tool_call.id → the standing rule that auto-allowed it ("tool → target"), so the
         # TOOL_FINISHED event can carry the note to the tool card (§25).
         self._standing_notes: dict[str, str] = {}
@@ -578,6 +589,7 @@ class TurnEngine:
         # args): "read_file {'path': 'a.txt'}" repeated six times is a loop even
         # though it's short. The class default (40) targets plain prose.
         rep_guard = _RepetitionGuard(min_chars=16)
+        self._figures_shown = {}
         breakdowns = 0  # degenerate streams this turn; the second one ends it
         self._fail_streak = 0
         while True:
@@ -1899,7 +1911,18 @@ class TurnEngine:
         paths, self._pending_images = self._pending_images, []
         if not paths or not getattr(self.provider.capabilities(self.model), "vision", False):
             return
-        text, left = _FIGURES_TEXT, paths[_MAX_SHOWN_IMAGES:]
+        left, due = paths[_MAX_SHOWN_IMAGES:], False
+        for path in paths[:_MAX_SHOWN_IMAGES]:
+            try:
+                stat = os.stat(path)
+                state: Any = (stat.st_mtime_ns, stat.st_size)
+            except OSError:
+                state = None
+            was, asked = self._figures_shown.get(path, (object(), 0))
+            check = was != state and asked < _FIGURE_CHECKS
+            due = due or check
+            self._figures_shown[path] = (state, asked + (1 if check else 0))
+        text = _FIGURES_TEXT if due else _FIGURES_AGAIN_TEXT
         if left:
             # Left unsaid, the model describes pictures it was never sent.
             text += _FIGURES_LEFT_TEXT.format(

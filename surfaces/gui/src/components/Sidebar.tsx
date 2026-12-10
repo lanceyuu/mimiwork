@@ -5,7 +5,7 @@ import { formatSaved, worthShowing, type TimeSaved } from "../timesaved";
 import { QUALITATI_SITE_TITLE, QUALITATI_SITE_URL, QualitatiStatus, type QualitatiSite, qualitatiLogout, qualitatiStatus } from "../api";
 import { AGENT_SYSTEMS_CHANGED, APPS_CHANGED, getAgentSystems, getApps, type AgentSystem, type MimiApp } from "../api";
 import mimiMark from "../assets/mimi/mimi-line.png";
-import { openExternal } from "../tauri";
+import { dragWindowFrom, openExternal } from "../tauri";
 import {
   AUTOMATIONS_CHANGED,
   getAutomations,
@@ -1288,8 +1288,10 @@ export function Sidebar(props: Props) {
       {/* Header: collapse/pin control FIRST + wordmark. The pin sits at the same screen position
           as the collapsed reveal button (see .nav-pin-btn / .nav-reveal-btn in styles.css), so
           hovering the reveal peeks the nav and the pin lands right under the cursor — no travel.
-          data-tauri-drag-region drags the window; on desktop the row clears the traffic lights. */}
-      <div className="brand px-3.5 pt-2.5 pb-2 flex items-center gap-2" data-tauri-drag-region>
+          On desktop the row clears the traffic lights, and a press on it moves the window.
+          The press is handled here because the main window is not allowed Tauri's own
+          drag-region command, so the attribute alone did nothing (owner report 2026-12-10). */}
+      <div className="brand px-3.5 pt-2.5 pb-2 flex items-center gap-2" data-tauri-drag-region onPointerDown={dragWindowFrom}>
         {/* Collapse (dock) / pin the sidebar. ⌘B mirrors this. */}
         {props.onCollapse && (
           <button

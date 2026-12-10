@@ -59,7 +59,7 @@ export function useThemePref(): [ThemePref, (p: ThemePref) => void] {
 // size is a page zoom because the app's sizes are literal px throughout (a root rem would miss
 // most). It is the desktop webview's own zoom, like Cmd-plus; CSS zoom on <html> would also
 // scale 100vh and push the composer off screen, and a browser already has its own zoom.
-export const TEXT_SIZES = { small: 0.9, default: 1, large: 1.1, larger: 1.25 } as const;
+export const TEXT_SIZES = { small: 0.9, default: 1, large: 1.1, larger: 1.25, largest: 1.5 } as const;
 export const FONTS = ["default", "rounded", "serif"] as const;
 export const BACKGROUNDS = ["plain", "warm", "cool", "mint"] as const;
 export type TextSize = keyof typeof TEXT_SIZES;
@@ -78,7 +78,7 @@ function readLook<T extends string>(key: string, allowed: readonly T[]): T {
   }
 }
 
-const SIZE_KEYS = ["default", "small", "large", "larger"] as const;
+const SIZE_KEYS = ["default", "small", "large", "larger", "largest"] as const;
 export const getLook = () => ({
   size: readLook<TextSize>(LOOK_KEYS.size, SIZE_KEYS),
   font: readLook<FontPref>(LOOK_KEYS.font, FONTS),
@@ -112,4 +112,26 @@ export function useLook(): Look {
     return () => window.removeEventListener(LOOK_EVENT, sync);
   }, []);
   return look;
+}
+
+/** One size up (1) or down (-1), stopping at either end; 0 puts the default back. */
+export function stepTextSize(by: -1 | 0 | 1) {
+  const sizes = Object.keys(TEXT_SIZES) as TextSize[];
+  const at = sizes.indexOf(getLook().size) + by;
+  setLook("size", by === 0 ? "default" : sizes[Math.min(sizes.length - 1, Math.max(0, at))]);
+}
+
+/** Call once at startup. Cmd or Ctrl with + and - change the text size from anywhere, and
+ * with 0 put it back, as they do in a browser and in most desktop apps (owner ask
+ * 2026-12-10). Desktop only: a browser tab has the same keys for its own zoom. */
+export function initTextSizeKeys() {
+  window.addEventListener("keydown", (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+    if (!(globalThis as any).__TAURI__?.webview) return;
+    // "=" is the + key without Shift, which is how most people press it.
+    const by = "=+".includes(event.key) ? 1 : "-_".includes(event.key) ? -1 : event.key === "0" ? 0 : null;
+    if (by === null) return;
+    event.preventDefault();
+    stepTextSize(by);
+  });
 }

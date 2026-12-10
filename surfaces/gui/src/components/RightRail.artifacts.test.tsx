@@ -17,6 +17,7 @@ const artifacts = [
   { path: "notes.md", name: "notes.md", kind: "markdown", size: 128, modified_at: 2 },
   { path: "analysis_steps.py", name: "analysis_steps.py", kind: "code", size: 64, modified_at: 3 },
 ];
+let notesText = "# notes";
 const DOCX_HTML = '<h1 data-p="0">Findings</h1><p data-p="1">The sample consisted of twenty four interviews and two groups.</p>';
 
 const applyFixes = vi.fn(async (..._a: unknown[]) => ({ ok: true, applied: 1 }));
@@ -61,7 +62,7 @@ vi.mock("../api", async () => {
         ? { ok: true, path, kind: "docx", content: '<p data-p="0">The other file.</p>', paragraphs: 1 }
         : path.endsWith(".docx")
         ? { ok: true, path, kind: "docx", content: DOCX_HTML, paragraphs: 2 }
-        : { ok: true, path, kind: "markdown", content: "# notes" },
+        : { ok: true, path, kind: "markdown", content: notesText },
   };
 });
 
@@ -73,6 +74,27 @@ beforeEach(() => {
   vi.spyOn(window, "confirm").mockReturnValue(true);
 });
 afterEach(cleanup);
+
+// Owner report 2026-12-10: "if we use mimi puppy to revise the output, it does not really
+// change it." The file had changed on disk; the preview that asked for the change was
+// still showing what it read when it was opened.
+it("shows the new text when Mimi changes the file that is open", async () => {
+  const props = { sessionId: "s1", active: true, workspace: "/ws", toolNames: [], todo: [], running: false };
+  const { rerender } = render(<RightRail {...props} refreshKey={0} />);
+  fireEvent.click((await screen.findAllByText("notes.md"))[0]);
+  await screen.findByRole("heading", { name: "notes" });
+
+  const note = artifacts.find((a) => a.path === "notes.md")!;
+  note.modified_at += 1;
+  notesText = "# revised";
+  try {
+    rerender(<RightRail {...props} refreshKey={1} />);
+    await screen.findByRole("heading", { name: "revised" });
+  } finally {
+    note.modified_at -= 1;
+    notesText = "# notes";
+  }
+});
 
 describe("opening a produced file", () => {
   it("opens a script in the plain-language view, and a click on it drops no comment pin", async () => {

@@ -31,13 +31,17 @@ class _Provider(CapturingProvider):
         return ModelCapabilities(vision=self.vision)
 
 
-def _run(tmp_path, *, vision):
+def _run(tmp_path, *, vision, turns=None, redraw=False):
     chart = tmp_path / "figures" / "figure-01.png"
     chart.parent.mkdir()
     chart.write_bytes(PNG_BYTES)
+    drawn = []
 
     def plot() -> dict:
         """Draw a chart."""
+        drawn.append(1)
+        if redraw:
+            chart.write_bytes(PNG_BYTES + b"!" * len(drawn))
         return {"ok": True, "figures": ["figures/figure-01.png"], "_images": [str(chart)]}
 
     def note() -> dict:
@@ -52,7 +56,7 @@ def _run(tmp_path, *, vision):
         )
         registry.register(tool)
     provider = _Provider(
-        [tool_turn("plot", {}), tool_turn("note", {}, call_id="call_2"), text_turn("done")],
+        turns or [tool_turn("plot", {}), tool_turn("note", {}, call_id="call_2"), text_turn("done")],
         vision=vision,
     )
     engine = TurnEngine(
@@ -105,6 +109,28 @@ def test_a_model_without_vision_is_not_sent_the_chart(tmp_path):
 
     assert _images(provider.calls[1]) == []
     assert not any(m.get("steering") == "figures" for m in engine.messages)
+
+
+def _asked_to_fix(engine):
+    return ["Fix and redraw" in m["content"] for m in engine.messages if m.get("steering") == "figures"]
+
+
+def _plots(n):
+    return [tool_turn("plot", {}, call_id=f"call_{i}") for i in range(n)] + [text_turn("done")]
+
+
+def test_a_chart_opened_again_unchanged_is_shown_without_asking_for_another_fix(tmp_path):
+    engine, provider = _run(tmp_path, vision=True, turns=_plots(3))
+
+    assert _asked_to_fix(engine) == [True, False, False]
+    # It is still shown each time: the model asked to see it.
+    assert all(len(_images(call)) == 1 for call in provider.calls[1:4])
+
+
+def test_a_redrawn_chart_is_checked_again_but_not_for_ever(tmp_path):
+    engine, _ = _run(tmp_path, vision=True, turns=_plots(4), redraw=True)
+
+    assert _asked_to_fix(engine) == [True, True, False, False]
 
 
 def test_engine_nudges_are_not_kept_as_the_users_own_words():
