@@ -1835,6 +1835,15 @@ def create_app(manager: SessionManager) -> FastAPI:
     def mail_thread_bin(key: str) -> dict[str, Any]:
         return manager.mail.bin(key)
 
+    @app.get("/v1/mail/bin")
+    def mail_binned() -> dict[str, Any]:
+        return manager.mail.binned()
+
+    @app.post("/v1/mail/message/restore")
+    def mail_message_restore(body: dict) -> dict[str, Any]:
+        body = body if isinstance(body, dict) else {}
+        return manager.mail.restore(str(body.get("folder") or ""), body.get("uid") or 0)
+
     @app.get("/v1/mail/message")
     def mail_message(folder: str = "", uid: int = 0) -> dict[str, Any]:
         return manager.mail.message(folder, uid)

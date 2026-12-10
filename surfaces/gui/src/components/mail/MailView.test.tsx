@@ -39,6 +39,8 @@ const api = vi.hoisted(() => ({
   reportProblem: vi.fn(),
   getMailSettings: vi.fn(),
   putMailSettings: vi.fn(),
+  getMailBin: vi.fn(),
+  restoreMailMessage: vi.fn(),
 }));
 const DRAFT = {
   id: "d1", thread_key: "", to: "ben@example.com", cc: "", subject: "Lunch on Thursday", body: "Noon?",
@@ -71,6 +73,8 @@ beforeEach(() => {
   api.sendMailDraft.mockResolvedValue({ ok: true, note: "" });
   api.getMailSettings.mockResolvedValue({ ok: true, sorting: false, excluded: [], sort_error: "" });
   api.putMailSettings.mockResolvedValue({ ok: true, sorting: true, excluded: [], sort_error: "" });
+  api.getMailBin.mockResolvedValue([]);
+  api.restoreMailMessage.mockResolvedValue({ ok: true });
   api.searchMail.mockResolvedValue({ ok: true, results: [{ ...ENVELOPE, folder: "Archive", uid: 9, subject: "Invoice January" }] });
 });
 
@@ -361,6 +365,56 @@ describe("MailView", () => {
     // The inbox is still there to go back to.
     fireEvent.click(screen.getByTestId("mail-tab-all"));
     expect(screen.getByTestId("mail-row").textContent).toContain("Plan for Friday");
+  });
+
+  it("lists what was deleted under Bin, opens a message there and puts it back in the inbox", async () => {
+    const GONE = { ...ENVELOPE, folder: "Trash", uid: 4, subject: "Old offer", unread: true };
+    api.getMailStatus.mockResolvedValue({ ...STATUS, has_bin: true, last_sync: 5 });
+    api.getMailBin.mockResolvedValue([GONE]);
+    api.getMailMessage.mockResolvedValue({ ...GONE, ok: true, thread_key: "k9", draft: "", html: "<p>Half price.</p>", text: "Half price.", attachments: [] });
+    render(<MailView onOpenConnectors={() => {}} />);
+    await screen.findByTestId("mail-row");
+    // The bin is not asked for until its tab is opened.
+    expect(api.getMailBin).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("mail-tab-bin"));
+    await waitFor(() => expect(screen.getByTestId("mail-row").textContent).toContain("Old offer"));
+    api.getMailBin.mockResolvedValue([]);
+    fireEvent.click(screen.getByTestId("mail-row"));
+    await waitFor(() => expect(api.getMailMessage).toHaveBeenCalledWith("Trash", 4));
+    // Nothing to archive or bin a second time; the one thing offered is the way back.
+    expect(screen.queryByTestId("mail-bin")).toBeNull();
+    fireEvent.click(screen.getByTestId("mail-restore"));
+    await waitFor(() => expect(api.restoreMailMessage).toHaveBeenCalledWith("Trash", 4));
+    expect((await screen.findByTestId("mail-notice")).textContent).toBe("Moved back to the inbox.");
+    expect(screen.queryByTestId("mail-row")).toBeNull();
+    expect(screen.getByTestId("mail-list-empty").textContent).toBe("The bin is empty.");
+  });
+
+  it("says why a message could not be put back, and it stays in the bin", async () => {
+    const GONE = { ...ENVELOPE, folder: "Trash", uid: 4, subject: "Old offer" };
+    api.getMailStatus.mockResolvedValue({ ...STATUS, has_bin: true });
+    api.getMailBin.mockResolvedValue([GONE]);
+    api.restoreMailMessage.mockResolvedValue({ ok: false, error: "This mailbox cannot move mail" });
+    render(<MailView onOpenConnectors={() => {}} />);
+    fireEvent.click(await screen.findByTestId("mail-tab-bin"));
+    fireEvent.click(await screen.findByTestId("mail-row"));
+    fireEvent.click(await screen.findByTestId("mail-restore"));
+    expect((await screen.findByTestId("mail-notice")).textContent).toBe("This mailbox cannot move mail");
+    expect((await screen.findByTestId("mail-row")).textContent).toContain("Old offer");
+  });
+
+  it("says that the mailbox has no bin folder instead of showing an empty list, and a search result has no way back", async () => {
+    api.getMailStatus.mockResolvedValue({ ...STATUS, has_bin: false, last_sync: 5 });
+    render(<MailView onOpenConnectors={() => {}} />);
+    fireEvent.click(await screen.findByTestId("mail-tab-bin"));
+    await waitFor(() => expect(screen.getByTestId("mail-list-empty").textContent).toContain("could not find a bin folder"));
+
+    fireEvent.change(screen.getByTestId("mail-search"), { target: { value: "invoice" } });
+    fireEvent.submit(screen.getByTestId("mail-search").closest("form")!);
+    fireEvent.click(await screen.findByTestId("mail-row"));
+    await waitFor(() => expect(api.getMailMessage).toHaveBeenCalledWith("Archive", 9));
+    expect(screen.queryByTestId("mail-restore")).toBeNull();
   });
 
   it("says that the mailbox has no Sent folder instead of showing an empty list", async () => {

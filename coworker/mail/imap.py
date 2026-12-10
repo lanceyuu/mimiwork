@@ -363,8 +363,9 @@ class MailConnection:
             self._run(folder, operation)
 
     def move(self, folder: str, uids: list[int], role: str) -> None:
-        """Move to the `archive` or `bin` folder. There is no copy-and-delete fallback:
-        without MOVE, deleting the original can take other messages with it."""
+        """Move to the `archive` or `bin` folder, or back to the `inbox`. There is no
+        copy-and-delete fallback: without MOVE, deleting the original can take other
+        messages with it."""
 
         def operation(imap):
             target = self._roles.get(role)

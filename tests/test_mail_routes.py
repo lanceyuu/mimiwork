@@ -92,6 +92,22 @@ def test_the_screen_can_list_what_was_sent_apart_from_the_inbox(tmp_path):
     assert (thread["in_inbox"], thread["messages"][0]["folder"]) == (False, "Sent")
 
 
+def test_the_screen_can_look_through_the_bin_and_put_a_message_back(tmp_path):
+    server = FakeMailServer()
+    server.add("Trash", mail("Junk"), seen=True)
+    client = _client(tmp_path, server)
+    assert client.get("/v1/mail/status").json()["has_bin"] is False  # not looked for yet
+    assert _sync(client)["has_bin"] is True
+
+    (gone,) = client.get("/v1/mail/bin").json()["messages"]
+    assert (gone["subject"], gone["folder"], gone["uid"]) == ("Junk", "Trash", 1)
+    assert client.get("/v1/mail/threads").json()["threads"] == []
+
+    assert client.post("/v1/mail/message/restore", json={"folder": "Trash", "uid": 1}).json() == {"ok": True}
+    assert client.post("/v1/mail/message/restore", json={}).json()["ok"] is False
+    assert server.subjects("INBOX") == ["Junk"]
+
+
 def test_archive_and_bin_move_the_conversation_and_the_list_follows(tmp_path):
     server = FakeMailServer()
     server.add("INBOX", mail("To archive", days_ago=2))
@@ -250,7 +266,9 @@ def test_sorting_is_turned_on_over_rest_and_the_inbox_is_then_asked_for_by_tab(t
     client = _client(tmp_path, server)
     manager = client.app.state.manager
     assert client.get("/v1/mail/status").json()["sorting_asked"] is False
-    assert client.get("/v1/mail/settings").json() == {"ok": True, "sorting": False, "excluded": [], "sort_error": ""}
+    assert client.get("/v1/mail/settings").json() == {
+        "ok": True, "sorting": False, "excluded": [], "sort_error": "", "drafting": False, "draft_error": "",
+    }
 
     # The model in these tests answers "ok", which is not the answer sorting asks for, so
     # only the rules sort here; what matters is which model was asked, and with what.
@@ -259,7 +277,7 @@ def test_sorting_is_turned_on_over_rest_and_the_inbox_is_then_asked_for_by_tab(t
     manager.model = "openai:gpt-4o"
     assert manager._mail_sort_model() == "openai:gpt-4o"
     assert client.put("/v1/mail/settings", json={"sorting": True, "excluded": ["@x.example"]}).json() == {
-        "ok": True, "sorting": True, "excluded": ["@x.example"], "sort_error": "",
+        "ok": True, "sorting": True, "excluded": ["@x.example"], "sort_error": "", "drafting": False, "draft_error": "",
     }
     _sync(client)
     _sync(client)

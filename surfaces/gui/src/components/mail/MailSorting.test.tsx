@@ -53,6 +53,24 @@ describe("MailSortingSettings", () => {
     expect(onChanged).toHaveBeenCalledTimes(2);
   });
 
+  it("turns drafting ahead on and off, and says what it costs and that nothing is sent", async () => {
+    render(<MailSortingSettings onChanged={() => {}} onClose={() => {}} />);
+    const drafting = await screen.findByTestId("mail-drafting-switch");
+    expect(drafting).toHaveProperty("checked", false);
+    expect(screen.getByTestId("mail-settings").textContent).toContain("Nothing is sent until you press Send.");
+    fireEvent.click(drafting);
+    await waitFor(() => expect(api.putMailSettings).toHaveBeenLastCalledWith({ drafting: true }));
+    await waitFor(() => expect(screen.getByTestId("mail-drafting-switch")).toHaveProperty("checked", true));
+  });
+
+  it("keeps drafting ahead waiting while sorting is off, and says why", async () => {
+    api.getMailSettings.mockResolvedValue({ ...SETTINGS, sorting: false, drafting: true, draft_error: "Mimi could not draft a reply. Out of credits." });
+    render(<MailSortingSettings onChanged={() => {}} onClose={() => {}} />);
+    expect(await screen.findByTestId("mail-drafting-switch")).toHaveProperty("disabled", true);
+    expect(screen.getByTestId("mail-settings").textContent).toContain("Turn on sorting first");
+    expect(screen.getByTestId("mail-draft-error").textContent).toContain("Out of credits");
+  });
+
   it("shows why a list was refused and keeps what was typed", async () => {
     api.putMailSettings.mockResolvedValue({ ok: false, error: '"ana" is not an address or a domain.' });
     render(<MailSortingSettings onChanged={() => {}} onClose={() => {}} />);

@@ -155,6 +155,7 @@ export function MailReader({
   canBin,
   onArchive,
   onBin,
+  onRestore,
   onUnread,
   onChanged,
   onDrafts,
@@ -166,6 +167,8 @@ export function MailReader({
   canBin: boolean;
   onArchive: (key: string) => void;
   onBin: (key: string) => void;
+  /** Given when the one message shown is in the bin: put it back in the inbox. */
+  onRestore?: () => void;
   onUnread: (key: string) => void;
   /** The reader changed something the list shows (it marked the conversation read). */
   onChanged: () => void;
@@ -289,7 +292,18 @@ export function MailReader({
           ))
         ) : opened.kind === "message" ? (
           // A search result is shown alone. Archive and Bin are not offered: it may already
-          // be archived, or sit in a folder Mail does not manage.
+          // be archived, or sit in a folder Mail does not manage. A message opened from the
+          // bin has the one thing that can be done with it there.
+          <>
+          {onRestore && (
+            <div className="mail-reader-head">
+              <div className="mail-actions">
+                <button className="btn sm" data-testid="mail-restore" onClick={onRestore}>
+                  <Icon name="inbox" size={14} /> {t("Move to inbox")}
+                </button>
+              </div>
+            </div>
+          )}
           <MessageCard
             folder={opened.folder}
             uid={opened.uid}
@@ -301,6 +315,7 @@ export function MailReader({
             chosen={picked?.messageId ?? null}
             onLoaded={setAlone}
           />
+          </>
         ) : null}
         <MailDraftError error={work.error} report={work.modelFailed} />
         {work.draft ? (

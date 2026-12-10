@@ -147,9 +147,12 @@ class MailSync:
         # "0" is not the same as never having looked: only then can the screen say that
         # this mailbox has no Sent folder.
         self._store.put("has_sent", "1" if roles.get("sent") else "0")
+        self._store.put("has_bin", "1" if roles.get("bin") else "0")
         # Sent is synced so a conversation shows your own replies, and for the Sent list.
-        synced = [roles[role] for role in ("inbox", "sent") if roles.get(role)]
-        for role in ("inbox", "sent"):
+        # The bin is synced only to be looked through, and to put a message back from.
+        kept = ("inbox", "sent", "bin")
+        synced = [roles[role] for role in kept if roles.get(role)]
+        for role in kept:
             if roles.get(role):
                 self._folder(account, roles[role], role, now)
         self._check()

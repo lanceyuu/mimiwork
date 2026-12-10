@@ -55,6 +55,10 @@ _AHEAD, _AHEAD_MAX_BYTES = 100, 2_000_000
 # Keeping the mailbox up to date while the app is open: how often, how soon after launch,
 # and the longest wait between tries at a mailbox that keeps failing.
 _KEEP_EVERY, _KEEP_FIRST, _KEEP_SLOWEST = 120.0, 5.0, 1800.0
+# Replies drafted ahead (the owner's ask, 2026-12-10): how many in one pass at most, and how
+# old the newest message of a conversation may be. Each one is a request to the model, so
+# turning this on must not set Mimi writing to everything that ever needed a reply.
+_AHEAD_DRAFTS, _AHEAD_DRAFT_SECONDS = 5, 3 * 86400
 _MAX_EXCLUDED = 200
 # An address, or @ and a domain. Anything else would be saved and never match anyone,
 # leaving the user to believe a sender is excluded when their mail is still being sent.
@@ -350,6 +354,7 @@ class MailService:
             "last_error": self._store.get("last_error"),
             "can_archive": bool(self._store.get("can_archive")),
             "can_bin": bool(self._store.get("can_bin")),
+            "has_bin": self._store.get("has_bin") == "1",
             # None until a pass has looked: "no Sent folder" is said only once that is known.
             "has_sent": {"1": True, "0": False}.get(self._store.get("has_sent")),
             "sorting": self._sorting(),
@@ -387,9 +392,17 @@ class MailService:
             rows = [row for row in rows if row["category"] == tab]
         return {"ok": True, "threads": rows}
 
+    def binned(self) -> dict[str, Any]:
+        """What is in the mailbox's bin, newest first, each message by itself."""
+        return {"ok": True, "messages": [_public(row) for row in self._store.binned(self._account())]}
+
     # -- sorting ---------------------------------------------------------------------
     def _sorting(self) -> bool:
         return self._store.get("sorting") == "on"
+
+    def _drafting(self) -> bool:
+        """Drafting ahead works from what sorting found, so it is on only while sorting is."""
+        return self._sorting() and self._store.get("drafting") == "on"
 
     def _excluded(self) -> list[str]:
         try:
@@ -405,10 +418,15 @@ class MailService:
             "excluded": self._excluded(),
             # Why the last attempt to sort did not work, or "". Shown here and nowhere else.
             "sort_error": self._store.get("sort_error"),
+            # Whether Mimi writes a first draft for mail that needs a reply. Kept as the
+            # user set it while sorting is off, and does nothing until sorting is back on.
+            "drafting": self._store.get("drafting") == "on",
+            "draft_error": self._store.get("draft_error"),
         }
 
     def put_settings(self, changes: Any) -> dict[str, Any]:
-        """Turn sorting on or off, and say whose mail is never sent to be sorted."""
+        """Turn sorting or drafting ahead on or off, and say whose mail is never sent to
+        be sorted."""
         account = self._account()
         if not account:
             return _not_connected()
@@ -430,10 +448,11 @@ class MailService:
                     }
                 clean.append(rule)
             clean = list(dict.fromkeys(clean))
-        if "sorting" in changes and not isinstance(changes["sorting"], bool):
-            # Anything but a plain yes or no is refused: taken as "no" it would turn
-            # sorting off and remove everything it had written.
-            return {"ok": False, "error": "This setting could not be saved."}
+        for name in ("sorting", "drafting"):
+            if name in changes and not isinstance(changes[name], bool):
+                # Anything but a plain yes or no is refused: taken as "no" it would turn
+                # sorting off and remove everything it had written.
+                return {"ok": False, "error": "This setting could not be saved."}
         if "excluded" in changes:
             self._store.put("excluded", json.dumps(clean))
             # What was already said about their mail goes too, not only out of sight.
@@ -449,6 +468,12 @@ class MailService:
                 self._sync.request()
             else:
                 self._store.forget_sorting(account)
+        if "drafting" in changes:
+            # Turning it off leaves the drafts already written: they are the user's now.
+            self._store.put("drafting", "on" if changes["drafting"] else "off")
+            self._store.put("draft_error", "")
+            if changes["drafting"]:
+                self._sync.request()
         return self.settings()
 
     def _after_sync(self, account: str, check: Callable[[], None]) -> None:
@@ -456,6 +481,7 @@ class MailService:
         is downloaded first, so that sorting reads it from the cache."""
         self._download_ahead(account, check)
         self._sort(account, check)
+        self._draft_ahead(account, check)
 
     def _download_ahead(self, account: str, check: Callable[[], None]) -> None:
         """Download the text of the newest inbox mail that is not in the cache yet, newest
@@ -572,6 +598,73 @@ class MailService:
                 return
             # Asked about and not answered, or the request failed: counted, so it stops.
             self._store.note_unsorted(account, [item for item in batch if item["key"] not in said], epoch)
+
+    def _draft_ahead(self, account: str, check: Callable[[], None]) -> None:
+        """The last phase of a sync pass: write a first draft of a reply for recent mail
+        that sorting said needs one. Does nothing, and asks no model, unless the user has
+        turned it on. The draft is kept under Drafts like any other and nothing is sent.
+        Each message gets one try: a draft the user discarded is not written again."""
+        if not self._drafting() or self._complete is None:
+            return
+        epoch, rules, drafted = self._store.epoch, self._excluded(), self._store.drafted_for(account)
+        recent = time.time() - _AHEAD_DRAFT_SECONDS
+        profile = self._secrets.get("email:default") or {}
+        done = 0
+        for row in self._store.threads(account, INBOX):
+            if done >= _AHEAD_DRAFTS:
+                return
+            key = row["key"]
+            if row["category"] != triage.NEEDS_REPLY or row["date"] < recent:
+                continue
+            if triage.excluded(row["sender"], rules):
+                continue
+            received = self._store.thread_rows(account, key, INBOX)
+            if not received:
+                continue
+            answer = max(received, key=lambda r: (r["date"], r["uid"]))
+            identity = answer["message_id"] or f"{answer['folder']}/{answer['uid']}"
+            if drafted.get(key) == identity:
+                continue
+            check()
+            # Asked again before each one: it may have been turned off meanwhile.
+            if not self._drafting():
+                return
+            done += 1
+            # Noted before the model is asked, so a pass cut short does not ask twice.
+            self._store.note_drafted(account, key, identity, epoch)
+            if self._store.reply_draft(account, key):
+                continue  # the user has a reply under way; it is theirs
+            made = self.create_draft(answer["folder"], answer["uid"])
+            draft = self._store.draft(account, (made.get("draft") or {}).get("id", "")) if made.get("ok") else None
+            if draft is None or draft["body"].strip():
+                continue
+            try:
+                text = reply_writer.write_reply(
+                    self._complete,
+                    original=draft["orig_text"],
+                    sender=draft["orig_sender"],
+                    subject=draft["orig_subject"],
+                    date=draft["orig_date"],
+                    comments=[],
+                    name=str(profile.get("display_name") or "").strip(),
+                    ahead=True,
+                )
+                problem = "" if text else "The model returned nothing."
+            except _Stopped:
+                raise
+            except Exception as exc:  # every way a provider can fail lands here
+                text, problem = "", str(exc)
+            if epoch != self._store.epoch:
+                return
+            self._store.put("draft_error", f"Mimi could not draft a reply. {problem}"[:400] if problem else "")
+            now = self._store.draft(account, draft["id"])
+            if now is None or now["body"].strip() or draft["id"] in self._sending:
+                continue  # discarded, or the user began writing while the model was asked
+            if not text or not self._drafting():
+                # Nothing to put in it: an empty reply nobody asked for is not left behind.
+                self._store.delete_draft(account, draft["id"])
+                continue
+            self._store.update_draft(account, draft["id"], {"body": text}, time.time())
 
     def thread(self, key: str) -> dict[str, Any]:
         account = self._account()
@@ -695,6 +788,26 @@ class MailService:
                 except MailError:
                     # Put back, unless the mailbox was disconnected in the meantime.
                     self._store.add(rows, epoch=epoch)
+                    raise
+        finally:
+            self._sync.request()
+        return {"ok": True}
+
+    @_answers
+    def restore(self, folder: str, uid: int) -> dict[str, Any]:
+        """Put one message from the bin back in the inbox."""
+        account = self._account()
+        row = self._store.row(account, folder, uid) if _named(folder, uid) else None
+        if row is None or folder != self._store.folder_for(account, "bin"):
+            return {"ok": False, "error": "This message is no longer in the bin."}
+        epoch = self._store.epoch
+        try:
+            with self._store.changing():
+                self._store.remove(account, folder, [uid])
+                try:
+                    self._conn.move(folder, [uid], "inbox")
+                except MailError:
+                    self._store.add([row], epoch=epoch)
                     raise
         finally:
             self._sync.request()

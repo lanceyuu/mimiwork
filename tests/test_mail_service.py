@@ -321,6 +321,62 @@ def test_moving_to_the_bin_uses_the_bin_folder(tmp_path):
     assert server.subjects("Trash") == ["Junk"]
 
 
+def test_the_bin_lists_what_was_deleted_and_a_message_can_be_put_back(tmp_path):
+    server, service = _service(tmp_path)
+    server.add("INBOX", mail("Junk", message_id="<junk@x>"))
+    server.add("INBOX", mail("Keep"))
+    row = next(t for t in _synced(service) if t["subject"] == "Junk")
+    assert service.status()["has_bin"] is True
+    assert service.binned() == {"ok": True, "messages": []}
+
+    assert service.bin(row["key"]) == {"ok": True}
+    assert [t["subject"] for t in _synced(service)] == ["Keep"]
+    (gone,) = service.binned()["messages"]
+    assert (gone["subject"], gone["folder"]) == ("Junk", "Trash")
+    # It opens from the bin like any other message.
+    assert "Body." in service.message(gone["folder"], gone["uid"])["text"]
+
+    assert service.restore(gone["folder"], gone["uid"]) == {"ok": True}
+    assert service.binned()["messages"] == []  # at once, before the next pass
+    assert sorted(t["subject"] for t in _synced(service)) == ["Junk", "Keep"]
+    assert (server.subjects("Trash"), sorted(server.subjects("INBOX"))) == ([], ["Junk", "Keep"])
+
+
+def test_only_a_message_in_the_bin_can_be_put_back_and_a_refusal_leaves_it_listed(tmp_path):
+    server, service = _service(tmp_path)
+    server.add("INBOX", mail("Keep"))
+    server.add("Trash", mail("Junk"))
+    _synced(service)
+    gone = {"ok": False, "error": "This message is no longer in the bin."}
+    assert service.restore("INBOX", 1) == gone
+    assert service.restore("Trash", 99) == gone
+    assert service.restore("", 0) == gone
+    assert server.subjects("INBOX") == ["Keep"]
+
+    server.capabilities = "IMAP4rev1"
+    service._conn.close()  # the next login learns the server cannot move
+    assert service.restore("Trash", 1) == {"ok": False, "error": "This mailbox cannot move mail"}
+    assert [m["subject"] for m in service.binned()["messages"]] == ["Junk"]
+
+
+def test_a_deleted_message_does_not_come_back_into_its_conversation(tmp_path):
+    server, service = _service(tmp_path)
+    server.add("Trash", mail("Plan", message_id="<old@x>", body="Deleted last week.", days_ago=7))
+    server.add("INBOX", mail("Re: Plan", message_id="<new@x>", references="<old@x>"))
+    (row,) = _synced(service)
+    assert row["count"] == 1
+    assert [m["message_id"] for m in service.thread(row["key"])["messages"]] == ["<new@x>"]
+    assert [m["message_id"] for m in service.binned()["messages"]] == ["<old@x>"]
+
+
+def test_a_mailbox_with_no_bin_folder_says_so_and_lists_nothing(tmp_path):
+    server, service = _service(tmp_path, folders={"INBOX": "\\HasNoChildren"})
+    server.add("INBOX", mail("Keep"))
+    _synced(service)
+    assert service.status()["has_bin"] is False
+    assert service.binned() == {"ok": True, "messages": []}
+
+
 def test_a_refused_move_puts_the_conversation_back_and_says_why(tmp_path):
     server, service = _service(tmp_path)
     server.add("INBOX", mail("Stay"))
@@ -1055,7 +1111,9 @@ def test_sorting_is_off_until_turned_on_and_then_no_model_is_asked(tmp_path):
     assert set(_by_subject(service).values()) == {("", "")}
     # A tab asked for while sorting is off is the whole inbox.
     assert len(service.threads("needs_reply")["threads"]) == 4
-    assert service.settings() == {"ok": True, "sorting": False, "excluded": [], "sort_error": ""}
+    assert service.settings() == {
+        "ok": True, "sorting": False, "excluded": [], "sort_error": "", "drafting": False, "draft_error": "",
+    }
 
     # Saying no is an answer too: the question is not asked again.
     assert service.put_settings({"sorting": False})["sorting"] is False
@@ -1072,6 +1130,7 @@ def test_rules_sort_your_own_last_word_and_bulk_mail_and_the_model_is_asked_only
     monkeypatch.setattr(service._sync, "request", lambda: asked_for_a_pass.append(True))
     assert service.put_settings({"sorting": True, "excluded": [" @Secret.example ", "@secret.example", ""]}) == {
         "ok": True, "sorting": True, "excluded": ["@secret.example"], "sort_error": "",
+        "drafting": False, "draft_error": "",
     }
     assert asked_for_a_pass == [True]
     service._sync.run_once()
@@ -1328,3 +1387,119 @@ def test_disconnecting_during_sorting_leaves_nothing_it_learned_behind(tmp_path)
     service._sync.run_once()
     assert service._store.get("sort_error") == ""
 
+
+
+# -- replies drafted ahead ---------------------------------------------------------------
+class _Drafter:
+    """Stands in for the model that writes replies."""
+
+    def __init__(self, text="Dear Ana,\n\nYes, [confirm the time].\n\nShubin", error=""):
+        self.text, self.error, self.asked = text, error, []
+
+    def __call__(self, system, user):
+        self.asked.append((system, user))
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.text
+
+
+def _drafting(tmp_path, monkeypatch, drafter, **mail_options):
+    server, _, service = _writer(tmp_path, model=drafter, sorter=_Sorter())
+    server.add("INBOX", mail("Friday?", message_id="<ana@x>", body="Can we meet on Friday?", **mail_options))
+    _turn_sorting_on(service, monkeypatch)
+    return server, service
+
+
+def test_drafting_ahead_is_off_until_turned_on_and_asks_no_model(tmp_path, monkeypatch):
+    drafter = _Drafter()
+    _, service = _drafting(tmp_path, monkeypatch, drafter)
+    service._sync.run_once()
+    assert _by_subject(service)["Friday?"][0] == "needs_reply"
+    assert drafter.asked == [] and service.drafts()["drafts"] == []
+    assert service.put_settings({"drafting": "yes"}) == {"ok": False, "error": "This setting could not be saved."}
+
+
+def test_mail_that_needs_a_reply_gets_one_first_draft_and_nothing_is_sent(tmp_path, monkeypatch):
+    drafter = _Drafter()
+    server, service = _drafting(tmp_path, monkeypatch, drafter)
+    # Old mail that needs a reply is left alone: turning this on is not a request to
+    # answer everything that ever came in.
+    server.add("INBOX", mail("Last month", sender="Ben <ben@example.com>", message_id="<ben@x>", days_ago=30))
+    assert service.put_settings({"drafting": True})["drafting"] is True
+    service._sync.run_once()
+
+    (draft,) = service.drafts()["drafts"]
+    assert (draft["subject"], draft["to"]) == ("Re: Friday?", "Ana <ana@example.com>")
+    assert draft["body"] == drafter.text
+    (system, user), = drafter.asked
+    assert "first drafts" in system and "square brackets" in system
+    assert "Can we meet on Friday?" in user and "Sign the reply as: Shubin" in user
+    assert server.commands("APPEND") == []  # kept on this computer; nothing went to the mailbox
+    # The reader finds it with the conversation.
+    (row,) = [t for t in service.threads()["threads"] if t["subject"] == "Friday?"]
+    assert service.thread(row["key"])["draft"] == draft["id"]
+
+    # A draft the user threw away is not written again.
+    service.delete_draft(draft["id"])
+    service._sync.run_once()
+    assert len(drafter.asked) == 1 and service.drafts()["drafts"] == []
+
+    # A new message in the conversation is a new question.
+    server.add("INBOX", mail("Re: Friday?", message_id="<ana2@x>", references="<ana@x>", body="Or Monday?"))
+    service._sync.run_once()
+    assert len(drafter.asked) == 2 and "Or Monday?" in drafter.asked[1][1]
+
+
+def test_a_reply_the_user_has_started_is_never_written_over(tmp_path, monkeypatch):
+    drafter = _Drafter()
+    _, service = _drafting(tmp_path, monkeypatch, drafter)
+    service._sync.run_once()
+    mine = service.create_draft("INBOX", 1)["draft"]
+    service.put_settings({"drafting": True})
+    service._sync.run_once()
+    assert drafter.asked == []
+    assert [d["id"] for d in service.drafts()["drafts"]] == [mine["id"]]
+
+
+def test_a_sender_kept_from_sorting_is_kept_from_drafting_and_sorting_off_stops_it(tmp_path, monkeypatch):
+    drafter = _Drafter()
+    server, service = _drafting(tmp_path, monkeypatch, drafter)
+    service.put_settings({"drafting": True})
+    service._store.put("sorting", "off")
+    service._sync.run_once()
+    assert drafter.asked == []
+
+    service._store.put("sorting", "on")
+    service._sync.run_once()  # sorted, and drafted
+    assert len(drafter.asked) == 1
+    server.add("INBOX", mail("Budget", sender="Ben <ben@secret.example>", message_id="<ben@x>"))
+    service._sync.run_once()
+    assert len(drafter.asked) == 2
+    server.add("INBOX", mail("Budget 2", sender="Ben <ben@secret.example>", message_id="<ben2@x>"))
+    service.put_settings({"excluded": ["@secret.example"]})
+    service._sync.run_once()
+    assert len(drafter.asked) == 2
+
+
+def test_a_model_that_cannot_draft_leaves_no_empty_reply_and_the_reason_is_kept(tmp_path, monkeypatch):
+    drafter = _Drafter(error="Your account is out of credits.")
+    _, service = _drafting(tmp_path, monkeypatch, drafter)
+    service.put_settings({"drafting": True})
+    for _ in range(3):
+        service._sync.run_once()
+    assert len(drafter.asked) == 1  # one try for each message
+    assert service.drafts()["drafts"] == []
+    assert service.settings()["draft_error"] == "Mimi could not draft a reply. Your account is out of credits."
+    assert service.status()["last_error"] == ""
+
+
+def test_a_pass_drafts_five_replies_at_most(tmp_path, monkeypatch):
+    drafter = _Drafter()
+    server, service = _drafting(tmp_path, monkeypatch, drafter)
+    for n in range(7):
+        server.add("INBOX", mail(f"Question {n}", sender=f"P{n} <p{n}@example.com>", message_id=f"<q{n}@x>"))
+    service.put_settings({"drafting": True})
+    service._sync.run_once()
+    assert len(service.drafts()["drafts"]) == 5
+    service._sync.run_once()
+    assert len(service.drafts()["drafts"]) == 8

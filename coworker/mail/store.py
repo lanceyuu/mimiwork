@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS thread_ai (
   summary TEXT NOT NULL DEFAULT '', for_message TEXT NOT NULL DEFAULT '',
   tries INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (account, thread_key));
+CREATE TABLE IF NOT EXISTS drafted (
+  account TEXT NOT NULL, thread_key TEXT NOT NULL, for_message TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (account, thread_key));
 CREATE UNIQUE INDEX IF NOT EXISTS draft_reply ON draft (account, thread_key) WHERE thread_key != '';
 """
 _COLUMNS = (
@@ -228,7 +231,7 @@ class MailStore:
         """(key, every row oldest first, the rows in the inbox) for each conversation with
         at least one message in the inbox."""
         groups: dict[str, list[dict[str, Any]]] = {}
-        for row in self._all("SELECT * FROM message WHERE account = ? ORDER BY date", (account,)):
+        for row in self._kept(account):
             groups.setdefault(row["thread_key"], []).append(row)
         out = []
         for key, rows in groups.items():
@@ -236,6 +239,25 @@ class MailStore:
             if received:
                 out.append((key, rows, received))
         return out
+
+    def _kept(self, account: str, key: str = "") -> list[dict[str, Any]]:
+        """Every message that is not in the bin, oldest first; with `key`, one conversation's.
+        The bin is synced so it can be looked through, and that is all: a message the user
+        deleted must not come back into its conversation, or be what sorting reads."""
+        where, params = "account = ? AND folder != ?", [account, self.folder_for(account, "bin")]
+        if key:
+            where, params = where + " AND thread_key = ?", [*params, key]
+        return self._all(f"SELECT * FROM message WHERE {where} ORDER BY date", tuple(params))
+
+    def binned(self, account: str) -> list[dict[str, Any]]:
+        """What is in the bin, newest first, one row for each message."""
+        folder = self.folder_for(account, "bin")
+        if not folder:
+            return []
+        return self._all(
+            "SELECT * FROM message WHERE account = ? AND folder = ? ORDER BY date DESC, uid DESC",
+            (account, folder),
+        )
 
     def threads(self, account: str, inbox: str) -> list[dict[str, Any]]:
         """Conversations with at least one message in the inbox, newest first. `category`
@@ -355,14 +377,8 @@ class MailStore:
             self.revision += 1 if gone else 0
 
     def thread(self, account: str, key: str, inbox: str) -> list[dict[str, Any]]:
-        """A conversation's messages from every synced folder, oldest first."""
-        return _distinct(
-            self._all(
-                "SELECT * FROM message WHERE account = ? AND thread_key = ? ORDER BY date",
-                (account, key),
-            ),
-            inbox,
-        )
+        """A conversation's messages from every synced folder but the bin, oldest first."""
+        return _distinct(self._kept(account, key), inbox)
 
     def thread_rows(self, account: str, key: str, folder: str) -> list[dict[str, Any]]:
         """Every row of a conversation in one folder, duplicates included. This is what a
@@ -428,11 +444,13 @@ class MailStore:
         can still be rewritten from them."""
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM body WHERE opened_at < ?", (now - _BODY_SECONDS,))
-            # What sorting said about a conversation goes with the conversation's mail.
-            self._conn.execute(
-                "DELETE FROM thread_ai WHERE NOT EXISTS (SELECT 1 FROM message WHERE "
-                "message.account = thread_ai.account AND message.thread_key = thread_ai.thread_key)"
-            )
+            # What sorting said about a conversation goes with the conversation's mail, and
+            # so does the note that a reply was drafted for it.
+            for table in ("thread_ai", "drafted"):
+                self._conn.execute(
+                    f"DELETE FROM {table} WHERE NOT EXISTS (SELECT 1 FROM message WHERE "
+                    f"message.account = {table}.account AND message.thread_key = {table}.thread_key)"
+                )
             has_mail = (
                 "EXISTS (SELECT 1 FROM message WHERE message.account = comment.account "
                 "AND message.thread_key = comment.thread_key)"
@@ -531,6 +549,23 @@ class MailStore:
         with self._lock, self._conn:
             self._conn.execute("UPDATE draft SET send_started_at = ? WHERE id = ?", (started_at, draft_id))
 
+    # -- replies drafted ahead -------------------------------------------------------
+    def drafted_for(self, account: str) -> dict[str, str]:
+        """thread_key -> the message a reply was last drafted ahead for, or tried for."""
+        rows = self._all("SELECT thread_key, for_message FROM drafted WHERE account = ?", (account,))
+        return {row["thread_key"]: row["for_message"] for row in rows}
+
+    def note_drafted(self, account: str, key: str, for_message: str, epoch: int) -> None:
+        """Remember that this message has had its one draft, so a draft the user discarded
+        is not written again on the next pass, nor one the model could not write."""
+        with self._lock, self._conn:
+            if epoch != self.epoch:
+                return
+            self._conn.execute(
+                "INSERT OR REPLACE INTO drafted (account, thread_key, for_message) VALUES (?, ?, ?)",
+                (account, key, for_message),
+            )
+
     # -- settings --------------------------------------------------------------------
     def get(self, key: str) -> str:
         rows = self._all("SELECT value FROM setting WHERE key = ?", (key,))
@@ -549,12 +584,15 @@ class MailStore:
         with self._lock, self._conn:
             changed = sum(
                 self._conn.execute(f"DELETE FROM {table} WHERE account != ?", (account,)).rowcount
-                for table in ("folder", "message", "body", "comment", "draft", "thread_ai")
+                for table in ("folder", "message", "body", "comment", "draft", "thread_ai", "drafted")
             )
             if changed:
                 # Another mailbox was here. What its owner agreed to, and whose mail they
                 # kept from sorting, were answers about that mailbox: this one is asked afresh.
-                self._conn.execute("DELETE FROM setting WHERE key IN ('sorting', 'excluded', 'sort_error')")
+                self._conn.execute(
+                    "DELETE FROM setting WHERE key IN "
+                    "('sorting', 'excluded', 'sort_error', 'drafting', 'draft_error')"
+                )
             self.revision += 1 if changed else 0
 
     def keep_folders(self, account: str, folders: list[str]) -> None:
@@ -573,7 +611,7 @@ class MailStore:
     def clear(self) -> None:
         """Empty the cache, for when the mailbox is disconnected."""
         with self._lock, self._conn:
-            for table in ("folder", "message", "body", "setting", "comment", "draft", "thread_ai"):
+            for table in ("folder", "message", "body", "setting", "comment", "draft", "thread_ai", "drafted"):
                 self._conn.execute(f"DELETE FROM {table}")
             self.revision += 1
             # A pass, or a request, still running when the mailbox was disconnected must

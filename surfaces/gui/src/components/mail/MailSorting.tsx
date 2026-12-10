@@ -33,7 +33,8 @@ export function MailSortingOffer({ onAnswer }: { onAnswer: (on: boolean) => void
   );
 }
 
-/** Mail's settings: the sorting switch, and whose mail is never sent to be sorted. */
+/** Mail's settings: the sorting switch, drafting replies ahead, and whose mail is never
+ *  sent to be sorted. */
 export function MailSortingSettings({ onChanged, onClose }: { onChanged: () => void; onClose: () => void }) {
   const t = useT();
   const [settings, setSettings] = useState<MailSettings | null>(null);
@@ -56,7 +57,7 @@ export function MailSortingSettings({ onChanged, onClose }: { onChanged: () => v
     };
   }, []);
 
-  const save = async (changes: { sorting?: boolean; excluded?: string[] }) => {
+  const save = async (changes: { sorting?: boolean; drafting?: boolean; excluded?: string[] }) => {
     setSaved(false);
     const reply = await putMailSettings(changes).catch(offline);
     if (!reply.ok) return setError(reply.error || OFFLINE);
@@ -68,9 +69,9 @@ export function MailSortingSettings({ onChanged, onClose }: { onChanged: () => v
   };
 
   return (
-    <section className="mail-settings" data-testid="mail-settings" aria-label={t("Sorting")}>
+    <section className="mail-settings" data-testid="mail-settings" aria-label={t("Mail settings")}>
       <div className="mail-settings-head">
-        <strong>{t("Sorting")}</strong>
+        <strong>{t("Mail settings")}</strong>
         <button className="mail-inline-link" data-testid="mail-settings-close" onClick={onClose}>{t("Close")}</button>
       </div>
       {settings && (
@@ -86,6 +87,23 @@ export function MailSortingSettings({ onChanged, onClose }: { onChanged: () => v
           </label>
           <p className="mail-side-hint">
             {t("Mimi reads each new email to do this, which spends credits like the rest of the app. Turning it off removes what she wrote.")}
+          </p>
+          {/* Drafting works from what sorting found, so it waits for sorting. The switch
+              keeps what was chosen, and says why it is doing nothing. */}
+          <label className="mail-settings-switch">
+            <input
+              type="checkbox"
+              data-testid="mail-drafting-switch"
+              checked={!!settings.drafting}
+              disabled={!settings.sorting}
+              onChange={(event) => void save({ drafting: event.target.checked })}
+            />
+            <span>{t("Let Mimi write a first draft for mail that needs a reply")}</span>
+          </label>
+          <p className="mail-side-hint">
+            {t(settings.sorting
+              ? "Each draft spends credits and is kept under Drafts for you to finish. Nothing is sent until you press Send."
+              : "Turn on sorting first: drafting works from what sorting finds.")}
           </p>
           <label className="mail-side-label">
             {t("Never send mail from these senders to be sorted")}
@@ -112,6 +130,9 @@ export function MailSortingSettings({ onChanged, onClose }: { onChanged: () => v
             </button>
             {saved && <span className="mail-side-hint" role="status">{t("Saved.")}</span>}
           </div>
+          {settings.draft_error && (
+            <p className="mail-side-hint" data-testid="mail-draft-error" data-no-translate>{settings.draft_error}</p>
+          )}
           {settings.sort_error && (
             <p className="mail-side-hint" data-testid="mail-sort-error" data-no-translate>{settings.sort_error}</p>
           )}

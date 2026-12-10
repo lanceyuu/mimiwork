@@ -3,11 +3,13 @@ import {
   archiveMailThread,
   binMailThread,
   createMailDraft,
+  getMailBin,
   getMailDrafts,
   getMailStatus,
   getMailThreads,
   markMailThread,
   putMailSettings,
+  restoreMailMessage,
   searchMail,
   syncMail,
   type MailDraft,
@@ -29,7 +31,7 @@ const POLL_MS = 2000;
 const SYNC_EVERY_MS = 120_000;
 const OFFLINE = "Could not reach MimiWork. Try again.";
 
-type Tab = "all" | "needs_reply" | "fyi" | "newsletters" | "sent" | "drafts";
+type Tab = "all" | "needs_reply" | "fyi" | "newsletters" | "sent" | "drafts" | "bin";
 const SORTED: Tab[] = ["needs_reply", "fyi", "newsletters"];
 const TAB_NAMES: Record<Tab, string> = {
   all: "All",
@@ -38,6 +40,7 @@ const TAB_NAMES: Record<Tab, string> = {
   newsletters: "Newsletters",
   sent: "Sent",
   drafts: "Drafts",
+  bin: "Bin",
 };
 const draftRow = (id: string) => `draft/${id}`;
 const openedId = (opened: Opened | null): string =>
@@ -73,6 +76,8 @@ export function MailView({
   const [drafts, setDrafts] = useState<MailDraft[]>([]);
   // What was sent; null until its tab has been opened and the list has come back.
   const [sentRows, setSentRows] = useState<MailThreadRow[] | null>(null);
+  // What is in the bin; null until its tab has been opened and the list has come back.
+  const [binRows, setBinRows] = useState<MailEnvelope[] | null>(null);
   // One line above the reader: that a message went, or why something could not be done
   // when the place that would have said so is no longer on screen.
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
@@ -155,6 +160,18 @@ export function MailView({
     };
   }, [picked, hasSent, mailRevision]);
 
+  // The bin is asked for the same way: what is moved there turns up after the next sync.
+  useEffect(() => {
+    if (picked !== "bin") return;
+    let alive = true;
+    void getMailBin()
+      .then((rows) => alive && setBinRows(rows))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [picked, mailRevision]);
+
   // `from` names the reader that sent. If the user has moved on to something else by the
   // time the answer comes, what they are reading now is left open.
   const sent = useCallback(
@@ -203,6 +220,18 @@ export function MailView({
     await refresh(true);
   };
 
+  // The row leaves the bin's list at once. If the server refuses, the reason is said
+  // above the reader and the list is asked for again, which brings the row back.
+  const restore = async (folder: string, uid: number) => {
+    setOpened(null);
+    setBinRows((rows) => rows && rows.filter((row) => !(row.folder === folder && row.uid === uid)));
+    const reply = await restoreMailMessage(folder, uid).catch((): MailReply => ({ ok: false, error: OFFLINE }));
+    setNotice({ text: t(reply.ok ? "Moved back to the inbox." : reply.error || OFFLINE), bad: !reply.ok });
+    if (!reply.ok) void getMailBin().then(setBinRows).catch(() => undefined);
+    revision.current = -1;
+    await refresh(true);
+  };
+
   const clearSearch = () => {
     searchRun.current += 1;
     setSearching(false);
@@ -232,7 +261,7 @@ export function MailView({
 
   // The sorted tabs exist only while sorting is on. If it is turned off while one of them
   // is showing, the list falls back to the whole inbox.
-  const tabs: Tab[] = status.sorting ? ["all", ...SORTED, "sent", "drafts"] : ["all", "sent", "drafts"];
+  const tabs: Tab[] = status.sorting ? ["all", ...SORTED, "sent", "drafts", "bin"] : ["all", "sent", "drafts", "bin"];
   const tab: Tab = tabs.includes(picked) ? picked : "all";
 
   const answerOffer = async (on: boolean) => {
@@ -257,15 +286,18 @@ export function MailView({
     );
   }
 
-  const rows: MailRow[] = results
-    ? results.map((r) => ({
+  // A search result and a message in the bin are each one message, shown by itself.
+  const single = results ?? (tab === "bin" ? (binRows ?? []) : null);
+  const rows: MailRow[] = single
+    ? single.map((r) => ({
         id: `${r.folder}/${r.uid}`,
         sender: r.from,
         subject: r.subject,
         date: r.date,
-        unread: r.unread,
+        // Nothing in the bin is waiting to be read.
+        unread: results ? r.unread : false,
         has_attachments: r.has_attachments,
-        folder: r.folder,
+        folder: results ? r.folder : undefined,
       }))
     : tab === "drafts"
       ? drafts.map((d) => ({
@@ -284,7 +316,7 @@ export function MailView({
 
   const open = (id: string) => {
     setNotice(null);
-    const draft = results ? undefined : drafts.find((d) => draftRow(d.id) === id);
+    const draft = single ? undefined : drafts.find((d) => draftRow(d.id) === id);
     if (draft) {
       // A reply is shown with the conversation it answers while that is still in the
       // inbox; otherwise, and for a new message, the draft is shown by itself.
@@ -298,7 +330,7 @@ export function MailView({
       delete next[id];
       return next;
     });
-    const result = results?.find((r) => `${r.folder}/${r.uid}` === id);
+    const result = single?.find((r) => `${r.folder}/${r.uid}` === id);
     setOpened(result ? { kind: "message", folder: result.folder, uid: result.uid } : { kind: "thread", key: id });
   };
 
@@ -313,6 +345,11 @@ export function MailView({
       ? t("Nothing found.")
       : tab === "drafts"
         ? t("No drafts.")
+        : tab === "bin"
+          ? !binRows
+            ? t("Loading…")
+            : // Said outright once a sync has looked: an empty list would read as "nothing deleted".
+              t(status.has_bin || !status.last_sync ? "The bin is empty." : "Mail could not find a bin folder in this mailbox.")
         : tab !== "sent"
           ? t("No mail here yet.")
           : status.has_sent === false
@@ -356,7 +393,7 @@ export function MailView({
             <Icon name="pencil" size={14} /> {t("New message")}
           </button>
           <button className="btn sm" data-testid="mail-sorting" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((now) => !now)}>
-            {t("Sorting")}
+            {t("Settings")}
           </button>
           <button className="btn sm" data-testid="mail-refresh" disabled={status.syncing} onClick={startSync}>
             <Icon name="refresh" size={14} /> {t("Refresh")}
@@ -449,6 +486,11 @@ export function MailView({
               opened={opened}
               canArchive={status.can_archive}
               canBin={status.can_bin}
+              onRestore={
+                !results && tab === "bin" && opened.kind === "message" && status.can_bin
+                  ? () => void restore(opened.folder, opened.uid)
+                  : undefined
+              }
               onArchive={(key) => change(key, () => archiveMailThread(key), true)}
               onBin={(key) => change(key, () => binMailThread(key), true)}
               onUnread={(key) => change(key, () => markMailThread(key, false), false)}

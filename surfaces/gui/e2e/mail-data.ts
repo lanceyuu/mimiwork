@@ -1,6 +1,6 @@
 // What the mocked backend answers for the Mail section: three inbox conversations (one of
 // them hostile), their messages, one archived message that only search can reach, and two
-// conversations that are only in Sent.
+// conversations that are only in Sent, and one message already in the bin.
 
 export const TRACKER = "https://tracker.invalid";
 const NOW = Math.floor(Date.now() / 1000);
@@ -87,6 +87,14 @@ export const MAIL_MESSAGES: Record<string, object> = {
     thread_key: "d4d4d4d4d4d4d4d4", html: "<p>Paid in full.</p>", text: "Paid in full.", attachments: [],
   },
 };
+
+// What the bin holds before anything is deleted in a test.
+export const MAIL_BIN = [
+  {
+    ...envelope(60, "Old Offers <offers@example.com>", "Last chance: half price", NOW - 6 * 86400, { folder: "Trash" }),
+    thread_key: "9d9d9d9d9d9d9d9d", html: "<p>Half price until Sunday.</p>", text: "Half price until Sunday.", attachments: [],
+  },
+];
 
 export const MAIL_SEARCH = [
   envelope(40, "Billing <billing@example.com>", "Invoice January", NOW - 300 * 86400, { folder: "Archive" }),

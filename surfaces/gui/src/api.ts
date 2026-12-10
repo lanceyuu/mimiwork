@@ -3424,6 +3424,8 @@ export interface MailStatus {
   last_error: string;
   can_archive: boolean;
   can_bin: boolean;
+  /** Whether the mailbox has a bin folder; false until a sync has found one. */
+  has_bin?: boolean;
   /** Whether the mailbox has a Sent folder; null until a sync has looked for one. */
   has_sent?: boolean | null;
   /** Mimi sorts new mail and writes a one-line summary of each conversation. */
@@ -3523,6 +3525,16 @@ export function syncMail(): Promise<MailReply> {
 /** The inbox, or with "sent" the conversations the user wrote in. */
 export async function getMailThreads(tab?: "sent"): Promise<MailThreadRow[]> {
   return (await (await fetch(mailUrl(tab ? `/threads?tab=${tab}` : "/threads"))).json()).threads ?? [];
+}
+
+/** What is in the mailbox's bin, newest first, one row for each message. */
+export async function getMailBin(): Promise<MailEnvelope[]> {
+  return (await (await fetch(mailUrl("/bin"))).json()).messages ?? [];
+}
+
+/** Put one message from the bin back in the inbox. */
+export function restoreMailMessage(folder: string, uid: number): Promise<MailReply> {
+  return mailPost(mailUrl("/message/restore"), { folder, uid });
 }
 
 export async function getMailThread(key: string): Promise<MailThread> {
@@ -3652,6 +3664,10 @@ export interface MailSettings extends MailReply {
   excluded: string[];
   /** Why the last attempt to sort did not work, or "". */
   sort_error: string;
+  /** Mimi writes a first draft for mail that needs a reply. Works only while sorting is on. */
+  drafting?: boolean;
+  /** Why the last attempt to draft a reply did not work, or "". */
+  draft_error?: string;
 }
 
 export async function getMailSettings(): Promise<MailSettings> {
@@ -3659,7 +3675,7 @@ export async function getMailSettings(): Promise<MailSettings> {
 }
 
 /** Turn sorting on or off, or change whose mail is never sorted. Answers the settings as they now are. */
-export function putMailSettings(changes: { sorting?: boolean; excluded?: string[] }): Promise<MailSettings> {
+export function putMailSettings(changes: { sorting?: boolean; drafting?: boolean; excluded?: string[] }): Promise<MailSettings> {
   return mailPost(mailUrl("/settings"), changes, "PUT");
 }
 

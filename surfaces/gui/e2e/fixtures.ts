@@ -1,4 +1,4 @@
-import { MAIL_MESSAGES, MAIL_SEARCH, MAIL_SENT, MAIL_THREADS, MAIL_THREAD_MESSAGES } from "./mail-data";
+import { MAIL_BIN, MAIL_MESSAGES, MAIL_SEARCH, MAIL_SENT, MAIL_THREADS, MAIL_THREAD_MESSAGES } from "./mail-data";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -374,6 +374,9 @@ export async function mockApi(page: import("@playwright/test").Page) {
     // "" until the user has answered the offer; then "on" or "off".
     sorting: "",
     excluded: [] as string[],
+    drafting: false,
+    // Whole messages, so one opens from the bin as it would from anywhere else.
+    bin: MAIL_BIN.map((message) => ({ ...message })) as any[],
   };
   // What sorting says about the three conversations once it is on.
   const SORTED: Record<string, { category: string; summary: string }> = {
@@ -381,7 +384,10 @@ export async function mockApi(page: import("@playwright/test").Page) {
     b2b2b2b2b2b2b2b2: { category: "fyi", summary: "The October invoice is ready." },
     c3c3c3c3c3c3c3c3: { category: "newsletters", summary: "" },
   };
-  const mailSettings = () => ({ ok: true, sorting: mail.sorting === "on", excluded: mail.excluded, sort_error: "" });
+  const mailSettings = () => ({
+    ok: true, sorting: mail.sorting === "on", excluded: mail.excluded, sort_error: "",
+    drafting: mail.drafting, draft_error: "",
+  });
   const subscriptions: any[] = [
     // One existing subscription (a non-pinned session) so the Slack page's per-workspace
     // "Listening" row has an entry. Relay-mode channels are team-qualified (slack:T…/C…).
@@ -2040,7 +2046,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
     if (p.endsWith("/v1/mail/status")) {
       return json({
         ok: true, connected: true, address: "me@example.com", syncing: false, revision: mail.revision,
-        last_sync: Math.floor(Date.now() / 1000) - 60, last_error: "", can_archive: true, can_bin: true, has_sent: true,
+        last_sync: Math.floor(Date.now() / 1000) - 60, last_error: "", can_archive: true, can_bin: true, has_sent: true, has_bin: true,
         sorting: mail.sorting === "on", sorting_asked: mail.sorting !== "",
       });
     }
@@ -2064,14 +2070,47 @@ export async function mockApi(page: import("@playwright/test").Page) {
           mail.excluded = b.excluded;
         }
         if ("sorting" in b) mail.sorting = b.sorting ? "on" : "off";
+        if ("drafting" in b) mail.drafting = !!b.drafting;
+        // Like the backend's next pass: the conversation that needs a reply gets a first
+        // draft, unless a reply to it is already under way.
+        const waiting = mail.threads.find((t) => SORTED[t.key]?.category === "needs_reply");
+        if (mail.drafting && mail.sorting === "on" && waiting && !mail.drafts.some((d) => d.thread_key === waiting.key)) {
+          const newest = MAIL_THREAD_MESSAGES[waiting.key].slice(-1)[0];
+          mail.made += 1;
+          mail.drafts.unshift({
+            id: `draft-${mail.made}`, thread_key: waiting.key, to: newest.from, cc: "",
+            subject: `Re: ${waiting.subject}`,
+            body: "Hi Ana,\n\nFriday at ten works for me. [confirm the room]\n\nBest,\nMe",
+            answers: newest.from, answers_id: newest.message_id, reply: true, interrupted: false,
+            updated_at: Math.floor(Date.now() / 1000),
+          });
+        }
         mail.revision += 1;
       }
       return json(mailSettings());
     }
     if (p.endsWith("/v1/mail/message/read")) return json({ ok: true });
+    if (p.endsWith("/v1/mail/bin")) {
+      // The list carries what a row needs, not the text.
+      return json({ ok: true, messages: mail.bin.map(({ html: _h, text: _t, attachments: _a, ...row }) => row) });
+    }
+    if (p.endsWith("/v1/mail/message/restore")) {
+      const b = req.postDataJSON() || {};
+      const at = mail.bin.findIndex((row) => row.folder === b.folder && row.uid === b.uid);
+      if (at < 0) return json({ ok: false, error: "This message is no longer in the bin." });
+      const [back] = mail.bin.splice(at, 1);
+      mail.threads.unshift({
+        key: back.thread_key, subject: back.subject, sender: back.from, date: back.date,
+        unread: false, count: 1, has_attachments: back.has_attachments,
+      });
+      mail.revision += 1;
+      return json({ ok: true });
+    }
     if (p.endsWith("/v1/mail/message")) {
       const q = new URL(req.url()).searchParams;
-      const found: any = MAIL_MESSAGES[`${q.get("folder")}/${q.get("uid")}`];
+      const found: any =
+        mail.bin.find((row) => row.folder === q.get("folder") && String(row.uid) === q.get("uid")) ??
+        MAIL_MESSAGES[`${q.get("folder")}/${q.get("uid")}`];
       const draft = found && mail.drafts.find((d) => d.thread_key === found.thread_key);
       return json(
         found
@@ -2168,6 +2207,13 @@ export async function mockApi(page: import("@playwright/test").Page) {
         if (!inbox) return json({ ok: mm[2] === "/read" });
         if (mm[2] === "/read") inbox.unread = !(req.postDataJSON() || {}).read;
         else mail.threads.splice(mail.threads.indexOf(inbox), 1);
+        if (mm[2] === "/bin") {
+          // Each message of the conversation is now in the bin, by itself.
+          for (const sent of MAIL_THREAD_MESSAGES[inbox.key]) {
+            const whole: any = MAIL_MESSAGES[`${sent.folder}/${sent.uid}`];
+            mail.bin.unshift({ ...whole, folder: "Trash", uid: 100 + sent.uid, unread: false });
+          }
+        }
         mail.revision += 1;
         return json({ ok: true });
       }
