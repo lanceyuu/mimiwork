@@ -6,7 +6,6 @@ import {
   type QualitatiStatus,
   compactSession,
   announceInboxUnlock,
-  finalizeAutomationRun,
   getArtifacts,
   getHealth,
   getSessionMessages,
@@ -26,6 +25,7 @@ import {
   forkSession,
   addRoot,
   setDefaultFolder,
+  setOnboarded,
   deleteSession,
   renameSession,
   runAutomation,
@@ -65,7 +65,7 @@ import { Icon } from "./components/Icon";
 import { nextPose } from "./mimiPose";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingBlock, Transcript } from "./components/Transcript";
-import { Composer } from "./components/Composer";
+import { Composer, type ComposerDraft } from "./components/Composer";
 import { TaskStatus, progressFromEvent, type TaskProgress } from "./components/TaskStatus";
 import { Markdown, OPEN_AGENT_SYSTEM_EVENT } from "./components/Markdown";
 import { SearchModal } from "./components/SearchModal";
@@ -470,10 +470,10 @@ export function App() {
   const [artifactCount, setArtifactCount] = useState(0);
   // §32 deep link into the rail's Access section (the former Session-settings drawer): bumping
   // the key expands the section and scrolls it into view. Callers also un-hide the rail.
-  const [accessKey, setAccessKey] = useState(0);
-  const openAccess = () => {
+  const [accessRequest, setAccessRequest] = useState({ sessionId: "", key: 0 });
+  const openAccess = (target: string) => {
     setRailHidden(false);
-    setAccessKey((k) => k + 1);
+    setAccessRequest((prev) => ({ sessionId: target, key: prev.key + 1 }));
   };
   // §34 (UX-016): clicking an artifact chip in the transcript must land somewhere visible —
   // RightRail opens the viewer; this just makes sure the rail isn't hidden.
@@ -488,6 +488,7 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // A pending composer prefill (text + attachments) pushed from the session start panel.
   const [composerPrefill, setComposerPrefill] = useState<{ text: string; attachments?: Attachment[]; nonce: number }>();
+  const [composerDrafts] = useState(() => new Map<string, ComposerDraft>());
 
   // Persona metadata drives workspace behavior by FAMILY, not by hardcoded id (so a DevOps/SecOps
   // code-family persona gates a folder like Code, and a knowledge persona starts orphan like Cowork).
@@ -574,17 +575,15 @@ export function App() {
 
   const sessionRef = useRef<Session | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  // A prompt to auto-send once the next session connects (used by "Run now").
+  // Only the intended chat may send the prompt, even if another socket opens first.
   const pendingPromptRef = useRef<
-    string | { text: string; skill?: string; model?: string; mode?: string; attachments?: Attachment[] } | null
+    { sessionId: string; text: string; skill?: string; model?: string; mode?: string; attachments?: Attachment[] } | null
   >(null);
   // The mode a build request just sent in onOpen. The socket's `ready` was written before
   // the server read that set_mode, so its stale mode must not overwrite the composer.
   const requestedModeRef = useRef<string | null>(null);
   // Bumped to rebuild the session socket without a session change (folder adoption).
   const [socketKey, setSocketKey] = useState(0);
-  // The in-flight manual run to finalize after its first turn ({taskId, runId, sessionId}).
-  const activeRunRef = useRef<{ taskId: string; runId: string; sessionId: string } | null>(null);
 
   // Fetch ALL sessions + known projects so the sidebar can group them.
   const refreshSessions = useCallback(() => {
@@ -1062,7 +1061,7 @@ export function App() {
           ]);
           break;
         case "turn_done":
-          if (wasRunning) alertUser("done", "Mimi finished", "Your task is done. Open MimiWork to see the result.");
+          if (wasRunning && d.completed === true) alertUser("done", "Mimi finished", "Your task is done. Open MimiWork to see the result.");
           wasRunning = false;
           setRunning(false);
           setStopping(false);
@@ -1072,14 +1071,7 @@ export function App() {
           // Catch-all artifact refresh: files created via shell or on a brand-new session (whose
           // record only exists after the first save) appear once the turn completes.
           setBrowserRefreshKey((k) => k + 1);
-          // Finalize a manual run after its first turn completes (mark it ok in history).
-          {
-            const ar = activeRunRef.current;
-            if (ar && ar.sessionId === sessionId) {
-              activeRunRef.current = null;
-              finalizeAutomationRun(ar.taskId, ar.runId).catch(() => {});
-            }
-          }
+          if (sessionId.startsWith("__run__")) announceAutomationsChanged();
           break;
       }
     };
@@ -1090,10 +1082,9 @@ export function App() {
         setConnected(true);
         // Auto-send the task prompt once a "Run now" session connects — or an app
         // build/improve request, which rides under the mimi-apps skill.
-        const p = pendingPromptRef.current;
-        if (p) {
+        const req = pendingPromptRef.current;
+        if (req?.sessionId === sessionId && sessionRef.current === session) {
           pendingPromptRef.current = null;
-          const req = typeof p === "string" ? { text: p } : p;
           // A build request names its model and permission level; bind them before the
           // first message so the whole conversation runs under them.
           if (req.model) {
@@ -1343,7 +1334,7 @@ export function App() {
     sessionRef.current?.setModel(m);
   };
 
-  const startNewSession = (forAgent?: string) => {
+  const startNewSession = (forAgent?: string, id = newId()) => {
     const target = forAgent || agent;
     setSurface("session"); // return to the conversation view if we were on a sub-view
     setItems([]);
@@ -1366,7 +1357,6 @@ export function App() {
     // Knowledge family: a new conversation starts fresh (orphan) — clear the workspace so the
     // server provisions a NEW scratch dir for the new session id. Code keeps its repo.
     if (!gatesWorkspace(target)) setWorkspace(null);
-    const id = newId();
     setSessionId(id);
     return id;
   };
@@ -1393,10 +1383,11 @@ export function App() {
         return;
       }
       if (msg.type === "session_finished") {
+        refreshSessions();
+        if (msg.data?.completed === false) return;
         alertUser("done", "Mimi finished", d.title || "A task is done.");
         // The bell (owner ask 2026-09-17): a conversation finished while another was on
         // screen. The sidebar dot stays until it is opened; the toast is the nudge.
-        refreshSessions();
         setRunToast({
           kind: "finished",
           title: d.title || "New session",
@@ -1598,6 +1589,7 @@ export function App() {
   const deleteConversation = async (id: string) => {
     const res = await deleteSession(id);
     if (!res.ok) return;
+    composerDrafts.delete(id);
     refreshSessions();
     if (id === sessionId) {
       setItems([]);
@@ -1635,21 +1627,21 @@ export function App() {
       send(text, undefined, "mimi-apps");
       return;
     }
-    pendingPromptRef.current = { text, skill: "mimi-apps", model: opts?.model, mode: opts?.mode };
+    pendingPromptRef.current = {
+      sessionId: known?.session_id ?? startNewSession("cowork"),
+      text, skill: "mimi-apps", model: opts?.model, mode: opts?.mode,
+    };
     if (known) void selectSession(known.session_id, known.workspace || "", known.agent || "cowork");
-    else startNewSession("cowork");
   };
   // Agents: designing a system ("describe what you need") and running one both happen in
   // a fresh conversation under the mimi-agents skill, which knows the agent-system tools.
   const buildAgents = (text: string) => {
-    pendingPromptRef.current = { text, skill: "mimi-agents" };
-    startNewSession("cowork");
+    pendingPromptRef.current = { sessionId: startNewSession("cowork"), text, skill: "mimi-agents" };
   };
   const runTaskNow = async (taskId: string, title?: string) => {
     const r = await runAutomation(taskId);
     if (!r || !r.ok) return;
-    pendingPromptRef.current = r.prompt;
-    activeRunRef.current = { taskId, runId: r.run_id, sessionId: r.session_id };
+    pendingPromptRef.current = { sessionId: r.session_id, text: r.prompt };
     openRunSession(r.session_id, r.workspace, r.agent, { id: taskId, title: title || "" });
   };
 
@@ -1809,7 +1801,21 @@ export function App() {
       {tour && !onboarding && <Tour onDone={() => setTour(false)} />}
       {onboarding && (
         <Onboarding
-          onDone={(next, starter) => {
+          onDone={async (next, starter) => {
+            const firstSession = newId();
+            // Bind the chosen folder before the socket opens. Otherwise a previously
+            // saved writable default can win the race with a read-only selection.
+            if (next === "work" && starter?.workspace) {
+              const folder = starter.workspace;
+              const writable = starter.writable === true;
+              const result = await addRoot(firstSession, folder, writable, { starter: true }).catch(() => null);
+              if (!result?.ok) return false;
+              if (writable && starter.remember) {
+                const saved = await setDefaultFolder(folder, true).catch(() => null);
+                if (!saved?.ok) setAppNotice("The folder is available here, but MimiWork could not save it for new conversations.");
+              }
+            }
+            await setOnboarded(true).catch(() => {});
             setOnboarding(false);
             getHealth()
               .then((h) => {
@@ -1835,47 +1841,9 @@ export function App() {
             } else if (next === "connectors") {
               setSurface("integrations");
             } else if (next === "work") {
-              // "Start working" teaches by landing (§24, §32): a fresh session with the rail's
-              // Access section expanded. Bump after the session switch settles.
-              const id = startNewSession();
-              setTimeout(openAccess, 80);
-              // Starter task (§42): grant the picked folder to the fresh session (retry
-              // until the server has the session), then PREFILL the prompt — the user
-              // presses Enter themselves, so the first action stays theirs.
-              if (starter && !starter.workspace) {
-                // No folder: only the prompt to prefill, once the composer is up.
-                setTimeout(() => prefillComposer(starter.prompt), 400);
-              } else if (starter?.workspace) {
-                const workspace = starter.workspace;
-                // Remember it, not just grant it. Folder access lives on the session, so
-                // granting alone reached this one conversation and every later one opened
-                // blind — the whole point of picking a folder at setup (owner report
-                // 2026-09-02: "even i have already set the folder at the beginning").
-                void setDefaultFolder(workspace, true).catch(() => {});
-                let tries = 0;
-                const retry = () => {
-                  if (++tries < 15) {
-                    setTimeout(attach, 400);
-                    return;
-                  }
-                  // Out of retries after a slow boot: still hand over the task the user
-                  // picked, and say which part is missing, rather than an empty composer.
-                  if (starter.prompt) prefillComposer(starter.prompt);
-                  setAppNotice(
-                    `MimiWork could not open the folder “${baseName(workspace)}” for this conversation. ` +
-                      "Your task is in the message box. Add the folder under Folders on the right, then send it.",
-                  );
-                };
-                const attach = () => {
-                  addRoot(id, workspace, true)
-                    .then((r) => {
-                      if (!r.ok) retry();
-                      else if (starter.prompt) prefillComposer(starter.prompt);
-                    })
-                    .catch(retry);
-                };
-                setTimeout(attach, 300);
-              }
+              startNewSession("cowork", firstSession);
+              openAccess(firstSession);
+              if (starter?.prompt) prefillComposer(starter.prompt);
             }
           }}
         />
@@ -1962,8 +1930,7 @@ export function App() {
           onRunNow={runTaskNow}
           initialOpenId={scheduledOpenId}
           onDiscuss={(text) => {
-            pendingPromptRef.current = { text };
-            startNewSession("cowork");
+            pendingPromptRef.current = { sessionId: startNewSession("cowork"), text };
           }}
         />
       ) : surface === "integrations" ? (
@@ -1997,8 +1964,7 @@ export function App() {
           onOpenConnectors={() => setSurface("integrations")}
           onAsk={(text, attachments) => {
             // A question asked in Mail is answered in a chat of its own, sent as it opens.
-            pendingPromptRef.current = { text, attachments };
-            startNewSession("cowork");
+            pendingPromptRef.current = { sessionId: startNewSession("cowork"), text, attachments };
           }}
         />
       ) : surface === "persona" ? (
@@ -2192,7 +2158,7 @@ export function App() {
                 agent === "cowork" ? (
                   <SessionIntro
                     sessionId={sessionId}
-                    onOpenSessionSettings={openAccess}
+                    onOpenSessionSettings={() => openAccess(sessionId)}
                     onPrefill={prefillComposer}
                   />
                 ) : (
@@ -2275,6 +2241,8 @@ export function App() {
             <TaskStatus running={running} connected={connected} since={runningSince} progress={progress}
               lastReceived={lastReceived} stopping={stopping} error={stopError} />
             <Composer
+              drafts={composerDrafts}
+              tourActive={tour}
               mode={mode}
               model={model}
               models={models}
@@ -2365,7 +2333,7 @@ export function App() {
             workspace={workspace || undefined}
             branch={branch}
             scratchPrimary={agent === "cowork"}
-            openAccessKey={accessKey}
+            openAccessKey={accessRequest.sessionId === sessionId ? accessRequest.key : 0}
             onOpenIntegrations={() => setSurface("integrations")}
             onFeedback={(text, attachments) => send(text, attachments)}
             onRevise={(path) => prefillComposer(`Please revise the file ${JSON.stringify(path)}.

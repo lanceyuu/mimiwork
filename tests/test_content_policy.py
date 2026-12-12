@@ -51,6 +51,7 @@ def test_explicit_request_stops_before_any_provider_call(tmp_path):
     events = asyncio.run(run())
     assert not provider.calls
     assert events[-1].type == EventType.TURN_END
+    assert events[-1].data["status"] == "refused"
     assert events[-2].data["text"] == REFUSAL
 
 

@@ -81,8 +81,8 @@ export function AccessSection({
     };
   }, [open]);
 
-  // Deep link: expand + scroll into view (ignore the mount value).
-  const seenKey = useRef(openKey);
+  // Setup can request this section in the same render that mounts the new session.
+  const seenKey = useRef(0);
   useEffect(() => {
     if (openKey === seenKey.current) return;
     seenKey.current = openKey;

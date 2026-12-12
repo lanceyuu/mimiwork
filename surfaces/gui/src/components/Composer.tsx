@@ -101,6 +101,22 @@ const mergeAttachments = (cur: Attachment[], add: Attachment[]): Attachment[] =>
   return [...cur, ...add.filter((a) => !seen.has(attKey(a)))].slice(0, 8);
 };
 
+export interface ComposerDraft {
+  text: string;
+  attachments: Attachment[];
+  pendingSkill: SessionSkillRow | null;
+}
+
+function rememberDraft(
+  drafts: Map<string, ComposerDraft> | undefined,
+  sessionId: string | undefined,
+  draft: ComposerDraft,
+) {
+  if (!drafts || !sessionId) return;
+  if (draft.text || draft.attachments.length) drafts.set(sessionId, draft);
+  else drafts.delete(sessionId);
+}
+
 interface Props {
   mode: string;
   model: string;
@@ -153,7 +169,10 @@ interface Props {
    *  standing in the host's state re-applies on every remount — that is how a starter-card
    *  sentence ended up reappearing forever (owner report 2026-08-23). */
   onPrefillConsumed?: () => void;
-  // Changes when the active conversation changes; clears any unsent draft.
+  // Settings replaces the conversation view. The window owns the drafts so closing
+  // it also releases any unsent files, without putting their contents on disk.
+  drafts?: Map<string, ComposerDraft>;
+  tourActive?: boolean;
   resetKey?: string;
   // Surface-specific hint shown in the empty textarea.
   placeholder?: string;
@@ -169,9 +188,16 @@ interface Props {
 }
 
 export function Composer(props: Props) {
+  // A fresh instance prevents a late file read from landing in the next conversation.
+  return <SessionComposer key={props.resetKey ?? props.sessionId} {...props} />;
+}
+
+function SessionComposer(props: Props) {
   const t = useT();
-  const [text, setText] = useState("");
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const { drafts, sessionId } = props;
+  const draft = sessionId ? drafts?.get(sessionId) : undefined;
+  const [text, setText] = useState(draft?.text ?? "");
+  const [attachments, setAttachments] = useState<Attachment[]>(draft?.attachments ?? []);
   // "/" force-run (SKILLS-SPEC §4.1 #3). The popup derives from the draft: it is open while
   // the text is a bare "/query" (no whitespace yet) and no skill is picked. Selecting a row
   // inserts "/name " INLINE in the box (Claude-Code style — the slash text IS the state);
@@ -179,7 +205,10 @@ export function Composer(props: Props) {
   // rides the user_message as its own field. Editing the prefix away un-picks the skill.
   // Caret offset, tracked so "@" mentions know which token is being typed.
   const caretRef = useRef<number | null>(null);
-  const [pendingSkill, setPendingSkill] = useState<SessionSkillRow | null>(null);
+  const [pendingSkill, setPendingSkill] = useState<SessionSkillRow | null>(draft?.pendingSkill ?? null);
+  useLayoutEffect(() => {
+    rememberDraft(drafts, sessionId, { text, attachments, pendingSkill });
+  }, [drafts, sessionId, text, attachments, pendingSkill]);
   const [slashSkills, setSlashSkills] = useState<SessionSkillRow[] | null>(null);
   const [savedCommands, setSavedCommands] = useState<SavedCommand[] | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -272,7 +301,6 @@ export function Composer(props: Props) {
     if (row.kind === "skill") return pickSkill(row.skill);
     if (row.kind === "app") {
       // App commands take no arguments: run on pick, exactly like picking from a menu.
-      setText("");
       runAppCommand(row.name);
       return;
     }
@@ -390,17 +418,6 @@ export function Composer(props: Props) {
     el.style.height = `${Math.max(next, 24)}px`;
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
   }, [text]);
-
-  // Clear the draft when the conversation changes, so a half-typed message / picked file doesn't
-  // bleed from one session into another. Declared BEFORE the prefill effect: when both fire in
-  // the same render (the Skills doorway starts a new session AND prefills it), effects run in
-  // declaration order — clear first, then the prefill lands on the fresh session.
-  useEffect(() => {
-    setText("");
-    setAttachments([]);
-    setPendingSkill(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.resetKey]);
 
   // Apply a prefill (text + attachments) pushed from outside, then focus the composer. Applied at
   // most once per nonce (a ref guards against StrictMode/re-render double-fires), and attachments
@@ -558,6 +575,9 @@ export function Composer(props: Props) {
   // are the app's business (open Settings, start a fresh conversation, compact…).
   const [modeMenuNonce, setModeMenuNonce] = useState(0);
   const runAppCommand = (name: string) => {
+    // A command such as /model opens Settings in the same event, before setText commits.
+    rememberDraft(drafts, sessionId, { text: "", attachments, pendingSkill: null });
+    setText("");
     if (name === "plan") return props.onModeChange("plan");
     if (name === "permissions") return setModeMenuNonce((n) => n + 1);
     props.onAppCommand?.(name);
@@ -571,6 +591,8 @@ export function Composer(props: Props) {
       ok: false as const,
       error: "could not reach the server",
     }));
+    // The host sends over the active session's socket, which may have changed.
+    if (!textareaRef.current) return;
     if (!out.ok || !out.text) {
       // Not a command after all: send what the user typed rather than swallowing it.
       if (fallback !== undefined) {
@@ -601,7 +623,7 @@ export function Composer(props: Props) {
   const onForceStop = props.stopping && forceReady ? props.onForceStop : undefined;
 
   const submit = () => {
-    if (!props.connected || props.stopping) return;
+    if (!props.connected || props.stopping || props.tourActive) return;
     // While a popup is open the draft is a query, not a message — never send it.
     if (slashQuery !== null || mentionQuery !== null) return;
     // "/name …" that isn't a skill: an app command runs, a saved command expands.
@@ -609,7 +631,6 @@ export function Composer(props: Props) {
     if (typed && !prefixIntact) {
       const [, name, rest] = typed;
       if (props.onAppCommand && APP_COMMANDS.some((c) => c.name === name)) {
-        setText("");
         runAppCommand(name);
         return;
       }
@@ -646,6 +667,8 @@ export function Composer(props: Props) {
   };
 
   const onKey = (e: React.KeyboardEvent) => {
+    // The starter may have focused this box just before the tour took over Enter.
+    if (props.tourActive) return;
     // IME composition (Chinese/Japanese/Korean): Enter confirms the candidate, not the message.
     // Safari still reports keyCode 229 without isComposing on the confirming keydown.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -936,6 +959,7 @@ export function Composer(props: Props) {
               : props.placeholder || t("Ask Mimi…  (drop or paste files)")
           }
           value={text}
+          readOnly={props.tourActive}
           onChange={(e) => {
             caretRef.current = e.target.selectionStart;
             setSlashIndex(0);

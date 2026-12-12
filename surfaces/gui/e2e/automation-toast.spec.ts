@@ -30,6 +30,19 @@ test("a schedule-fired run pops the toast; View run opens its session", async ({
   await expect(page.getByPlaceholder(/Ask Mimi/)).toBeVisible();
 });
 
+test("a failed background run never replaces the last success with a completion toast", async ({ page }) => {
+  await page.goto("/");
+  const data = { session_id: "run-1", title: "Completed task", completed: true };
+  await sendAppEvent(page, { type: "session_finished", data });
+  const toast = page.getByTestId("automation-toast");
+  await expect(toast).toContainText(data.title);
+  await sendAppEvent(page, {
+    type: "session_finished",
+    data: { session_id: "run-2", title: "Stopped task", completed: false },
+  });
+  await expect(toast).toContainText(data.title);
+});
+
 test("the toast dismisses on ✕ and by itself after ~5s", async ({ page }) => {
   await page.goto("/");
   await sendAppEvent(page, RUN_STARTED);

@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import {
   getConnectors,
   qualitatiStatus,
-  setOnboarded,
   type Connector,
 } from "../api";
 import { QualitatiAccountCard } from "./QualitatiAccountCard";
@@ -101,13 +100,13 @@ const QUICK_STARTERS = [
   },
 ] as const;
 
-export type OnboardingStarter = { workspace?: string; writable?: boolean; prompt: string };
+export type OnboardingStarter = { workspace?: string; writable?: boolean; remember?: boolean; prompt: string };
 
 export function Onboarding({
   onDone,
   __startStep = 0,
 }: {
-  onDone: (next?: "work" | "gallery" | "automations" | "connectors", starter?: OnboardingStarter) => void;
+  onDone: (next?: "work" | "gallery" | "automations" | "connectors", starter?: OnboardingStarter) => void | Promise<boolean | void>;
   // Test-only: render pre-advanced to a step (the earlier steps need live provider state).
   __startStep?: number;
 }) {
@@ -136,6 +135,11 @@ export function Onboarding({
   // -- step 3: first task (folder + starter cards) --------------------------------
   const [folder, setFolder] = useState<string | null>(null);
   const [writable, setWritable] = useState(false);
+  const [remember, setRemember] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+  const [folderFailed, setFolderFailed] = useState(false);
+  const starterFor = (prompt: string): OnboardingStarter =>
+    folder ? { workspace: folder, writable, remember: writable && remember, prompt } : { prompt };
 
   // -- step 1: model (provider gallery ⇄ key form, shared machinery) ---------------
   const ps = useProviderSetup();
@@ -171,13 +175,23 @@ export function Onboarding({
     next?: "work" | "gallery" | "automations" | "connectors",
     starter?: OnboardingStarter,
   ) => {
-    await setOnboarded(true).catch(() => {});
-    onDone(next, starter);
+    if (finishing) return;
+    setFinishing(true);
+    try {
+      if ((await onDone(next, starter)) === false) setFolderFailed(true);
+    } finally {
+      setFinishing(false);
+    }
   };
 
   const pickFolder = async () => {
     const p = await chooseFolder();
-    if (p) setFolder(p);
+    if (p && p !== folder) {
+      setFolder(p);
+      setFolderFailed(false);
+      setWritable(false);
+      setRemember(false);
+    }
   };
 
   // -- shared bits ----------------------------------------------------------------
@@ -236,7 +250,7 @@ export function Onboarding({
             <h1 className="text-[19px] font-semibold">{t("Welcome to MimiWork")}<span className="beta-tag">BETA</span></h1>
             <p className="text-[13px] text-muted mt-0.5 mb-4">
               {byok
-                ? "Pick a model provider — MimiWork runs on your own key, and your key and your data stay on this computer."
+                ? t("Choose a provider. MimiWork stores your API key on this computer and sends requests to that provider.")
                 : t("Create your QualiTaTi account — or sign in — and the Mimi models are ready to work, free tier included. No API keys.")}
             </p>
 
@@ -408,8 +422,7 @@ export function Onboarding({
           <section data-testid="ob-step-first-task" className="flex-1 min-h-0 flex flex-col overflow-y-auto">
             <h1 className="text-[19px] font-semibold">Give Mimi her first task</h1>
             <p className="text-[13px] text-muted mt-0.5 mb-4">
-              Nothing to set up — everything stays on this computer. Drop files into the chat
-              when you need to, or hand Mimi a folder later from the Access panel.
+              {t("Drop files into the chat or choose a folder. Cloud models receive your messages and relevant file content.")}
             </p>
 
             {folder && (
@@ -428,18 +441,42 @@ export function Onboarding({
                     <input
                       type="checkbox"
                       checked={writable}
-                      onChange={(e) => setWritable(e.target.checked)}
+                      disabled={finishing}
+                      onChange={(e) => {
+                        setWritable(e.target.checked);
+                        if (!e.target.checked) setRemember(false);
+                      }}
                       data-testid="ob-folder-writable"
                     />
                     Allow Mimi to edit and organize files in it
                   </label>
+                  {writable ? (
+                    <label className="flex items-center gap-1.5 text-[12px] text-muted cursor-pointer">
+                      <input type="checkbox" checked={remember} disabled={finishing} onChange={(e) => setRemember(e.target.checked)}
+                        data-testid="ob-folder-remember" />
+                      {t("Use this folder for new conversations too")}
+                    </label>
+                  ) : (
+                    <span className="block text-[12px] text-muted">{t("Read-only for this conversation")}</span>
+                  )}
                 </span>
-                <button className="text-[12px] text-accent shrink-0" onClick={pickFolder}>
+                <button className="text-[12px] text-accent shrink-0" disabled={finishing} onClick={pickFolder}>
                   Change
                 </button>
               </div>
             )}
 
+            {folderFailed && (
+              <p role="alert" data-testid="ob-folder-error" className="text-[13px] mt-2">
+                {t("Mimi could not open this folder. Retry the task or choose another folder.")}{" "}
+                <button className="text-accent" disabled={finishing} onClick={() => {
+                  setFolder(null);
+                  setFolderFailed(false);
+                  setWritable(false);
+                  setRemember(false);
+                }}>{t("Remove folder")}</button>
+              </p>
+            )}
             <p className="text-[12.5px] text-muted mt-4 mb-1.5">
               {folder ? "Now pick her first task:" : "Pick her first task:"}
             </p>
@@ -456,14 +493,9 @@ export function Onboarding({
                         ? "border-line opacity-45 cursor-not-allowed"
                         : "border-line hover:border-accent bg-panel")
                     }
-                    disabled={blocked}
+                    disabled={blocked || finishing}
                     title={blocked ? "Needs the edit permission above" : undefined}
-                    onClick={() =>
-                      finish(
-                        "work",
-                        folder ? { workspace: folder, writable, prompt: s.prompt } : { prompt: s.prompt },
-                      )
-                    }
+                    onClick={() => finish("work", starterFor(s.prompt))}
                     data-testid={`ob-starter-${s.key}`}
                   >
                     <Icon name={s.icon} size={16} className="shrink-0 text-muted self-center" />
@@ -504,9 +536,8 @@ export function Onboarding({
                 // cards — otherwise "choose a folder, then open a blank session" quietly
                 // threw the choice away (review catch 2026-09-02). No prompt: blank means
                 // blank.
-                onClick={() =>
-                  finish("work", folder ? { workspace: folder, writable, prompt: "" } : undefined)
-                }
+                disabled={finishing}
+                onClick={() => finish("work", folder ? starterFor("") : undefined)}
                 data-testid="ob-start"
               >
                 Just open a blank session

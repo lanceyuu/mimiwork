@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Composer } from "./Composer";
+import { Composer, type ComposerDraft } from "./Composer";
 
 const SKILLS = {
   skills: [{ name: "weekly-report", description: "Monday status", scope: "global", enabled: true }],
@@ -57,6 +57,78 @@ const box = () => screen.getByPlaceholderText(/Ask Mimi/);
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("conversation drafts", () => {
+  const file = { kind: "text" as const, name: "notes.txt", text: "Meeting notes" };
+
+  it("keeps a prompt, file and picked skill through model setup and forgets them on send", async () => {
+    stubFetch();
+    const drafts = new Map<string, ComposerDraft>();
+    const p = props({ drafts, modelReady: false, onConnectModel: vi.fn() });
+    const { unmount } = render(<Composer {...p} prefill={{ text: "/weekly", attachments: [file], nonce: 1 }} />);
+    fireEvent.click(await screen.findByText("/weekly-report"));
+    fireEvent.change(box(), { target: { value: "/weekly-report for June" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(p.onConnectModel).toHaveBeenCalledOnce();
+    expect(p.onSend).not.toHaveBeenCalled();
+    unmount();
+
+    render(<Composer {...p} modelReady />);
+    expect((box() as HTMLTextAreaElement).value).toBe("/weekly-report for June");
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(p.onSend).toHaveBeenCalledWith("for June", [file], "weekly-report");
+    expect(drafts.size).toBe(0);
+  });
+
+  it("keeps an attachment-only draft separate from another conversation's text", () => {
+    const drafts = new Map<string, ComposerDraft>();
+    const p = props({ drafts });
+    const { rerender } = render(<Composer {...p} prefill={{ text: "", attachments: [file], nonce: 1 }} />);
+    rerender(<Composer {...p} sessionId="s2" />);
+    fireEvent.change(box(), { target: { value: "Prepare my agenda" } });
+    rerender(<Composer {...p} />);
+    expect((box() as HTMLTextAreaElement).value).toBe("");
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(p.onSend).toHaveBeenCalledWith("", [file], undefined);
+    rerender(<Composer {...p} sessionId="s2" />);
+    expect((box() as HTMLTextAreaElement).value).toBe("Prepare my agenda");
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(p.onSend).toHaveBeenLastCalledWith("Prepare my agenda", [], undefined);
+    expect(drafts.size).toBe(0);
+  });
+
+  it("does not deliver a slow saved command to a different conversation", async () => {
+    let finish!: (response: Response) => void;
+    const request = new Promise<Response>((resolve) => { finish = resolve; });
+    const fetch = vi.fn(() => request);
+    vi.stubGlobal("fetch", fetch);
+    const p = props({ drafts: new Map<string, ComposerDraft>() });
+    const { rerender } = render(<Composer {...p} />);
+    fireEvent.change(box(), { target: { value: "/digest Q3" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(fetch).toHaveBeenCalledOnce();
+    rerender(<Composer {...p} sessionId="s2" />);
+    await act(async () => {
+      finish({ json: async () => ({ ok: true, text: "Write the digest" }) } as Response);
+    });
+    expect(p.onSend).not.toHaveBeenCalled();
+    expect((box() as HTMLTextAreaElement).value).toBe("");
+    rerender(<Composer {...p} />);
+    expect((box() as HTMLTextAreaElement).value).toBe("/digest Q3");
+  });
+
+  it("lets the tour handle Enter without sending the focused starter", () => {
+    const p = props();
+    const { rerender } = render(<Composer {...p} prefill={{ text: "Draft an email", nonce: 1 }} />);
+    expect(document.activeElement).toBe(box());
+    rerender(<Composer {...p} tourActive />);
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(p.onSend).not.toHaveBeenCalled();
+    rerender(<Composer {...p} />);
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(p.onSend).toHaveBeenCalledWith("Draft an email", [], undefined);
+  });
 });
 
 describe("the / palette", () => {

@@ -485,6 +485,91 @@ async def test_manual_run_prepare_and_finalize(tmp_path, monkeypatch):
     assert manager.task_store.get(task.id).run_count == 1
 
 
+@pytest.mark.parametrize(
+    ("terminal", "data", "expected_error"),
+    [
+        ("error", {"error": "Provider unavailable"}, "Provider unavailable"),
+        ("interrupted", {}, "stopped"),
+        ("turn_end", {"status": "max_iterations_exceeded"}, "step budget"),
+        ("turn_end", {"status": "repetition_stop"}, "repeating"),
+        ("turn_end", {"status": "tool_failure_stop"}, "tools failed"),
+        ("turn_end", {"status": "refused"}, "declined"),
+        ("turn_end", {"status": "completed"}, None),
+        ("turn_end", {"status": "completed"}, "could not save"),
+        (None, {}, "without finishing"),
+    ],
+)
+def test_the_first_live_turn_records_its_own_outcome_without_a_client_callback(
+    tmp_path, monkeypatch, terminal, data, expected_error
+):
+    from fastapi.testclient import TestClient
+    from helpers import CapturingProvider
+
+    from coworker.events import Event, EventType
+    from coworker.server import SessionManager, create_app
+
+    manager = SessionManager(data_dir=tmp_path / "data", provider=CapturingProvider())
+    task = _task(workspace=str(tmp_path / "work"))
+    manager.task_store.save(task)
+    prep = manager.prepare_manual_run(task.id)
+    sid = prep["session_id"]
+    engine = manager.get_engine(sid, workspace=task.workspace)
+
+    if expected_error == "could not save":
+        save = manager.save
+
+        def fail_final_save(session_id, engine):
+            if engine.messages[-1]["role"] == "assistant":
+                raise OSError("Disk full")
+            save(session_id, engine)
+
+        monkeypatch.setattr(manager, "save", fail_final_save)
+
+    async def turn(content, **kwargs):
+        engine.messages.append({"role": "user", "content": content})
+        yield Event(EventType.TURN_START, {"input": content})
+        # A partial response alone can't tell us whether the run completed.
+        engine.messages.append({"role": "assistant", "content": "Here is the draft"})
+        if terminal:
+            yield Event(EventType(terminal), data)
+
+    monkeypatch.setattr(engine, "run", turn)
+    client = TestClient(create_app(manager))
+    with client.websocket_connect(f"/ws/session/{sid}") as ws:
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "user_message", "text": prep["prompt"]})
+        while (event := ws.receive_json())["type"] != "turn_done":
+            pass
+        assert event["data"]["completed"] is (expected_error is None)
+    run = manager.task_store.find_run(prep["run_id"])
+    assert run.status == ("error" if expected_error else "ok")
+    if expected_error:
+        assert expected_error in run.error
+    else:
+        assert run.error is None
+    assert manager.task_store.get(task.id).last_status == run.status
+    # An older desktop calling finalize again must not rewrite history.
+    assert manager.finalize_manual_run(task.id, run.run_id)["run"] == run.to_dict()
+    assert manager.task_store.get(task.id).run_count == 1
+
+
+@pytest.mark.parametrize("kind", ["error", "interrupted"])
+def test_manual_history_keeps_a_saved_failure_after_partial_output(tmp_path, kind):
+    from coworker.server import SessionManager
+    from coworker.sessions import SessionRecord
+
+    manager = SessionManager(data_dir=tmp_path / "data")
+    task = _task(workspace=str(tmp_path / "work"))
+    manager.task_store.save(task)
+    prep = manager.prepare_manual_run(task.id)
+    manager.session_store.save(SessionRecord(
+        session_id=prep["session_id"], workspace=task.workspace, model="test", mode="interactive",
+        messages=[{"role": "assistant", "content": "Partial"}, {"role": "notice", "kind": kind}],
+    ))
+    result = manager.finalize_manual_run(task.id, prep["run_id"])
+    assert result["run"]["status"] == "error" and result["run"]["error"]
+
+
 # -- REST ----------------------------------------------------------------------
 def test_automations_rest(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient

@@ -73,10 +73,11 @@ test("importing a file that is not a blueprint says so on the Automations page",
   await expect(page.getByTestId("inline-notice")).toContainText("That file could not be read");
 });
 
-test("a setup starter whose folder never attaches still lands in the composer, with the reason", async ({ page }, testInfo) => {
+test("a failed folder grant keeps setup open for a retry without falling back to another folder", async ({ page }, testInfo) => {
   test.setTimeout(30_000);
+  let attempts = 0;
   await page.route("**/v1/sessions/*/roots", (route) =>
-    route.request().method() === "POST"
+    route.request().method() === "POST" && ++attempts === 1
       ? route.fulfill({ json: { ok: false, error: "unknown session" } })
       : route.fallback(),
   );
@@ -93,11 +94,12 @@ test("a setup starter whose folder never attaches still lands in the composer, w
   await page.screenshot({ path: testInfo.outputPath("starter-icons.png"), animations: "disabled" });
   await page.getByTestId("ob-starter-summarize").click();
 
-  // Fifteen tries 400 ms apart, then the terminal branch.
-  const notice = page.getByTestId("app-notice");
-  await expect(notice).toContainText("could not open the folder “picked-folder”", { timeout: 15_000 });
-  await expect(page.locator("textarea").first()).toHaveValue(/give me a short overview/);
+  await expect(page.getByTestId("ob-folder-error")).toContainText("could not open this folder");
+  await expect(page.getByTestId("ob-folder-picked")).toContainText("picked-folder");
   await page.screenshot({ path: testInfo.outputPath("starter-folder-failed.png"), animations: "disabled" });
+  await page.getByTestId("ob-starter-summarize").click();
+  await expect(page.locator("textarea").first()).toHaveValue(/give me a short overview/);
+  expect(attempts).toBe(2);
 });
 
 test("Activity tells a filter that matched nothing apart from an empty log", async ({ page }, testInfo) => {

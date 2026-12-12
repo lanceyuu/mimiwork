@@ -91,7 +91,13 @@ interface Props {
   onOpenApp?: (id: string) => void;
 }
 
-export function RightRail({
+export function RightRail(props: Props) {
+  // Two conversations can use the same relative paths. Keep drafts and outstanding
+  // reads in the conversation that started them, even during a session switch.
+  return <SessionRail key={props.sessionId} {...props} />;
+}
+
+function SessionRail({
   active,
   sessionId,
   refreshKey,
@@ -123,6 +129,10 @@ export function RightRail({
   const [recoveryError, setRecoveryError] = useState("");
   const [restoring, setRestoring] = useState(false);
   const [selected, setSelected] = useState<ArtifactInfo | null>(null);
+  const [choices, setChoices] = useState<ArtifactInfo[]>([]);
+  const [feedbackByPath, setFeedbackByPath] = useState(() => new Map<string, FileFeedback>());
+  const openRequest = useRef(0);
+  useEffect(() => () => { openRequest.current++; }, []);
 
   // The app this conversation is building, if any: the one whose builder_session is us.
   // Polled like the artifacts list (Mimi saves from a tool call the GUI never sees) and
@@ -160,11 +170,7 @@ export function RightRail({
       .then((d) => setBuilderHtml(d.ok ? d.html ?? "" : ""))
       .catch(() => {});
   }, [builderApp?.id, builderApp?.updated_at]);
-  useEffect(() => {
-    setShowBuilder(true);
-    setBuilderAsks([]);
-  }, [sessionId]);
-  const builderVisible = !!builderApp && showBuilder && !selected;
+  const builderVisible = !!builderApp && showBuilder && !selected && !choices.length;
 
   // Opening an artifact is ONE decision, made here: a legacy Office binary has no in-app
   // preview, so it goes to the OS; everything else opens the viewer. This used to
@@ -173,20 +179,29 @@ export function RightRail({
   // the viewer could not render and the click looked dead (owner report 2026-08-30).
   const openArtifact = useCallback(
     (a: ArtifactInfo) => {
+      const request = ++openRequest.current;
+      setChoices([]);
       const ext = (a.path.split(".").pop() || "").toLowerCase();
       if (OPENS_ELSEWHERE.has(ext)) {
         // A failed hand-off (file moved or deleted) falls back to the viewer, which
         // shows the server's reason instead of leaving a dead click.
         revealArtifact(sessionId, a.path, "open")
-          .then((r) => !r.ok && setSelected(a))
-          .catch(() => setSelected(a));
+          .catch(() => ({ ok: false }))
+          .then((r) => {
+            if (!r.ok && request === openRequest.current) setSelected(a);
+          });
         return;
       }
       setSelected(a);
     },
     [sessionId],
   );
-  const [content, setContent] = useState<ArtifactContent | null>(null);
+  // A relative link can resolve to a different file if the original moves.
+  // Once a preview resolves, keep its target even during a reload.
+  const requestPath = selected?.abs_path || selected?.path;
+  const [preview, setPreview] = useState<{ request: string; target: string; content: ArtifactContent | null } | null>(null);
+  const visible = preview && preview.request === requestPath ? preview : null;
+  const targetPath = visible?.target || requestPath || "";
 
   const refreshArtifacts = () => getArtifacts(sessionId).then(setArtifacts).catch(() => setArtifacts([]));
   const refreshRecovery = () => getRecoveryPoints(sessionId).then(setRecoveryPoints).catch(() => setRecoveryPoints([]));
@@ -198,14 +213,6 @@ export function RightRail({
       refreshRecovery();
     }
   }, [active, sessionId, refreshKey, showArtifacts]);
-
-  // Switching conversations closes any open artifact — it belongs to the previous session's
-  // workspace, which the new session can't (and shouldn't) read.
-  useEffect(() => {
-    setSelected(null);
-    setContent(null);
-    setRecoveryError("");
-  }, [sessionId]);
 
   const latestRecovery = recoveryPoints.find((point) => !point.restored_at);
 
@@ -219,8 +226,8 @@ export function RightRail({
       const result = await restoreRecoveryPoint(sessionId, latestRecovery.id);
       if (!result.ok) {
         setRecoveryError(result.error || t("Files could not be restored."));
-        return;
       }
+      // A locked document can stop Undo after it has restored other files.
       await Promise.all([refreshArtifacts(), refreshRecovery()]);
     } catch {
       setRecoveryError(t("Files could not be restored."));
@@ -230,24 +237,29 @@ export function RightRail({
   };
 
   useEffect(() => {
-    setContent(null);
-    if (!selected) return;
+    setPreview(null);
+    if (!requestPath) return;
     let live = true; // a quick switch must not let the slower read land last
-    readArtifact(sessionId, selected.path)
-      .then((c) => live && setContent(c))
-      .catch(() =>
-        live &&
-        setContent({
-          ok: false,
-          path: selected.path,
-          kind: "error",
-          error: "Couldn't reach MimiWork's local server to load this file.",
-        }),
-      );
+    readArtifact(sessionId, requestPath)
+      .then((content) => {
+        if (live) setPreview({ request: requestPath, target: content.abs_path || requestPath, content });
+      })
+      .catch(() => {
+        if (live) setPreview({
+          request: requestPath,
+          target: requestPath,
+          content: {
+            ok: false,
+            path: requestPath,
+            kind: "error",
+            error: "Couldn't reach MimiWork's local server to load this file.",
+          },
+        });
+      });
     return () => {
       live = false;
     };
-  }, [selected?.path, sessionId]);
+  }, [requestPath, sessionId]);
 
   // The open file is read again when Mimi has changed it. The list above is refreshed after
   // every file write and at the end of a turn, and carries each file's modified time; the
@@ -257,20 +269,19 @@ export function RightRail({
   const listedAt = selected ? artifacts.find((a) => a.path === selected.path)?.modified_at : undefined;
   const shownAt = useRef<{ path: string; at: number } | null>(null);
   useEffect(() => {
-    if (!selected || listedAt === undefined) return;
+    if (!requestPath || listedAt === undefined) return;
     const last = shownAt.current;
-    shownAt.current = { path: selected.path, at: listedAt };
+    shownAt.current = { path: targetPath, at: listedAt };
     // First sight of this file, or its time has not moved: what is on screen is current.
-    if (!last || last.path !== selected.path || last.at === listedAt) return;
+    if (!last || last.path !== targetPath || last.at === listedAt) return;
     let live = true;
-    readArtifact(sessionId, selected.path)
-      .then((c) => live && c.kind !== "error" && setContent(c))
+    readArtifact(sessionId, targetPath)
+      .then((content) => live && content.ok && setPreview({ request: requestPath, target: targetPath, content }))
       .catch(() => undefined);
     return () => {
       live = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.path, listedAt, sessionId]);
+  }, [requestPath, targetPath, listedAt, sessionId]);
 
   // Notify the app when a preview opens/closes (drives the left-nav auto-collapse).
   // The builder's app preview is a preview too: it wants the width. Only TRANSITIONS
@@ -289,23 +300,20 @@ export function RightRail({
   // to a file no longer on screen, and showing it would put A's text (and pins) under B.
   const selectedPath = useRef<string | undefined>(undefined);
   useEffect(() => {
-    selectedPath.current = selected?.path;
-  }, [selected?.path]);
+    selectedPath.current = targetPath;
+  }, [targetPath]);
   const reloadSelected = () => {
-    const path = selected?.path;
-    if (!path) return Promise.resolve();
-    const show = (c: ArtifactContent | null) => {
-      if (selectedPath.current === path) setContent(c);
+    if (!requestPath) return Promise.resolve();
+    const show = (content: ArtifactContent | null) => {
+      if (selectedPath.current === targetPath) setPreview({ request: requestPath, target: targetPath, content });
     };
     show(null);
-    return readArtifact(sessionId, path).then(show).catch(() => show(null));
+    return readArtifact(sessionId, targetPath).then(show).catch(() => show(null));
   };
 
-  // §34 (UX-016): [Title](artifact:path) chips in the transcript open the viewer directly.
-  // Resolve against the loaded list first; on a miss, refresh once (the file may be
-  // seconds old), then fall back to a minimal record — readArtifact validates the path.
+  // The same click also reveals a hidden panel. Listen while hidden so the file
+  // request survives until App makes this panel visible.
   useEffect(() => {
-    if (!active) return;
     const minimal = (path: string): ArtifactInfo => ({
       path,
       name: path.split("/").pop() || path,
@@ -313,31 +321,35 @@ export function RightRail({
       size: 0,
       modified_at: 0,
     });
-    const match = (list: ArtifactInfo[], path: string) =>
-      list.find((a) => a.path === path || a.path.endsWith("/" + path) || a.name === path);
-    const onOpen = (e: Event) => {
+    const exact = (list: ArtifactInfo[], path: string) =>
+      list.find((a) => a.path === path || a.abs_path === path);
+    const onOpen = async (e: Event) => {
       const path = String((e as CustomEvent).detail?.path || "");
-      if (!path) return;
-      const found = match(artifacts, path);
-      if (found) {
-        openArtifact(found);
+      if (!path || !sessionId) return;
+      const found = exact(artifacts, path);
+      if (found) return openArtifact(found);
+
+      // The exact output may be seconds old. Refresh before accepting a bare
+      // filename, and never let a newer draft in a subfolder win by list order.
+      const request = ++openRequest.current;
+      const list = await getArtifacts(sessionId).catch(() => artifacts);
+      if (request !== openRequest.current) return;
+      setArtifacts(list);
+      const fresh = exact(list, path);
+      if (fresh) return openArtifact(fresh);
+      const matches = /[\\/]/.test(path) ? [] : list.filter((a) => a.name === path);
+      if (matches.length > 1) {
+        setSelected(null);
+        setChoices(matches);
         return;
       }
-      getArtifacts(sessionId)
-        .then((list) => {
-          setArtifacts(list);
-          openArtifact(match(list, path) ?? minimal(path));
-        })
-        .catch(() => openArtifact(minimal(path)));
+      openArtifact(matches[0] ?? minimal(path));
     };
     window.addEventListener(OPEN_ARTIFACT_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_ARTIFACT_EVENT, onOpen);
-  }, [active, sessionId, artifacts, openArtifact]);
+  }, [sessionId, artifacts, openArtifact]);
 
-  // Right-click on a produced file: open it in the program that owns it, or show it where
-  // it lives. Its OWN effect, deliberately not gated on `active` — the effect above bails
-  // when the rail is closed, and right-clicking a file in the transcript has to work
-  // whether or not the panel happens to be open (owner ask 2026-08-31).
+  // Right-click actions go directly to the system file manager or default app.
   useEffect(() => {
     const onReveal = (e: Event) => {
       const detail = (e as CustomEvent).detail || {};
@@ -354,7 +366,17 @@ export function RightRail({
 
   return (
     <aside className={"right-rail" + (selected ? " artifact-mode" : builderVisible ? " app-mode" : "")}>
-      {builderVisible && builderApp ? (
+      {choices.length > 0 ? (
+        <div className="artifact-list">
+          <p>{t("Choose the file you want to open.")}</p>
+          {choices.map((a) => (
+            <button key={a.path} className="rail-secondary-btn break-all" onClick={() => openArtifact(a)}>
+              {a.path}
+            </button>
+          ))}
+          <button className="link" onClick={() => setChoices([])}>{t("Cancel")}</button>
+        </div>
+      ) : builderVisible && builderApp ? (
         <div className="app-builder" data-testid="app-builder">
           <div className="app-builder-head" onPointerDown={dragWindowFrom}>
             <span className="app-icon" aria-hidden>
@@ -406,14 +428,25 @@ export function RightRail({
         </div>
       ) : selected ? (
         <ArtifactViewer
+          key={targetPath}
           sessionId={sessionId}
           artifact={selected}
-          content={content}
+          targetPath={targetPath}
+          content={visible?.content ?? null}
+          feedback={feedbackByPath.get(targetPath) ?? EMPTY_FEEDBACK}
+          updateFeedback={(change) => {
+            // A Word write can finish after the user opened another file.
+            setFeedbackByPath((prev) => {
+              const current = prev.get(targetPath) ?? EMPTY_FEEDBACK;
+              const patch = typeof change === "function" ? change(current) : change;
+              return new Map(prev).set(targetPath, { ...current, ...patch });
+            });
+          }}
           onReload={reloadSelected}
-          onBack={() => setSelected(null)}
+          onBack={() => { openRequest.current++; setSelected(null); }}
           onFeedback={onFeedback}
           onOpenEntry={(path) =>
-            setSelected({
+            openArtifact({
               path,
               name: path.split("/").pop() || path,
               kind: kindFromPath(path),
@@ -472,7 +505,7 @@ export function RightRail({
             {artifacts.length === 0 ? null : (
               <div className="artifact-list">
                 {!running && <p className="rail-muted">{t("Your files are saved. Open one to review it, or ask for changes.")}</p>}
-                {artifacts.slice(0, 16).map((a, i, list) => (
+                {artifacts.map((a, i, list) => (
                   <div key={a.path}>
                     {/* The server ranks deliverables above working files; the first
                         working file gets a quiet label so the split is legible rather
@@ -482,7 +515,7 @@ export function RightRail({
                         Working files
                       </div>
                     )}
-                    <button className="artifact-row" onClick={() => openArtifact(a)}>
+                    <button className="artifact-row" title={a.path} onClick={() => openArtifact(a)}>
                     <span className="artifact-ico" title={a.kind}>
                       <Icon name={kindIcon(a.kind)} size={17} />
                     </span>
@@ -610,10 +643,23 @@ function RailSection({
   );
 }
 
+interface FileFeedback {
+  pins: Pin[];
+  draft: Omit<Pin, "n" | "text"> | null;
+  draftText: string;
+  feedbackNote: string;
+  sending: boolean;
+}
+
+const EMPTY_FEEDBACK: FileFeedback = { pins: [], draft: null, draftText: "", feedbackNote: "", sending: false };
+
 function ArtifactViewer({
   sessionId,
   artifact,
+  targetPath,
   content,
+  feedback,
+  updateFeedback,
   onReload,
   onBack,
   onOpenEntry,
@@ -621,7 +667,10 @@ function ArtifactViewer({
 }: {
   sessionId: string;
   artifact: ArtifactInfo;
+  targetPath: string;
   content: ArtifactContent | null;
+  feedback: FileFeedback;
+  updateFeedback: (change: Partial<FileFeedback> | ((current: FileFeedback) => Partial<FileFeedback>)) => void;
   onReload: () => Promise<void>;
   onBack: () => void;
   // Folder listings: open a child entry in the viewer (files and subfolders alike).
@@ -631,10 +680,7 @@ function ArtifactViewer({
   const t = useT();
   // Word and PDF previews gain a References tab. While it shows, it replaces the preview
   // element and the pin bar, so neither click-to-pin nor the feedback screenshot sees it.
-  // The tab belongs to a path, so a new file opens on Preview without an effect.
-  const [tabFor, setTabFor] = useState<{ path: string; tab: "preview" | "refs" }>({ path: artifact.path, tab: "preview" });
-  const tab = tabFor.path === artifact.path ? tabFor.tab : "preview";
-  const setTab = (next: "preview" | "refs") => setTabFor({ path: artifact.path, tab: next });
+  const [tab, setTab] = useState<"preview" | "refs">("preview");
   // From the path, not content.kind: writing fixes reloads the preview, which clears
   // content for a moment, and the tab must not unmount and lose its "fixes written" note.
   const refable = /\.(docx|pdf)$/i.test(artifact.path) && !content?.error;
@@ -650,22 +696,18 @@ function ArtifactViewer({
   // INSIDE its document. Same-origin access preserves pins and screenshots, but document
   // scripts MUST remain sandboxed: artifact content is untrusted and the parent has credentials.
   const frameRef = useRef<HTMLIFrameElement | null>(null);
-  const [pins, setPins] = useState<Pin[]>([]);
-  const [draft, setDraft] = useState<Omit<Pin, "n" | "text"> | null>(null);
-  const [draftText, setDraftText] = useState("");
-  const [feedbackNote, setFeedbackNote] = useState("");
-  const [sending, setSending] = useState(false);
-  const clearPins = () => {
-    setPins([]);
-    setDraft(null);
-    setDraftText("");
-  };
+  const { pins, draft, draftText, feedbackNote, sending } = feedback;
+  const setDraft = (next: FileFeedback["draft"]) => updateFeedback({ draft: next, draftText: "" });
+  const setDraftText = (text: string) => updateFeedback({ draftText: text });
+  // Keep new drafts and any comments the Word file could not accept. In particular,
+  // a whole-file note has no paragraph and can still be sent to Mimi afterwards.
+  const removePins = (removed: Pin[]) => updateFeedback((current) => ({
+    pins: current.pins.filter((p) => !removed.includes(p)).map((p, i) => ({ ...p, n: i + 1 })),
+  }));
   const addPin = () => {
     const text = draftText.trim();
     if (!text || !draft) return;
-    setPins((cur) => [...cur, { ...draft, n: cur.length + 1, text }]);
-    setDraft(null);
-    setDraftText("");
+    updateFeedback({ pins: [...pins, { ...draft, n: pins.length + 1, text }], draft: null, draftText: "" });
   };
   const wireFrame = () => {
     const frame = frameRef.current;
@@ -687,7 +729,6 @@ function ArtifactViewer({
         fx: e.pageX,
         fy: e.pageY,
       });
-      setDraftText("");
     });
     paintFramePins(doc, pins);
   };
@@ -697,7 +738,7 @@ function ArtifactViewer({
   }, [pins]);
   const sendAll = async () => {
     if (!onFeedback || !pins.length) return;
-    setSending(true);
+    updateFeedback({ sending: true });
     const frameDoc = content?.kind === "html" ? frameRef.current?.contentDocument : null;
     const shot = frameDoc
       ? await screenshotPreview(
@@ -705,33 +746,37 @@ function ArtifactViewer({
           pins.map((p) => ({ n: p.n, x: p.fx ?? -1, y: p.fy ?? -1 })),
         )
       : await screenshotPreview(previewRef.current, pins);
-    setSending(false);
+    updateFeedback({ sending: false });
+    // The conversation may have switched while the screenshot was being prepared.
+    // Sending through App's current socket would put this feedback in another chat.
+    if (!previewRef.current) return;
     const lines = pins.map((p) => `${p.n}. ${p.pin ? `(${p.pin}) ` : ""}${p.text}`).join("\n");
     const head =
       pins.length === 1
         ? `Feedback on \`${artifact.path}\`${shot ? " (marker 1 in the attached screenshot)" : ""}:`
         : `Feedback on \`${artifact.path}\` — ${pins.length} comments${shot ? "; the numbers match the markers in the attached screenshot" : ""}:`;
     onFeedback(`${head}\n${lines}`, shot ? [{ kind: "image", name: "preview-with-comments.jpg", mime: "image/jpeg", data_url: shot }] : undefined);
-    clearPins();
+    removePins(pins);
   };
   const addWordComments = async () => {
     const targets = pins.filter((p) => p.paragraph != null);
     if (!targets.length) return;
-    setSending(true);
-    let done = 0;
+    updateFeedback({ sending: true });
+    const written: Pin[] = [];
     let lastError = "";
     for (const p of targets) {
-      const r = await commentArtifact(sessionId, artifact.path, p.paragraph!, p.text).catch(() => ({ ok: false as const }));
-      if (r.ok) done += 1;
+      const r = await commentArtifact(sessionId, targetPath, p.paragraph!, p.text).catch(() => ({ ok: false as const }));
+      if (r.ok) written.push(p);
       else lastError = ("error" in r && r.error) || "could not write";
     }
-    setSending(false);
-    setFeedbackNote(
-      done === targets.length
+    const done = written.length;
+    updateFeedback({
+      sending: false,
+      feedbackNote: done === targets.length
         ? `Added ${done} comment${done === 1 ? "" : "s"} to the Word file.`
         : `Added ${done} of ${targets.length} — ${lastError}.`,
-    );
-    if (done === targets.length) clearPins();
+    });
+    removePins(written);
   };
   const isHtml = content?.kind === "html" && !content.error;
   // Also at home in a real app: spreadsheets, PDFs and Office files (the preview is reading
@@ -766,7 +811,7 @@ function ArtifactViewer({
             <button
               className="artifact-icon-btn"
               data-testid="artifact-comment"
-              onClick={() => setDraft((d) => (d ? null : { pin: "", x: -1, y: -1 }))}
+              onClick={() => setDraft(draft ? null : { pin: "", x: -1, y: -1 })}
               aria-label="Comment on this file"
               title="Comment on this file"
             >
@@ -776,7 +821,7 @@ function ArtifactViewer({
           {isApp && (
             <button
               className="artifact-icon-btn"
-              onClick={() => revealArtifact(sessionId, artifact.path, "open")}
+              onClick={() => revealArtifact(sessionId, targetPath, "open")}
               aria-label="Open in default app"
               title="Open in default app"
             >
@@ -787,7 +832,7 @@ function ArtifactViewer({
               (tester catch 2026-07-12: it copied just "slack-connector-debug.md"). */}
           <button
             className="artifact-icon-btn"
-            onClick={() => navigator.clipboard?.writeText(artifact.abs_path || artifact.path)}
+            onClick={() => navigator.clipboard?.writeText(targetPath)}
             aria-label="Copy path"
             title="Copy full path"
           >
@@ -795,7 +840,7 @@ function ArtifactViewer({
           </button>
           <button
             className="artifact-icon-btn"
-            onClick={() => revealArtifact(sessionId, artifact.path, "reveal")}
+            onClick={() => revealArtifact(sessionId, targetPath, "reveal")}
             aria-label="Show in folder"
             title="Show in folder"
           >
@@ -833,7 +878,8 @@ function ArtifactViewer({
                   <button
                     className="artifact-icon-btn artifact-pin-remove"
                     aria-label={`Remove comment ${p.n}`}
-                    onClick={() => setPins((cur) => cur.filter((q) => q !== p).map((q, i) => ({ ...q, n: i + 1 })))}
+                    disabled={sending}
+                    onClick={() => removePins([p])}
                   >
                     <Icon name="x" size={13} />
                   </button>
@@ -881,7 +927,7 @@ function ArtifactViewer({
                 </button>
               )}
               <span className="dim text-[12px]">click the preview to add another</span>
-              <button className="link" onClick={clearPins}>
+              <button className="link" disabled={sending} onClick={() => updateFeedback(EMPTY_FEEDBACK)}>
                 clear
               </button>
             </div>
@@ -891,7 +937,7 @@ function ArtifactViewer({
       {feedbackNote && (
         <div className="artifact-feedback-note" data-testid="artifact-feedback-note">
           {feedbackNote}
-          <button className="link" onClick={() => setFeedbackNote("")}>
+          <button className="link" onClick={() => updateFeedback({ feedbackNote: "" })}>
             dismiss
           </button>
         </div>
@@ -900,7 +946,7 @@ function ArtifactViewer({
         <ReferencesView
           key={artifact.path}
           sessionId={sessionId}
-          path={artifact.path}
+          path={targetPath}
           isWord={isWord}
           onWritten={onReload}
         />
@@ -915,7 +961,6 @@ function ArtifactViewer({
             const r = el.getBoundingClientRect();
             const spot = pinFor(e.target as Element, e.clientX, e.clientY) || { pin: "" };
             setDraft({ ...spot, x: e.clientX - r.left + el.scrollLeft, y: e.clientY - r.top + el.scrollTop });
-            setDraftText("");
           }}
         >
           {draft && draft.x >= 0 && (

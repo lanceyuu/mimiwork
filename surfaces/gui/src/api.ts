@@ -206,6 +206,7 @@ export interface ArtifactContent {
   ok: boolean;
   error?: string;
   path: string;
+  abs_path?: string; // resolved Word file, including for links outside the artifact list
   kind: string;
   content?: string;
   data_url?: string;
@@ -459,11 +460,12 @@ export async function addRoot(
   sessionId: string,
   path: string,
   writable: boolean,
+  options?: { starter: boolean },
 ): Promise<{ ok: boolean; error?: string; roots?: RootInfo[] }> {
   const res = await fetch(`${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/roots`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, writable }),
+    body: JSON.stringify({ path, writable, ...options }),
   });
   return res.json();
 }
@@ -2421,15 +2423,6 @@ export interface PreparedRun {
 /** Prepare a live manual run: returns the session to open + the opening prompt to send. */
 export async function runAutomation(id: string): Promise<PreparedRun> {
   const res = await fetch(`${httpBase()}/v1/automations/${encodeURIComponent(id)}/run`, { method: "POST" });
-  return res.json();
-}
-
-/** Mark a manual run complete after its first turn finished. */
-export async function finalizeAutomationRun(id: string, runId: string) {
-  const res = await fetch(
-    `${httpBase()}/v1/automations/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/finalize`,
-    { method: "POST" },
-  );
   return res.json();
 }
 

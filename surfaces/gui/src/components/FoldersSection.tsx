@@ -32,7 +32,8 @@ export function FoldersSection({
 
   // The scratch primary is Mimi's own temporary space, not a folder the user gave — it
   // does not count, and its presence alone means "no folder yet".
-  const own = roots.filter((r) => !(r.primary && scratchPrimary));
+  const temporary = scratchPrimary && roots.some((r) => r.primary && r.label === "scratch");
+  const own = roots.filter((r) => !(r.primary && temporary));
   const summary = projectScoped
     ? baseName(workspace || roots.find((r) => r.primary)?.path || "")
     : own.length === 0
@@ -58,7 +59,7 @@ export function FoldersSection({
                 key={r.path}
                 root={r}
                 busy={busy}
-                scratchPrimary={scratchPrimary}
+                scratchPrimary={temporary}
                 branch={r.primary ? branch : undefined}
                 onToggle={toggleAccess}
                 onRemove={removeRoot}

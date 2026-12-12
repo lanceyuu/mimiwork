@@ -76,8 +76,26 @@ describe("Onboarding first-task step", () => {
     expect(starter).toEqual({
       workspace: "/Users/me/Course",
       writable: true,
+      remember: false,
       prompt: expect.stringContaining("overview"),
     });
+  });
+
+  it("choosing a different folder requires a new choice to edit or remember it", async () => {
+    stubFetch();
+    const onDone = vi.fn();
+    render(<Onboarding onDone={onDone} __startStep={3} />);
+    chooseFolder.mockResolvedValueOnce("/tmp/First").mockResolvedValueOnce("/tmp/Second");
+    fireEvent.click(screen.getByTestId("ob-pick-folder"));
+    fireEvent.click(await screen.findByTestId("ob-folder-writable"));
+    fireEvent.click(screen.getByTestId("ob-folder-remember"));
+    fireEvent.click(screen.getByText("Change"));
+    await screen.findByText("Second");
+    expect(screen.queryByTestId("ob-folder-remember")).toBeNull();
+    fireEvent.click(screen.getByTestId("ob-start"));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("work", {
+      workspace: "/tmp/Second", writable: false, remember: false, prompt: "",
+    }));
   });
 
   it("starter cards and the picked folder carry line icons, not emoji", async () => {

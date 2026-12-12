@@ -101,6 +101,52 @@ def test_the_session_reader_serves_them_and_refuses_comments_elsewhere(tmp_path,
     assert not m.comment_artifact("s1", "nope.txt", 0, "x")["ok"]
 
 
+def test_a_word_comment_cannot_modify_a_read_only_reference(tmp_path, docx_path):
+    from helpers import CapturingProvider
+
+    from coworker.server.manager import SessionManager
+
+    folder = tmp_path / "References"
+    folder.mkdir()
+    path = docx_path.rename(folder / docx_path.name)
+    before = path.read_bytes()
+    manager = SessionManager(data_dir=tmp_path / "data", provider=CapturingProvider())
+    manager.set_scratch_base(str(tmp_path / "scratch"))
+    assert manager.prepare_starter_folder("first", str(folder), writable=False)["ok"]
+    assert manager.read_artifact("first", str(path))["kind"] == "docx"
+    result = manager.comment_artifact("first", str(path), 0, "Add context")
+    assert not result["ok"] and "read-only" in result["error"]
+    assert path.read_bytes() == before
+
+
+def test_a_comment_on_a_moved_preview_never_falls_through_to_another_folder(tmp_path, docx_path):
+    from helpers import CapturingProvider
+
+    from coworker.server.manager import SessionManager
+
+    primary = tmp_path / "primary"
+    secondary = tmp_path / "secondary"
+    primary.mkdir()
+    secondary.mkdir()
+    original = docx_path.rename(primary / docx_path.name)
+    other = secondary / original.name
+    before = original.read_bytes()
+    other.write_bytes(before)
+    manager = SessionManager(data_dir=tmp_path / "data", provider=CapturingProvider())
+    assert manager.prepare_starter_folder("first", str(primary), writable=True)["ok"]
+    assert manager.add_root("first", str(secondary), writable=True)["ok"]
+
+    preview = manager.read_artifact("first", original.name)
+    assert preview["path"] == original.name
+    assert preview["abs_path"] == str(original.resolve())
+    original.rename(primary / "renamed.docx")
+    # A fresh relative lookup would now pick the wrong document.
+    assert manager.read_artifact("first", original.name)["abs_path"] == str(other.resolve())
+    result = manager.comment_artifact("first", preview["abs_path"], 0, "For the original")
+    assert not result["ok"] and "moved" in result["error"]
+    assert other.read_bytes() == before
+
+
 def _tracked(path):
     """Add a tracked insertion, a tracked deletion and a comment to `path` in place —
     python-docx writes none of them itself, so the XML is built by hand the way Word

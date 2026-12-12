@@ -57,7 +57,7 @@ from ..connectors.browser_automation import (
 from ..connectors.parked import ParkedStore
 from ..conversations import ConversationStore, title_from
 from ..engine import Approver, TurnEngine
-from ..events import EventType
+from ..events import TurnOutcome
 from ..inbox import InboxStore, args_preview
 from ..inbox_routing import InboxRouting
 from ..mcp import (
@@ -2639,7 +2639,12 @@ class SessionManager:
                     from ..office_preview import docx_to_html
 
                     r = docx_to_html(target)
-                    return {"ok": True, "path": path, "kind": "docx", "content": r["html"], "paragraphs": r["paragraphs"]}
+                    # The link may be relative to any granted folder. A later
+                    # comment must not resolve the same name in a different one.
+                    return {
+                        "ok": True, "path": path, "abs_path": str(target),
+                        "kind": "docx", "content": r["html"], "paragraphs": r["paragraphs"],
+                    }
                 if suffix == ".pptx":
                     from ..office_preview import pptx_to_html
 
@@ -2857,7 +2862,7 @@ class SessionManager:
         # Its own Undo point: without begin_turn the write would join the last turn's.
         try:
             recovery.begin_turn()
-            recovery.capture("revise_document", {"path": str(target)})
+            write_id = recovery.capture("revise_document", {"path": str(target)})
         except Exception as exc:
             logger.warning("apply_reference_fixes: no undo point: %s", exc)
             return {"ok": False, "error": "write_failed"}
@@ -2866,6 +2871,8 @@ class SessionManager:
         except Exception as exc:
             logger.warning("apply_reference_fixes: write failed: %s", exc)
             return {"ok": False, "error": "write_failed"}
+        finally:
+            recovery.finish(write_id)
         return {"ok": True, "applied": plan["count"], "path": path}
 
     def get_scholarly(self) -> dict[str, Any]:
@@ -2933,7 +2940,12 @@ class SessionManager:
         if not text:
             return {"ok": False, "error": "empty comment"}
         from ..office_preview import add_word_comment
+        from ..tools.office.paths import PathError, resolve_write
 
+        try:
+            resolve_write(str(target), self.get_roots(session_id))
+        except PathError:
+            return {"ok": False, "error": "This folder is read-only. Add comments to a writable copy."}
         try:
             info = add_word_comment(target, int(paragraph), text, author=(author or "").strip() or "MimiWork")
         except Exception as exc:
@@ -5011,7 +5023,7 @@ class SessionManager:
         self._announce_activity()
         return True
 
-    def mark_idle(self, session_id: str) -> None:
+    def mark_idle(self, session_id: str, *, completed: bool = True) -> None:
         self._running_sessions.pop(session_id, None)
         self._session_progress.pop(session_id, None)
         engine = self._engines.get(session_id)
@@ -5032,6 +5044,7 @@ class SessionManager:
                         {
                             "type": "session_finished",
                             "data": {
+                                "completed": completed,
                                 "session_id": session_id,
                                 "title": summary.get("title") or "New session",
                                 "workspace": summary.get("workspace", ""),
@@ -5206,8 +5219,10 @@ class SessionManager:
                 await asyncio.sleep(0.1)
             await self.deliver_to_session(session_id, message, source=source)
             return
+        outcome = TurnOutcome()
         try:
             async for event in engine.run(message, source=source):
+                outcome.observe(event)
                 # Stream every event to any socket viewing this session, so a background turn
                 # (channel delivery, self-wake, durable resume) is seen live — not just on reselect.
                 await self.broadcast_session(
@@ -5226,13 +5241,16 @@ class SessionManager:
             Exception
         ) as exc:  # an unexpected raise out of the turn must not be swallowed
             logger.warning("background turn crashed for %s: %s", session_id, exc)
+            outcome.failure = str(exc) or "The run failed."
             self.unrouted.record(session_id, "-", message, reason=str(exc))
             await self.broadcast_session(
                 session_id, {"type": "error", "data": {"error": str(exc)}}
             )
         finally:
-            self.mark_idle(session_id)
-            await self.broadcast_session(session_id, {"type": "turn_done", "data": {}})
+            self.mark_idle(session_id, completed=outcome.failure is None)
+            await self.broadcast_session(
+                session_id, {"type": "turn_done", "data": {"completed": outcome.failure is None}}
+            )
 
     # -- channel subscriptions (inbound messaging) ------------------------------
     async def _dispatch_inbound(self, event) -> None:
@@ -5487,24 +5505,13 @@ class SessionManager:
             f"{task.instructions}"
         )
         try:
-            # The engine reports failure as an event, not an exception, so the run's
-            # outcome is whatever its last terminal event says. Running out of events is
-            # not success: a provider error, a stop or a spent step budget all end that way.
-            failure: Optional[str] = "The run ended without finishing."
+            outcome = TurnOutcome()
             async for event in engine.run(opening):
-                if event.type is EventType.ERROR:
-                    failure = event.data.get("error") or "The run failed."
-                elif event.type is EventType.INTERRUPTED:
-                    failure = "The run was stopped before it finished."
-                elif event.type is EventType.TURN_END:
-                    status = event.data.get("status")
-                    failure = None if status == "completed" else _RUN_STOP_REASONS.get(
-                        status, "The run ended without finishing."
-                    )
+                outcome.observe(event)
             run.result_text = _last_assistant_text(engine.messages)
             run.artifacts = _recent_files(task.workspace, since=run.started_at)
-            if failure:
-                raise _RunFailed(failure)
+            if outcome.failure:
+                raise _RunFailed(outcome.failure)
             run.status = "ok"
             # Bank what the run did. Interactive turns bank from the websocket loop in
             # app.py; a scheduled run never goes through it, so its time and its place
@@ -5904,24 +5911,40 @@ class SessionManager:
             ),
         }
 
-    def finalize_manual_run(self, task_id: str, run_id: str) -> dict[str, Any]:
-        """Mark a manual run complete once its first turn finished (the WS already saved the
-        session). Pulls result text + artifacts from the persisted transcript/workspace.
-        """
-        run = next(
-            (r for r in self.task_store.runs(task_id) if r.run_id == run_id), None
-        )
-        task = self.task_store.get(task_id)
-        if run is None or task is None:
+    def finalize_manual_run(
+        self, task_id: str | None, run_id: str, *, outcome: TurnOutcome | None = None
+    ) -> dict[str, Any]:
+        """Record the first live turn even when the user has left the run's chat."""
+        run = self.task_store.find_run(run_id)
+        if run is None or run.trigger != "manual" or (task_id is not None and run.task_id != task_id):
+            return {"ok": False, "error": "not found"}
+        task = self.task_store.get(run.task_id)
+        if task is None:
             return {"ok": False, "error": "not found"}
         if run.status == "running":
+            if outcome is None and self.is_running(run.session_id):
+                return {"ok": False, "error": "The run is still in progress."}
             record = self.session_store.load(run.session_id)
-            run.result_text = _last_assistant_text(record.messages) if record else None
+            messages = record.messages if record else []
+            if outcome is None:
+                # Older clients can still request finalization from saved history.
+                # Earlier assistant text may be partial, followed by a stop or failure.
+                outcome = TurnOutcome()
+                last = messages[-1] if messages else {}
+                if last.get("role") == "assistant" and last.get("content") and not last.get("tool_calls"):
+                    outcome.failure = None
+                elif last.get("role") == "notice":
+                    if last.get("kind") == "interrupted":
+                        outcome.failure = "The run was stopped before it finished."
+                    elif last.get("kind") == "error":
+                        outcome.failure = last.get("text") or "The run failed."
+            run.result_text = _last_assistant_text(messages)
             run.artifacts = _recent_files(task.workspace, since=run.started_at)
-            run.status = "ok"
+            run.error = outcome.failure
+            run.status = "error" if run.error else "ok"
             run.finished_at = _epoch()
             self.task_store.add_run(run)
-            task.last_run, task.last_status = run.finished_at, "ok"
+            task.last_run, task.last_status = run.finished_at, run.status
             task.run_count += 1
             self.task_store.save(task)
         return {"ok": True, "run": run.to_dict()}
@@ -6223,6 +6246,37 @@ class SessionManager:
                 }
             )
         return out
+
+    def prepare_starter_folder(
+        self, session_id: str, path: str, *, writable: bool
+    ) -> dict[str, Any]:
+        """Bind the first task before its socket opens, also when replaying setup.
+
+        A previously saved default might be this very folder or its parent. Inheriting
+        that writable root would silently override a read-only selection.
+        """
+        if not re.fullmatch(r"[a-zA-Z0-9-]+", session_id) or not path.strip():
+            return {"ok": False, "error": "Choose a folder for a new conversation."}
+        folder = Path(path).expanduser().resolve()
+        if not folder.is_dir():
+            return {"ok": False, "error": "This folder is no longer available."}
+        if session_id in self._engines or self.session_store.load(session_id) is not None:
+            return {"ok": False, "error": "This conversation already has a workspace."}
+        workspace = str(folder) if writable else self._provision_scratch(session_id)
+        self.session_store.save(
+            SessionRecord(
+                session_id=session_id,
+                workspace=workspace,
+                model=self.model,
+                mode=self.mode.value,
+                extra_roots=[] if writable else [
+                    {"path": str(folder), "writable": False, "label": folder.name}
+                ],
+            )
+        )
+        # save() already records the primary. Listing a read-only reference as a
+        # recent project would let Code auto-select it as a writable workspace.
+        return {"ok": True, "roots": self.get_roots(session_id), "workspace": workspace}
 
     def add_root(
         self, session_id: str, path: str, writable: bool = False
@@ -7408,13 +7462,6 @@ def _inbound_epoch(message_id: Optional[str]) -> float:
 
 class _RunFailed(Exception):
     """A scheduled run whose engine ended on a failure event rather than raising."""
-
-
-_RUN_STOP_REASONS = {
-    "max_iterations_exceeded": "The run used up its step budget before it finished.",
-    "repetition_stop": "The run stopped because it kept repeating the same step.",
-    "tool_failure_stop": "The run stopped after its tools failed several times in a row.",
-}
 
 
 def _last_assistant_text(messages: list[dict[str, Any]]) -> Optional[str]:

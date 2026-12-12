@@ -166,6 +166,7 @@ from ..attachments import (
     fresh_target,
 )
 from ..engine import ApprovalOutcome
+from ..events import TurnOutcome
 from ..inbox import VIS_INBOX, VIS_INLINE, args_preview
 from ..permissions import Mode
 from ..providers import AssistantTurn
@@ -857,6 +858,10 @@ def create_app(manager: SessionManager) -> FastAPI:
     @app.post("/v1/sessions/{session_id}/roots")
     def session_add_root(session_id: str, body: dict) -> dict[str, Any]:
         body = body or {}
+        if body.get("starter") is True:
+            return manager.prepare_starter_folder(
+                session_id, str(body.get("path", "")), writable=body.get("writable") is True
+            )
         return manager.add_root(
             session_id, str(body.get("path", "")), bool(body.get("writable", False))
         )
@@ -2268,6 +2273,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         async def run_turn(content, *, retry: bool = False, display=None) -> None:
             # The receive loop atomically claims this session before scheduling the task.
             # Keeping the claim outside prevents two back-to-back frames from both starting.
+            outcome = TurnOutcome()
             try:
                 events = (
                     engine.retry()
@@ -2275,6 +2281,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                     else engine.run(content, display=display)
                 )
                 async for event in events:
+                    outcome.observe(event)
                     # Broadcast to every socket viewing this session (this socket included — it's a
                     # registered client), so a second view of the same session stays in sync too.
                     await manager.broadcast_session(
@@ -2294,6 +2301,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                 # into the event loop and leave the user watching a turn that never ends.
                 logging.getLogger(__name__).exception("session %s: turn failed", session_id)
                 text = "Something went wrong inside Mimi and this task stopped. Try again."
+                outcome.failure = text
                 engine._append_notice("error", text)
                 await manager.broadcast_session(
                     session_id,
@@ -2303,10 +2311,31 @@ def create_app(manager: SessionManager) -> FastAPI:
                     },
                 )
             finally:
-                manager.mark_idle(session_id)
-                manager.save(session_id, engine)
+                try:
+                    manager.save(session_id, engine)
+                except Exception:
+                    logging.getLogger(__name__).exception("Could not save turn for %s", session_id)
+                    outcome.failure = "Mimi could not save the result of this task."
+                    await manager.broadcast_session(
+                        session_id, {"type": "error", "data": {"error": outcome.failure}}
+                    )
+                if session_id.startswith("__run__"):
+                    # The history database can still record a failed transcript save.
+                    # Scanning the workspace for deliverables can take a while.
+                    try:
+                        await asyncio.to_thread(
+                            manager.finalize_manual_run,
+                            None, session_id.removeprefix("__run__"), outcome=outcome,
+                        )
+                    except Exception:
+                        logging.getLogger(__name__).exception("Could not finalize run %s", session_id)
+                        outcome.failure = "Mimi could not update the run history."
+                        await manager.broadcast_session(
+                            session_id, {"type": "error", "data": {"error": outcome.failure}}
+                        )
+                manager.mark_idle(session_id, completed=outcome.failure is None)
                 await manager.broadcast_session(
-                    session_id, {"type": "turn_done", "data": {}}
+                    session_id, {"type": "turn_done", "data": {"completed": outcome.failure is None}}
                 )
                 # A steer that arrived in the closing instants of this turn was queued
                 # but never injected — without this it would silently ride into some

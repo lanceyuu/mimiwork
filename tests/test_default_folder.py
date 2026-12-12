@@ -228,6 +228,50 @@ def test_a_read_only_grant_never_replaces_the_temp_dir(orphan, tmp_path):
     assert "workspace" not in res and mgr._is_scratch_path(res["roots"][0]["path"])
 
 
+@pytest.mark.parametrize("existing", ["none", "same", "parent"])
+def test_setup_binds_read_only_material_before_a_saved_default_can_take_effect(
+    orphan, tmp_path, existing
+):
+    from coworker.tools.office.paths import PathError, resolve_write
+
+    folder = tmp_path / "Course" / "Notes"
+    folder.mkdir(parents=True)
+    if existing != "none":
+        orphan.set_default_folder(str(folder if existing == "same" else folder.parent))
+    previous = orphan.default_folder()
+    client = TestClient(create_app(orphan))
+    result = client.post(
+        "/v1/sessions/first/roots",
+        json={"path": str(folder), "starter": True, "writable": False},
+    ).json()
+    assert result["ok"] and orphan._is_scratch_path(result["workspace"])
+    assert orphan.default_folder() == previous
+    for _ in range(2):
+        engine = orphan.get_engine("first")
+        assert len(engine.roots) == 2
+        assert engine.roots[1].path == folder and not engine.roots[1].writable
+        with pytest.raises(PathError, match="read-only"):
+            resolve_write(str(folder / "notes.docx"), engine.roots)
+        orphan.save("first", engine)
+        orphan._engines.pop("first")
+    if previous is None:
+        assert _extra(orphan.get_roots("later")) == []
+        assert str(folder) not in [item["path"] for item in orphan.recent_workspaces()]
+    else:
+        assert orphan.get_roots("later")[0]["path"] == previous["path"]
+
+
+def test_a_writable_setup_folder_belongs_only_to_the_chosen_chat_by_default(orphan, tmp_path):
+    folder = tmp_path / "Workshop"
+    folder.mkdir()
+    result = orphan.prepare_starter_folder("first", str(folder), writable=True)
+    assert result["ok"] and result["roots"][0]["label"] == "Workshop"
+    assert orphan.get_engine("first").roots[0].path == folder
+    assert orphan.default_folder() is None
+    assert orphan.get_roots("later")[0]["path"] != str(folder)
+    assert not orphan.prepare_starter_folder("first", str(tmp_path), writable=True)["ok"]
+
+
 def test_a_temp_dir_with_files_in_it_stays(orphan, tmp_path):
     mgr = orphan
     folder = tmp_path / "Home"

@@ -607,7 +607,7 @@ class TurnEngine:
                 self.messages.append(_assistant_message(AssistantTurn(text=CONTENT_REFUSAL)))
                 yield Event(EventType.ASSISTANT_MESSAGE, {"text": CONTENT_REFUSAL, "tool_calls": []})
                 yield Event(EventType.TURN_END, {
-                    "status": "completed", "iterations": iterations, "time_saved": self._close_turn(),
+                    "status": "refused", "iterations": iterations, "time_saved": self._close_turn(),
                 })
                 return
             if iterations >= self.max_iterations:
@@ -1807,9 +1807,11 @@ class TurnEngine:
 
         hooks = getattr(self, "hooks", None)
         result: tuple[Any, str] | None = None
-        if self.file_recovery is not None:
+        recovery = self.file_recovery
+        write_id = None
+        if recovery is not None:
             try:
-                self.file_recovery.capture(tool_call.name, tool_call.arguments)
+                write_id = recovery.capture(tool_call.name, tool_call.arguments)
             except Exception as exc:
                 result = {
                     "error": f"file was not changed because its recovery copy could not be made: {exc}",
@@ -1838,6 +1840,8 @@ class TurnEngine:
                     result = value, "error" if failed else "ok"
                 except Exception as exc:
                     result = {"error": str(exc), "error_type": type(exc).__name__}, "error"
+        if write_id is not None:
+            recovery.finish(write_id)
         if result[1] == "ok" and tool_call.name == "write_file":
             # Text deliverables written through the generic file tool get the same
             # reopen-and-check the Office writers do (those check themselves — they

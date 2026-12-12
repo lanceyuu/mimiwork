@@ -24,6 +24,42 @@ async function openOnboarding(page) {
   await expect(page.getByTestId("ob-provider-gallery")).toBeVisible();
 }
 
+for (const [writable, remember, exit] of [
+  [false, false, "ob-starter-summarize"],
+  [false, false, "ob-start"],
+  [true, false, "ob-starter-tidy"],
+  [true, true, "ob-start"],
+] as const) {
+  test(`setup grants the chosen access and remembers only on request (${exit}, edit ${writable}, remember ${remember})`, async ({ page }) => {
+    const defaults: unknown[] = [];
+    const grants: unknown[] = [];
+    await page.route("**/v1/settings/default-folder", (route) => {
+      defaults.push(route.request().postDataJSON());
+      return route.fulfill({ json: { ok: true } });
+    });
+    await page.route("**/v1/sessions/*/roots", (route) => {
+      if (route.request().method() === "POST") grants.push(route.request().postDataJSON());
+      return route.fallback();
+    });
+    await openOnboarding(page);
+    await page.getByTestId("ob-continue").click();
+    await page.getByTestId("ob-continue-tools").click();
+    await page.getByTestId("ob-pick-folder").click();
+    await expect(page.getByTestId("ob-folder-writable")).not.toBeChecked();
+    if (writable) await page.getByTestId("ob-folder-writable").check();
+    if (remember) await page.getByTestId("ob-folder-remember").check();
+    await page.getByTestId(exit).click();
+    await expect(page.getByTestId("onboarding")).toHaveCount(0);
+    expect(grants).toEqual([{ path: "/tmp/picked-folder", writable, starter: true }]);
+    expect(defaults).toEqual(remember ? [{ path: "/tmp/picked-folder", writable: true }] : []);
+    const folder = page.locator(".root-row").filter({ hasText: "picked-folder" });
+    await expect(folder).toContainText(writable ? "Read-write" : "Read-only");
+    if (exit === "ob-starter-summarize") {
+      await expect(page.locator(".composer textarea")).toHaveValue(/give me a short overview/);
+    }
+  });
+}
+
 test("provider gallery: cards wear their state; Next arms off stored credentials", async ({
   page,
 }) => {

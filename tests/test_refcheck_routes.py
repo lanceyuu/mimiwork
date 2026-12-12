@@ -138,6 +138,8 @@ def test_writing_fixes_lands_tracked_changes_with_their_own_undo_point(setup):
     points = manager.list_recovery_points("s1")
     assert len(points) == before + 1 and points[0]["files"][0]["name"] == "paper.docx"
     assert "s1" not in manager._running_sessions
+    assert manager.restore_recovery_point("s1", points[0]["id"])["ok"]
+    assert docx.Document(str(ws / "paper.docx")).paragraphs[1].text == ENTRY
 
 
 def test_a_write_mid_turn_is_refused_and_the_claim_is_held_during_a_write(setup, monkeypatch):

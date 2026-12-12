@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { RightRail } from "./RightRail";
 import { OPEN_ARTIFACT_EVENT } from "./Markdown";
+import type { ArtifactInfo } from "../api";
 
 // Owner report 2026-08-30: "the output contains some new files, but when i click on it,
 // it is not responded." A Word/Excel/PowerPoint artifact has no in-app preview, so the
@@ -11,14 +12,17 @@ import { OPEN_ARTIFACT_EVENT } from "./Markdown";
 const reveal = vi.fn(async () => ({ ok: true }));
 const restore = vi.fn(async () => ({ ok: true }));
 const comment = vi.fn(async () => ({ ok: true, comments: 1 }));
-const artifacts = [
+const artifacts: ArtifactInfo[] = [
   { path: "brief.docx", name: "brief.docx", kind: "document", size: 2048, modified_at: 1 },
   { path: "old.doc", name: "old.doc", kind: "document", size: 2048, modified_at: 1 },
   { path: "notes.md", name: "notes.md", kind: "markdown", size: 128, modified_at: 2 },
   { path: "analysis_steps.py", name: "analysis_steps.py", kind: "code", size: 64, modified_at: 3 },
 ];
 let notesText = "# notes";
+const listArtifacts = vi.fn(async () => artifacts);
 const DOCX_HTML = '<h1 data-p="0">Findings</h1><p data-p="1">The sample consisted of twenty four interviews and two groups.</p>';
+const readWord = vi.fn((path: string): { path: string; abs_path?: string; ok: boolean; kind: string; content: string; paragraphs: number } =>
+  ({ ok: true, path, kind: "docx", content: DOCX_HTML, paragraphs: 2 }));
 
 const applyFixes = vi.fn(async (..._a: unknown[]) => ({ ok: true, applied: 1 }));
 const checkRefs = vi.fn(async (..._a: unknown[]) => ({ ok: false, cached: false }) as unknown);
@@ -42,7 +46,7 @@ vi.mock("../api", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("../api");
   return {
     ...actual,
-    getArtifacts: async () => artifacts,
+    getArtifacts: () => listArtifacts(),
     getRecoveryPoints: async () => [{
       id: "turn-1",
       created_at: 1,
@@ -61,12 +65,16 @@ vi.mock("../api", async () => {
         : path === "other.docx"
         ? { ok: true, path, kind: "docx", content: '<p data-p="0">The other file.</p>', paragraphs: 1 }
         : path.endsWith(".docx")
-        ? { ok: true, path, kind: "docx", content: DOCX_HTML, paragraphs: 2 }
+        ? readWord(path)
         : { ok: true, path, kind: "markdown", content: notesText },
   };
 });
 
 beforeEach(() => {
+  listArtifacts.mockReset();
+  listArtifacts.mockResolvedValue(artifacts);
+  comment.mockClear();
+  readWord.mockClear();
   reveal.mockClear();
   restore.mockClear();
   checkRefs.mockReset();
@@ -74,6 +82,19 @@ beforeEach(() => {
   vi.spyOn(window, "confirm").mockReturnValue(true);
 });
 afterEach(cleanup);
+
+const rail = { sessionId: "s1", active: true, workspace: "/ws", toolNames: [], todo: [], running: false, refreshKey: 0 };
+
+function openLink(path: string) {
+  fireEvent(window, new CustomEvent(OPEN_ARTIFACT_EVENT, { detail: { path } }));
+}
+
+async function pinHeading(text: string) {
+  const doc = await screen.findByTestId("artifact-docx");
+  fireEvent.click(doc.querySelector('[data-p="0"]')!);
+  fireEvent.change(await screen.findByTestId("artifact-draft-text"), { target: { value: text } });
+  fireEvent.click(screen.getByTestId("artifact-draft-add"));
+}
 
 // Owner report 2026-12-10: "if we use mimi puppy to revise the output, it does not really
 // change it." The file had changed on disk; the preview that asked for the change was
@@ -97,6 +118,146 @@ it("shows the new text when Mimi changes the file that is open", async () => {
 });
 
 describe("opening a produced file", () => {
+  it("uses the listed file's absolute path for both the preview and the Word comment", async () => {
+    listArtifacts.mockResolvedValue([{ ...artifacts[0], abs_path: "/primary/brief.docx" }]);
+    render(<RightRail {...rail} onFeedback={vi.fn()} />);
+    fireEvent.click(await screen.findByText("brief.docx", { selector: ".artifact-name" }));
+    await pinHeading("For the primary file");
+    expect(readWord).toHaveBeenCalledWith("/primary/brief.docx");
+    expect(document.querySelector(".artifact-path")?.textContent).toBe("brief.docx");
+    fireEvent.click(screen.getByTestId("artifact-word-comment"));
+    await screen.findByTestId("artifact-feedback-note");
+    expect(comment.mock.calls).toEqual([["s1", "/primary/brief.docx", 0, "For the primary file"]]);
+  });
+
+  it("binds unlisted Word links and their pins to the actual folder returned by the preview", async () => {
+    readWord.mockReturnValueOnce({
+      ok: true, path: "report.docx", abs_path: "/primary/report.docx", kind: "docx", content: DOCX_HTML, paragraphs: 2,
+    });
+    render(<RightRail {...rail} onFeedback={vi.fn()} />);
+    openLink("report.docx");
+    await pinHeading("Only for the original");
+    comment.mockRejectedValueOnce(new Error("File moved"));
+    fireEvent.click(screen.getByTestId("artifact-word-comment"));
+    await screen.findByText(/Added 0 of 1/);
+    expect(comment.mock.calls).toEqual([["s1", "/primary/report.docx", 0, "Only for the original"]]);
+    fireEvent.click(screen.getByRole("button", { name: "Back to artifacts" }));
+    readWord.mockReturnValueOnce({
+      ok: true, path: "report.docx", abs_path: "/secondary/report.docx", kind: "docx", content: DOCX_HTML, paragraphs: 2,
+    });
+    openLink("report.docx");
+    await screen.findByTestId("artifact-docx");
+    expect(screen.queryByTestId("artifact-word-comment")).toBeNull();
+    expect(screen.queryByTestId("artifact-feedback")).toBeNull();
+  });
+
+  it("opens the requested file on the same click that reveals the side panel", async () => {
+    const { rerender } = render(<RightRail {...rail} active={false} />);
+    openLink("brief.docx");
+    rerender(<RightRail {...rail} />);
+    expect(await screen.findByTestId("artifact-docx")).toBeTruthy();
+  });
+
+  it("prefers an exact path to a more recent file with the same name", async () => {
+    listArtifacts.mockResolvedValue([{ ...artifacts[0], path: "drafts/brief.docx" }, ...artifacts]);
+    render(<RightRail {...rail} />);
+    await screen.findByText("notes.md");
+    openLink("brief.docx");
+    await screen.findByTestId("artifact-docx");
+    expect(document.querySelector(".artifact-path")?.textContent).toBe("brief.docx");
+  });
+
+  it("never guesses between several files with the same name", async () => {
+    listArtifacts.mockResolvedValue(["drafts", "reports"].map((dir) => ({
+      ...artifacts[0], path: dir + "/brief.docx",
+    })));
+    render(<RightRail {...rail} />);
+    await screen.findByText("Artifacts (2)");
+    openLink("brief.docx");
+    await screen.findByText(/Choose the file/);
+    expect(screen.queryByTestId("artifact-docx")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "reports/brief.docx" }));
+    await screen.findByTestId("artifact-docx");
+    expect(document.querySelector(".artifact-path")?.textContent).toBe("reports/brief.docx");
+  });
+
+  it("uses a newly listed exact path before accepting a filename match", async () => {
+    listArtifacts.mockResolvedValueOnce([{ ...artifacts[0], path: "drafts/brief.docx" }]);
+    render(<RightRail {...rail} />);
+    await screen.findByText("Artifacts (1)");
+    openLink("brief.docx");
+    await screen.findByTestId("artifact-docx");
+    expect(document.querySelector(".artifact-path")?.textContent).toBe("brief.docx");
+  });
+
+  it("does not lose an older file when more than sixteen files are listed", async () => {
+    listArtifacts.mockResolvedValue(Array.from({ length: 21 }, (_, i) => ({
+      ...artifacts[0], path: `file-${i}.docx`, name: `file-${i}.docx`,
+    })));
+    render(<RightRail {...rail} />);
+    fireEvent.click(await screen.findByText("file-20.docx"));
+    await screen.findByTestId("artifact-docx");
+    expect(document.querySelector(".artifact-path")?.textContent).toBe("file-20.docx");
+  });
+
+  it("keeps pinned comments and unsent text with their own file across switches", async () => {
+    const onFeedback = vi.fn();
+    render(<RightRail {...rail} onFeedback={onFeedback} />);
+    fireEvent.click(await screen.findByText("brief.docx", { selector: ".artifact-name" }));
+    await pinHeading("Only for the brief");
+    fireEvent.click(screen.getByTestId("artifact-comment"));
+    fireEvent.change(screen.getByTestId("artifact-draft-text"), { target: { value: "Still typing" } });
+    openLink("other.docx");
+    await screen.findByText("The other file.");
+    expect(screen.queryByTestId("artifact-word-comment")).toBeNull();
+    expect(screen.queryByTestId("artifact-feedback")).toBeNull();
+    await pinHeading("Only for the other file");
+    fireEvent.click(screen.getByTestId("artifact-word-comment"));
+    await screen.findByTestId("artifact-feedback-note");
+    expect(comment.mock.calls).toEqual([["s1", "other.docx", 0, "Only for the other file"]]);
+    openLink("brief.docx");
+    await screen.findByText("Findings");
+    expect(screen.queryByTestId("artifact-feedback-note")).toBeNull();
+    expect(screen.getByTestId("artifact-pin-row").textContent).toContain("Only for the brief");
+    expect(screen.getByDisplayValue("Still typing")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("artifact-word-comment"));
+    await screen.findByTestId("artifact-feedback-note");
+    expect(comment.mock.calls[1]).toEqual(["s1", "brief.docx", 0, "Only for the brief"]);
+    expect(screen.getByDisplayValue("Still typing")).toBeTruthy();
+    expect(onFeedback).not.toHaveBeenCalled();
+  });
+
+  it("keeps feedback separate when another conversation has the same file name", async () => {
+    const onFeedback = vi.fn();
+    const { rerender } = render(<RightRail {...rail} onFeedback={onFeedback} />);
+    fireEvent.click(await screen.findByText("brief.docx", { selector: ".artifact-name" }));
+    await pinHeading("For session one");
+    rerender(<RightRail {...rail} sessionId="s2" onFeedback={onFeedback} />);
+    fireEvent.click(await screen.findByText("brief.docx", { selector: ".artifact-name" }));
+    await screen.findByTestId("artifact-docx");
+    expect(screen.queryByTestId("artifact-feedback")).toBeNull();
+  });
+
+  it("keeps unsent comments when Word accepts only some of the notes", async () => {
+    render(<RightRail {...rail} onFeedback={vi.fn()} />);
+    fireEvent.click(await screen.findByText("brief.docx", { selector: ".artifact-name" }));
+    await pinHeading("Added once");
+    await pinHeading("Retry this");
+    fireEvent.click(screen.getByTestId("artifact-comment"));
+    fireEvent.change(screen.getByTestId("artifact-draft-text"), { target: { value: "For Mimi only" } });
+    fireEvent.click(screen.getByTestId("artifact-draft-add"));
+    comment.mockResolvedValueOnce({ ok: true, comments: 1 }).mockRejectedValueOnce(new Error("Busy"));
+    fireEvent.click(screen.getByTestId("artifact-word-comment"));
+    await screen.findByText(/Added 1 of 2/);
+    expect(screen.getAllByTestId("artifact-pin-row")).toHaveLength(2);
+    expect(screen.queryByText(/Added once/)).toBeNull();
+    fireEvent.click(screen.getByTestId("artifact-word-comment"));
+    await screen.findByText(/Added 1 comment to/);
+    expect(comment.mock.calls).toHaveLength(3);
+    expect(comment.mock.calls[2]).toEqual(["s1", "brief.docx", 0, "Retry this"]);
+    expect(screen.getByTestId("artifact-pin-row").textContent).toContain("For Mimi only");
+  });
+
   it("opens a script in the plain-language view, and a click on it drops no comment pin", async () => {
     render(<RightRail sessionId="s1" active workspace="/ws" toolNames={[]} todo={[]} running={false} refreshKey={0} onFeedback={vi.fn()} />);
     const [row] = await screen.findAllByText("analysis_steps.py");

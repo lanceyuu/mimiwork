@@ -41,3 +41,29 @@ class EventType(str, Enum):
 class Event:
     type: EventType
     data: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class TurnOutcome:
+    """Only an explicit completion means success. A stream can end without one."""
+
+    failure: str | None = "The run ended without finishing."
+
+    def observe(self, event: Event) -> None:
+        if event.type is EventType.ERROR:
+            self.failure = event.data.get("error") or "The run failed."
+        elif event.type is EventType.INTERRUPTED:
+            self.failure = "The run was stopped before it finished."
+        elif event.type is EventType.TURN_END:
+            status = event.data.get("status")
+            self.failure = None if status == "completed" else _RUN_STOP_REASONS.get(
+                status, "The run ended without finishing."
+            )
+
+
+_RUN_STOP_REASONS = {
+    "refused": "Mimi declined the request.",
+    "max_iterations_exceeded": "The run used up its step budget before it finished.",
+    "repetition_stop": "The run stopped because it kept repeating the same step.",
+    "tool_failure_stop": "The run stopped after its tools failed several times in a row.",
+}
