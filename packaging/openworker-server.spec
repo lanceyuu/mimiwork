@@ -41,6 +41,16 @@ hiddenimports = []
 datas = []
 binaries = []
 
+# Playwright's own async_api hook collects the JavaScript package. Classify
+# node as an executable too, so the one-directory bundle retains execute bits.
+from importlib.util import find_spec
+
+driver = os.path.join(os.path.dirname(find_spec("playwright").origin), "driver")
+binaries += [(os.path.join(driver, "node.exe" if IS_WINDOWS else "node"), "playwright/driver")]
+hiddenimports += ["playwright.async_api", "PIL.ImageGrab"]
+if sys.platform == "darwin":
+    hiddenimports += ["AppKit", "Quartz"]
+
 for pkg in ("coworker", "aisuite", "mcp", "ddgs", "croniter", "docstring_parser"):
     hiddenimports += collect_submodules(pkg)
 

@@ -629,7 +629,8 @@ DESCRIPTORS: list[ConnectorDescriptor] = [
         logo="browser",
         fields=[],
         instructions=[
-            "No setup required. Browser tools are available to Cowork sessions."
+            "Ask Mimi to open a public website in a separate browser window. "
+            "Use Chrome, Edge or Chromium on this computer. Sign in yourself when needed."
         ],
         available=True,
     ),

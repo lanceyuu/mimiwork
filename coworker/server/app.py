@@ -548,9 +548,11 @@ def create_app(manager: SessionManager) -> FastAPI:
         return {"unattended": manager.unattended.is_unattended(session_id)}
 
     @app.post("/v1/sessions/{session_id}/unattended")
-    def set_unattended(session_id: str, body: dict) -> dict[str, Any]:
+    async def set_unattended(session_id: str, body: dict) -> dict[str, Any]:
         # The GUI gates the on-transition behind a one-tap confirm.
         on = bool(body.get("unattended"))
+        if on:
+            manager.stop_sharing_window(session_id)
         manager.unattended.set(session_id, on)
         return {"ok": True, "session_id": session_id, "unattended": on}
 
@@ -598,6 +600,8 @@ def create_app(manager: SessionManager) -> FastAPI:
             manager.session_connections.set(
                 session_id, connector, bool(body.get("enabled", False))
             )
+        if connector == "browser":
+            manager.refresh_browser_tools(session_id)
         persona = str(body.get("persona", "")) or None
         return {
             "ok": True,
@@ -1391,16 +1395,43 @@ def create_app(manager: SessionManager) -> FastAPI:
         }
 
     @app.get("/v1/browser/state")
-    def browser_state_get() -> dict[str, Any]:
-        return manager.browser_state()
+    def browser_state_get(session_id: str = "") -> dict[str, Any]:
+        return manager.browser_state(session_id)
 
     @app.post("/v1/browser/screenshot")
-    def browser_screenshot_post() -> dict[str, Any]:
-        return manager.browser_screenshot()
+    def browser_screenshot_post(session_id: str) -> dict[str, Any]:
+        return manager.browser_screenshot(session_id)
 
     @app.post("/v1/browser/close")
-    def browser_close_post() -> dict[str, Any]:
-        return manager.browser_close()
+    def browser_close_post(session_id: str) -> dict[str, Any]:
+        return manager.browser_close(session_id)
+
+    def _window_picker_request(request: Request) -> None:
+        # A window list can expose private titles. Only the authenticated GUI
+        # picker needs it. Never offer enumeration or selection as model tools.
+        if (
+            not _request_authenticated(request)
+            or request.headers.get("x-mimiwork-window") != "user"
+            or not _origin_allowed(request.headers.get("origin"))
+        ):
+            raise HTTPException(403, "Use the window picker in MimiWork.")
+
+    @app.get("/v1/sessions/{session_id}/computer")
+    def computer_state_get(session_id: str) -> dict[str, Any]:
+        return manager.computer_state(session_id)
+
+    @app.get("/v1/sessions/{session_id}/computer/windows")
+    def computer_windows_get(session_id: str, request: Request) -> dict[str, Any]:
+        _window_picker_request(request)
+        return manager.computer_windows(session_id)
+
+    @app.post("/v1/sessions/{session_id}/computer")
+    async def computer_share_post(session_id: str, request: Request, body: dict) -> dict[str, Any]:
+        _window_picker_request(request)
+        window_id = body.get("window_id")
+        if not isinstance(window_id, str):
+            raise HTTPException(400, "Choose a window or stop sharing.")
+        return await manager.share_window(session_id, window_id)
 
     # -- web search -------------------------------------------------------------
     @app.get("/v1/web-search")
@@ -2409,7 +2440,9 @@ def create_app(manager: SessionManager) -> FastAPI:
                     await reject_input("Invalid WebSocket message: missing string type.")
                     continue
                 if kind == "approval":
-                    _resolve_pending(message.get("decision", "deny"))
+                    decision = message.get("decision", "deny")
+                    if not engine.answer_computer_approval(decision, message.get("approval_id")):
+                        _resolve_pending(decision)
                 elif kind == "directory_response":
                     _resolve_pending(
                         json.dumps(

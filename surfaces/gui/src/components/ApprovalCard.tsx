@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ApprovalDecision, Item } from "../types";
 import { AGENT_NAMES, humanizeApprovalTitle, type HumanLine } from "../humanize";
 import { Icon } from "./Icon";
+import { tr } from "../i18n";
 
 // The settled card is the consent record, so it says what the user decided.
 const RESOLVED_LABEL: Record<ApprovalDecision, string> = {
@@ -45,6 +46,7 @@ type ApprovalItem = Extract<Item, { kind: "approval" }>;
 // Per-tool button copy (§7): a skill proposal is an "add", not an "allow". Shared with the
 // parked Inbox card so both dialects match.
 export function approvalActionLabels(name?: string): { allow: string; deny: string } {
+  if (name?.startsWith("computer_")) return { allow: tr("Allow once"), deny: tr("Deny") };
   return name === "save_skill"
     ? { allow: "Add to my skills", deny: "Not now" }
     : { allow: "Yes", deny: "No" };
@@ -115,6 +117,8 @@ export function scopeNote(
   // save_skill's corner answers WHERE (SKILLS-SPEC §5.2): the exact place to find, edit,
   // or turn off the skill afterwards.
   if (name === "save_skill") return { text: "saves to Settings ▸ Skills", external: false };
+  if (name.startsWith("computer_")) return { text: tr("Shared window"), external: true };
+  if (name.startsWith("browser_")) return { text: tr("Browser use"), external: true };
   if (category === "connector") return { text: "acts on a connected service", external: true };
   if (EXTERNAL.has(name)) {
     const platform = String(args?.target ?? "").split(":")[0];
@@ -201,6 +205,22 @@ export function DelegatePreview({ args }: { args: any }) {
   );
 }
 
+export function ControlPreview({ args }: { args: any }) {
+  if (!args) return null;
+  const details = [
+    args.target, args.path, args.tab_id, args.key, args.value, args.url,
+    args.x != null && args.y != null ? `(${args.x}, ${args.y})` : null,
+    args.lines != null ? `${args.lines} ${tr("lines")}` : null,
+    args.pixels != null ? `${args.pixels} px` : null,
+  ].filter((value) => value != null).map(String);
+  return (
+    <div data-no-translate className="break-words">
+      {details.length > 0 && <div className="approval-with">{details.join(", ")}</div>}
+      {typeof args.text === "string" && <PreviewBlock text={args.text} mono={false} />}
+    </div>
+  );
+}
+
 function Buttons({
   item,
   onApprove,
@@ -214,11 +234,12 @@ function Buttons({
   primaryLabel: string;
   denyLabel?: string;
 }) {
-  const connector = item.category === "connector";
-  const offerStanding = !!(runTask && item.standingTarget);
+  const computer = item.name.startsWith("computer_");
+  const connector = item.category === "connector" || computer || item.name.startsWith("browser_");
+  const offerStanding = !computer && !!(runTask && item.standingTarget);
   return (
     <div className="approval-btns">
-      <button className="btn approval-primary" title="Allow this once (y)" onClick={() => onApprove("once")}>
+      <button className="btn approval-primary" title={computer ? undefined : "Allow this once (y)"} onClick={() => onApprove("once")}>
         {primaryLabel}
       </button>
       {offerStanding && (
@@ -254,7 +275,7 @@ function Buttons({
         </button>
       )}
       <span className="spacer" />
-      <button className="btn quiet-deny" title="Deny (n)" onClick={() => onApprove("deny")}>
+      <button className="btn quiet-deny" title={computer ? undefined : "Deny (n)"} onClick={() => onApprove("deny")}>
         {denyLabel}
       </button>
     </div>
@@ -276,6 +297,7 @@ export function ApprovalCard({
 }) {
   const [peek, setPeek] = useState(false);
   const title = humanizeApprovalTitle(item.name, item.args);
+  const control = item.name.startsWith("computer_") || item.name.startsWith("browser_");
   const scope = scopeNote(item.name, item.args, item.category);
   const grants = item.name === "create_scheduled_task" ? permissionLines(item.args) : [];
   // "requires approval" is the engine's default boilerplate — only surface a real reason.
@@ -318,6 +340,7 @@ export function ApprovalCard({
       </div>
 
       {/* Tool-shaped previews — the proposal, not an args dump. */}
+      {control && <ControlPreview args={item.args} />}
       {item.name === "run_shell" && item.args?.command && (
         <PreviewBlock text={String(item.args.command)} />
       )}
@@ -381,7 +404,7 @@ export function ApprovalCard({
         </div>
       )}
       {/* Long-tail tools: no bespoke preview — fall back to the compact args line. */}
-      {!FILE_WRITES.has(item.name) &&
+      {!control && !FILE_WRITES.has(item.name) &&
         !["run_shell", "send_message", "send_file", "save_skill", "generate_image", "start_agent"].includes(item.name) &&
         !grants.length &&
         shortArgs(item.args) && <div className="approval-rest">{shortArgs(item.args)}</div>}

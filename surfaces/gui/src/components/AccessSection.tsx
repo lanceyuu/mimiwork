@@ -29,6 +29,8 @@ import { Icon } from "./Icon";
 import { ConnectSetup } from "./ManageTabs";
 import { ChannelPicker } from "./SubscriptionsChip";
 import { Toggle } from "./Toggle";
+import { BrowserControls, ComputerControls } from "./SessionControls";
+import type { ComputerAccess } from "../useComputerAccess";
 
 // A channel address's platform: "slack:C0123" → "slack"; a bare id or "#mention" defaults to
 // slack (the backend's own default when no platform prefix is given).
@@ -45,12 +47,16 @@ export function AccessSection({
   sessionId,
   personaId,
   openKey = 0,
+  refreshKey = 0,
+  computer,
   onOpenIntegrations,
 }: {
   sessionId: string;
   personaId?: string;
   // Bumped by deep links ("Configure ›", onboarding's Start-working) → expand + scroll here.
   openKey?: number;
+  refreshKey?: number;
+  computer?: ComputerAccess;
   onOpenIntegrations?: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -81,15 +87,6 @@ export function AccessSection({
     };
   }, [open]);
 
-  // Setup can request this section in the same render that mounts the new session.
-  const seenKey = useRef(0);
-  useEffect(() => {
-    if (openKey === seenKey.current) return;
-    seenKey.current = openKey;
-    setOpen(true);
-    setTimeout(() => rootEl.current?.scrollIntoView({ block: "nearest" }), 30);
-  }, [openKey]);
-
   // Child views (connect-in-context / channels drill-down) replace the section body inline.
   const [channelsFor, setChannelsFor] = useState<string | null>(null);
   const [connectFor, setConnectFor] = useState<Connector | null>(null);
@@ -101,6 +98,21 @@ export function AccessSection({
   // The add flow guarantees the new source is live HERE: the user asked for it in this
   // session, so after the connect lands it is also enabled per-session explicitly.
   const [addedFrom, setAddedFrom] = useState<string | null>(null);
+
+  // Setup can request this section in the same render that mounts the new session.
+  const [seenKey, setSeenKey] = useState(0);
+  if (openKey !== seenKey) {
+    setSeenKey(openKey);
+    setChannelsFor(null);
+    setConnectFor(null);
+    setAdding(false);
+    setOpen(true);
+  }
+  useEffect(() => {
+    if (!openKey) return;
+    const timer = setTimeout(() => rootEl.current?.scrollIntoView({ block: "start" }), 30);
+    return () => clearTimeout(timer);
+  }, [openKey]);
 
   const [subs, setSubs] = useState<Subscription[]>([]);
   const [recent, setRecent] = useState<RecentChannel[]>([]);
@@ -237,6 +249,11 @@ export function AccessSection({
             />
           ) : (
             <div className="space-y-4">
+              {computer && <ComputerControls computer={computer} />}
+              {connectedSet.has("browser") && (!computer || computer.connected) && (
+                <BrowserControls sessionId={sessionId} refreshKey={refreshKey}
+                  enabled={live.some((c) => c.connector === "browser")} />
+              )}
               {/* Sources — each toggle is a per-session override (mute for THIS session only). */}
               <div>
                 <div className={`${SEC_H} mb-1.5`}>Sources</div>

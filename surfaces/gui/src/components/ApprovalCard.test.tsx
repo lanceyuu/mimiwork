@@ -20,6 +20,35 @@ const sendApproval = (extra: Partial<ApprovalItem> = {}): ApprovalItem => ({
 
 afterEach(cleanup);
 
+describe("Computer and browser proposals", () => {
+  it("uses a single confirmation even if a stale automation supplied a standing target", () => {
+    const onApprove = vi.fn();
+    render(<ApprovalCard onApprove={onApprove} runTask={RUN_TASK} item={sendApproval({
+      name: "computer_click", category: "computer", args: { frame: "opaque-token", x: 80, y: 120, clicks: 2 },
+      standingTarget: "Notes", reason: "Notes, Workshop outline",
+    })} />);
+    expect(screen.getByText("Double-click in the window")).toBeTruthy();
+    expect(screen.getByText("(80, 120)")).toBeTruthy();
+    expect(screen.getByText("Notes, Workshop outline")).toBeTruthy();
+    expect(screen.queryByText(/opaque-token|always|every time/i)).toBeNull();
+    expect(screen.getAllByRole("button")).toHaveLength(2);
+    fireEvent.click(screen.getByText("Allow once"));
+    expect(onApprove).toHaveBeenCalledWith("once");
+  });
+
+  it("shows the entire proposed text and the browser field before approval", () => {
+    const onApprove = vi.fn();
+    const text = "The attendees for the Friday meeting are ".repeat(4) + "Sam and Robin.";
+    render(<ApprovalCard onApprove={onApprove} item={sendApproval({
+      name: "browser_type", category: "connector", args: { target: "Message", text },
+    })} />);
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.getByText("Message")).toBeTruthy();
+    fireEvent.click(screen.getByText("No"));
+    expect(onApprove).toHaveBeenCalledWith("deny");
+  });
+});
+
 describe("ApprovalCard — standing scoped approvals (§25)", () => {
   it("offers Allow every time only with BOTH a run context and an eligible target", () => {
     const onApprove = vi.fn();

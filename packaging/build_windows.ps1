@@ -22,7 +22,7 @@
     - A Python venv at platform\.venv with this package installed editable, plus pyinstaller.
       `typer` is needed only at build time: PyInstaller walks the `mcp` package and `mcp.cli`
       calls sys.exit() at import if typer is absent, which aborts the freeze.
-        py -m venv .venv ; .\.venv\Scripts\pip install -e ".[bedrock]" pyinstaller tzdata typer
+        py -m venv .venv ; .\.venv\Scripts\pip install -e ".[bedrock,knowledge,messaging]" pyinstaller tzdata typer
 
   Release builds require Azure Artifact Signing. See WINDOWS_SIGNING.md.
   Local builds without signing configuration remain unsigned for development.
@@ -127,6 +127,9 @@ if ($SignWindows) {
         }
     }
 }
+
+& (Join-Path $Dst "openworker-server.exe") --probe-controls
+if ($LASTEXITCODE -ne 0) { throw "The staged browser or computer controls are missing." }
 
 Write-Host "==> [3/3] tauri build (--bundles $Bundles)" -ForegroundColor Cyan
 # Auto-update artifacts (NSIS setup .exe + minisign .sig): produced only when the updater

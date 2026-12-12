@@ -754,6 +754,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
     };
     send("ready");
     let pendingTool = "run_shell"; // which proposal the next approval decision resolves
+    let approvalId: string | undefined;
     let teamStep = 0; // how many agents the "run the team" scenario has started
     let epicTimer: ReturnType<typeof setInterval> | null = null; // the slow stream, stoppable via interrupt
     let hadTurn = false; // a user_message landed — set_model is now a mid-session switch
@@ -778,6 +779,16 @@ export async function mockApi(page: import("@playwright/test").Page) {
           (agentRuns[sys.id] ||= []).unshift({ run_id: "run-0000beef", system_id: sys.id, status: "working", node_states: states, outputs: {} });
         }
         if (/wait silently/i.test(msg.text)) return;
+        if (/inspect my shared window/i.test(msg.text)) {
+          pendingTool = "computer_screenshot";
+          approvalId = "one-time-" + userMessages.length;
+          send("tool_proposed", { name: pendingTool, arguments: {} });
+          send("permission_required", {
+            name: pendingTool, arguments: {}, category: "computer", approval_id: approvalId,
+            reason: "Notes, Workshop outline",
+          });
+          return;
+        }
         if (/stalled connected service/i.test(msg.text)) {
           stuck = true;
           send("tool_proposed", { name: "mcp__canva__list-folder-items", arguments: {} });
@@ -1011,6 +1022,8 @@ export async function mockApi(page: import("@playwright/test").Page) {
         });
         send("turn_done");
       } else if (msg.type === "approval") {
+        expect(msg.approval_id).toBe(approvalId);
+        approvalId = undefined;
         if (pendingTool === "start_agent" && msg.decision !== "deny") {
           send("tool_started", { name: "start_agent" });
           send("tool_finished", { name: "start_agent", status: "ok", result_preview: '{"status": "running"}' });

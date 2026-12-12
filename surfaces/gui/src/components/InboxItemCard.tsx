@@ -4,6 +4,7 @@ import type { QuestionOption } from "../types";
 import { humanizeApprovalTitle } from "../humanize";
 import {
   approvalActionLabels,
+  ControlPreview,
   PreviewBlock,
   DelegatePreview,
   SaveSkillPreview,
@@ -343,7 +344,9 @@ export function InboxItemCard({
           <div className="text-[15px] font-semibold mt-0.5 leading-snug">{item.title}</div>
         </>
       )}
-      {item.kind === "approval" && item.data?.tool === "save_skill" ? (
+      {item.kind === "approval" && (item.data?.tool?.startsWith("computer_") || item.data?.tool?.startsWith("browser_")) ? (
+        <ControlPreview args={item.data.arguments} />
+      ) : item.kind === "approval" && item.data?.tool === "save_skill" ? (
         // Parked skill proposals wear the same review surface as the live card (§5.2).
         <SaveSkillPreview args={item.data.arguments} />
       ) : item.kind === "approval" && item.data?.tool === "start_agent" ? (
@@ -372,7 +375,7 @@ export function InboxItemCard({
           {/* Task-persistent standing grant (§25) — present only when the approval was
               raised inside an automation run AND the call can carry a tool+target rule.
               In-app only by construction: Slack mirrors render Approve/Deny buttons. */}
-          {item.data?.task_id && item.data?.standing_target && (
+          {!item.data?.tool?.startsWith("computer_") && item.data?.task_id && item.data?.standing_target && (
             <button
               className={BTN_BORDERED}
               title={`Always allow against ${item.data.standing_target} for “${item.data.task_title || "this automation"}” — revoke any time on its Automations page`}

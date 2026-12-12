@@ -1,6 +1,6 @@
 # MimiWork desktop privacy notice
 
-Last updated: 15 September 2026.
+Last updated: 12 December 2026.
 
 MimiWork is provided by QUALITATI, 47 rue Vivienne, 75002 Paris, France.
 For privacy questions or requests about data held by QUALITATI, contact
@@ -43,6 +43,27 @@ are not all covered by the website's hosting or EU-processing arrangements.
 Update checks contact the app's GitHub release endpoint. App distribution and
 installation through Microsoft Store are also subject to Microsoft's applicable
 privacy notice.
+
+## Browser and computer use
+
+Browser opens a separate, temporary window for each conversation. While Browser
+is enabled, Mimi can open public pages, read page text and send screenshots to
+your selected model. It asks for approval before interacting with page controls
+or uploading a file from a folder you granted. Sign in yourself. Keep passwords,
+verification codes and sensitive pages out of view. **Close browser** ends the
+current browser session. Turning off Browser also removes its tools from the chat.
+
+On Mac and Windows, **Choose a window** lists eligible windows locally. Sharing
+one window allows Mimi to request a screenshot of that window or a specific
+action. Each step needs your approval, even with Full access. Use **Stop sharing**
+before handling private information. Sharing also ends when the last live view
+of the chat disconnects or when you switch to Inbox approvals.
+
+Screenshots from these tools go to the next model request. The app keeps the
+image bytes out of its conversation history and activity records. Page text,
+window titles, addresses, typed text and descriptions of what was visible can
+still appear in local records or model responses. Stopping access cannot recall
+information already sent.
 
 ## Local deletion and service-held copies
 

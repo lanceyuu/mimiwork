@@ -308,6 +308,14 @@ class PermissionEngine:
         shell_cwd: Optional[str] = None,
     ) -> Decision:
         arguments = arguments or {}
+        # A window grant selects a target. It never approves a screenshot or a
+        # keystroke. A browser action can submit a form even in Full access mode.
+        if tool_name.startswith("computer_") or (
+            tool_name.startswith("browser_") and getattr(metadata, "requires_approval", False)
+        ):
+            if self.mode in READ_ONLY_MODES:
+                return Decision(False, f"{self.mode.value} mode is read-only")
+            return Decision(False, "requires approval", needs_user=True)
         is_connector = getattr(metadata, "category", "") == "connector"
         risk = classify(tool_name, metadata, self.risk_overrides)
         is_write = risk is RiskClass.WRITE_LOCAL

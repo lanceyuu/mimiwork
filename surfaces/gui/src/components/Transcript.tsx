@@ -130,6 +130,8 @@ function buildRows(items: TurnItem[]): TurnRow[] {
     );
   const approvals = items.filter((it): it is ApprovalItem => it.kind === "approval");
   for (const ap of approvals) {
+    // The pending card is still waiting for a decision.
+    if (!ap.resolved) continue;
     const at = items.indexOf(ap);
     let bestRow: Extract<TurnRow, { type: "step" }> | null = null;
     let bestDist = Infinity;
@@ -308,7 +310,7 @@ function TurnGroup({
   streamingText,
 }: {
   items: TurnItem[];
-  onApprove?: (decision: ApprovalDecision) => void;
+  onApprove?: (decision: ApprovalDecision, approvalId?: string) => void;
   runTask?: { id: string; title: string } | null;
   unattended?: boolean;
   live?: boolean;
@@ -408,8 +410,9 @@ function TurnGroup({
             items
               .filter((it): it is ApprovalItem => it.kind === "approval" && !it.resolved)
               .map((ap, i) => (
-                <div className="px-2 py-1" key={"ask-" + i} data-testid="inline-approval">
-                  <ApprovalCard item={ap} onApprove={onApprove} runTask={runTask} compact />
+                <div className="px-2 py-1" key={ap.approvalId ?? "ask-" + i} data-testid="inline-approval">
+                  <ApprovalCard item={ap} runTask={runTask} compact
+                    onApprove={ap.approvalId ? (decision) => onApprove(decision, ap.approvalId) : onApprove} />
                 </div>
               ))}
           {streamingText && (
@@ -429,7 +432,7 @@ function TurnGroup({
 
 interface Props {
   items: Item[];
-  onApprove: (decision: ApprovalDecision) => void;
+  onApprove: (decision: ApprovalDecision, approvalId?: string) => void;
   // For the inline approval card: the automation this session runs for (standing grants).
   runTask?: { id: string; title: string } | null;
   // Unattended sessions park approvals in the Inbox; the card is not shown inline.

@@ -81,6 +81,8 @@ import { ScheduledView } from "./components/ScheduledView";
 import { AppsView } from "./components/AppsView";
 import { AgentsView } from "./components/agents/AgentsView";
 import { RightRail } from "./components/RightRail";
+import { SharingBar } from "./components/SessionControls";
+import { useComputerAccess } from "./useComputerAccess";
 import { IntegrationsView } from "./components/IntegrationsView";
 import { SettingsView } from "./components/SettingsView";
 import { PersonaView } from "./components/PersonaView";
@@ -506,6 +508,12 @@ export function App() {
   // so we suppress the inline live cards (the Inbox / answer-in-context path shows them instead).
   // A ref too, because the WS event handler closes over stale state.
   const [unattended, setUnattendedState] = useState(false);
+  // The socket opens before the server creates this session's controllers.
+  const [controlSession, setControlSession] = useState("");
+  const computer = useComputerAccess(
+    agent === "cowork" && !sessionId.startsWith("__") ? sessionId : "",
+    connected && controlSession === sessionId, running, unattended,
+  );
   const unattendedRef = useRef(false);
   const markUnattended = useCallback((on: boolean) => {
     unattendedRef.current = on;
@@ -818,6 +826,7 @@ export function App() {
         case "ready":
         case "session_status": {
           if (ev.type === "ready") {
+            setControlSession(sessionId);
             if (d.model) setModel(d.model);
             if (d.mode && !requestedModeRef.current) setMode(d.mode);
             requestedModeRef.current = null;
@@ -929,6 +938,7 @@ export function App() {
             ...p,
             {
               kind: "approval",
+              approvalId: d.approval_id,
               name: d.name,
               args: d.arguments,
               reason: d.reason,
@@ -969,7 +979,7 @@ export function App() {
         case "tool_finished":
           setItems((p) =>
             updateLastTool(
-              p,
+              String(d.name).startsWith("computer_") ? clearComputerPrompts(p) : p,
               d.name,
               d.status,
               d.result_preview || d.reason,
@@ -1061,6 +1071,7 @@ export function App() {
           ]);
           break;
         case "turn_done":
+          setItems(clearComputerPrompts);
           if (wasRunning && d.completed === true) alertUser("done", "Mimi finished", "Your task is done. Open MimiWork to see the result.");
           wasRunning = false;
           setRunning(false);
@@ -1101,7 +1112,7 @@ export function App() {
           sessionRef.current?.userMessage(req.text, req.attachments, req.model, req.skill);
         }
       },
-      onClose: () => { setConnected(false); missedEvents = true; },
+      onClose: () => { setControlSession(""); setConnected(false); missedEvents = true; },
     });
     sessionRef.current = session;
     return () => session.close();
@@ -1265,10 +1276,10 @@ export function App() {
   // the 4s poll restores anything genuinely still pending.
   const dropSessionInbox = (kind: string) =>
     setSessionInbox((cur) => cur.filter((it) => it.kind !== kind));
-  const approve = (decision: ApprovalDecision) => {
-    setItems((p) => resolveLastApproval(p, decision));
-    dropSessionInbox("approval");
-    sessionRef.current?.approve(decision);
+  const approve = (decision: ApprovalDecision, approvalId?: string) => {
+    setItems((p) => resolveLastApproval(p, decision, approvalId));
+    if (!approvalId) dropSessionInbox("approval");
+    sessionRef.current?.approve(decision, approvalId);
   };
   // y / a / n on the pending card (Claude Code's keys). "Always" means what the card's own
   // button means for that tool: the command for run_shell, the tool otherwise — and nothing
@@ -1649,7 +1660,9 @@ export function App() {
   const pendingApproval = [...items].reverse().find((i) => i.kind === "approval" && !i.resolved);
   // The global key handler is bound once; it reads the current answerer through this ref.
   const quickApproveRef = useRef<((answer: "yes" | "always" | "no") => void) | null>(null);
-  quickApproveRef.current = pendingApproval && !unattended ? quickApprove : null;
+  // A stray key in another panel must never send a window to the model.
+  const canQuickApprove = pendingApproval?.kind === "approval" && !unattended && !pendingApproval.name.startsWith("computer_");
+  quickApproveRef.current = canQuickApprove ? quickApprove : null;
   const pendingDirReq = [...items].reverse().find((i) => i.kind === "dirreq" && !i.resolved);
   const pendingPlan = [...items].reverse().find((i) => i.kind === "planreq" && !i.resolved);
   const pendingQuestion = [...items].reverse().find((i) => i.kind === "question" && !i.resolved);
@@ -1799,6 +1812,11 @@ export function App() {
         </button>
       )}
       {tour && !onboarding && <Tour onDone={() => setTour(false)} />}
+      {surface !== "session" && computer.state?.enabled && (
+        <div className="fixed bottom-1 right-2 z-50 max-w-sm">
+          <SharingBar computer={computer} />
+        </div>
+      )}
       {onboarding && (
         <Onboarding
           onDone={async (next, starter) => {
@@ -2238,6 +2256,7 @@ export function App() {
               </div>
             )}
 
+            <SharingBar computer={computer} />
             <TaskStatus running={running} connected={connected} since={runningSince} progress={progress}
               lastReceived={lastReceived} stopping={stopping} error={stopError} />
             <Composer
@@ -2265,7 +2284,8 @@ export function App() {
               workspace={needsWorkspace(agent) ? workspace || "" : undefined}
               folderLabel={isProjectScoped(personaOf(agent)) && workspace ? baseName(workspace) : undefined}
               branch={branch}
-              onQuickApprove={pendingApproval && !unattended ? quickApprove : undefined}
+              onQuickApprove={canQuickApprove ? quickApprove : undefined}
+              onOpenAccess={computer.session ? () => openAccess(sessionId) : undefined}
               unattended={unattended}
               onUnattendedChange={agent !== "chat" ? toggleUnattended : undefined}
               prefill={composerPrefill}
@@ -2334,6 +2354,7 @@ export function App() {
             branch={branch}
             scratchPrimary={agent === "cowork"}
             openAccessKey={accessRequest.sessionId === sessionId ? accessRequest.key : 0}
+            computer={computer.session ? computer : undefined}
             onOpenIntegrations={() => setSurface("integrations")}
             onFeedback={(text, attachments) => send(text, attachments)}
             onRevise={(path) => prefillComposer(`Please revise the file ${JSON.stringify(path)}.
@@ -2390,6 +2411,12 @@ Keep the original and save a revised copy. Check the requested changes and give 
   );
 }
 
+// Revoking access may end a turn while a one-time approval is still visible.
+function clearComputerPrompts(items: Item[]): Item[] {
+  const keep = (it: Item) => it.kind !== "approval" || !!it.resolved || !it.name.startsWith("computer_");
+  return items.every(keep) ? items : items.filter(keep);
+}
+
 function updateLastTool(
   items: Item[],
   name: string,
@@ -2427,11 +2454,11 @@ function setToolProgress(items: Item[], name: string, text: string): Item[] {
   return items;
 }
 
-function resolveLastApproval(items: Item[], decision: ApprovalDecision): Item[] {
+function resolveLastApproval(items: Item[], decision: ApprovalDecision, approvalId?: string): Item[] {
   const copy = [...items];
   for (let i = copy.length - 1; i >= 0; i--) {
     const it = copy[i];
-    if (it.kind === "approval" && !it.resolved) {
+    if (it.kind === "approval" && !it.resolved && it.approvalId === approvalId) {
       copy[i] = { ...it, resolved: decision };
       break;
     }

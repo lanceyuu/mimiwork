@@ -12,7 +12,7 @@
 #   - A Python venv at .venv (repo root) with this package installed editable, plus the
 #     build-only deps:
 #       python3 -m venv .venv
-#       .venv/bin/pip install -e '.[bedrock]' pyinstaller tzdata typer
+#       .venv/bin/pip install -e '.[bedrock,knowledge,messaging]' pyinstaller tzdata typer
 #     `typer` is needed only at BUILD time: PyInstaller walks the `mcp` package and
 #     `mcp.cli` calls sys.exit() at import if typer is absent, which aborts the freeze.
 #     (aisuite installs like any other dependency — git-pinned in pyproject.toml.)
@@ -106,6 +106,7 @@ if [ -n "$(find "$GUI/src-tauri/binaries/sidecar" -type d -name "*.framework" | 
   exit 1
 fi
 chmod +x "$GUI/src-tauri/binaries/sidecar/openworker-server"
+chmod +x "$GUI/src-tauri/binaries/sidecar/_internal/playwright/driver/node"
 
 # Sign the sidecar's Mach-O files BEFORE tauri build: `tauri build` signs the .app (sealing
 # resources into its signature) but does NOT sign nested binaries inside resources — unsigned
@@ -123,11 +124,19 @@ if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
     ! -name "*.py" ! -name "*.pyc" ! -name "*.txt" ! -name "*.pem" ! -name "*.json" \
     -print0 | while IFS= read -r -d '' f; do
     file -b "$f" | grep -q "Mach-O" || continue
-    codesign --force --sign "$APPLE_SIGNING_IDENTITY" --timestamp --options runtime "$f"
+    if [[ "$f" == */playwright/driver/node ]]; then
+      # Only the browser driver's JavaScript runtime needs JIT memory.
+      codesign --force --sign "$APPLE_SIGNING_IDENTITY" --timestamp --options runtime \
+        --entitlements "$HERE/playwright-node.plist" "$f"
+    else
+      codesign --force --sign "$APPLE_SIGNING_IDENTITY" --timestamp --options runtime "$f"
+    fi
   done
   codesign --force --sign "$APPLE_SIGNING_IDENTITY" --timestamp --options runtime \
     --entitlements "$GUI/src-tauri/entitlements.plist" "$SIDECAR/openworker-server"
 fi
+
+"$GUI/src-tauri/binaries/sidecar/openworker-server" --probe-controls
 
 echo "==> [3/5] tauri build (.app)"
 # Auto-update artifacts (.app.tar.gz + minisign .sig): produced only when the updater

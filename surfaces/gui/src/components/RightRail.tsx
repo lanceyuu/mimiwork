@@ -17,6 +17,7 @@ import { useT } from "../i18n";
 import { CodeView } from "./CodeView";
 import { ReferencesView } from "./ReferencesView";
 import { AccessSection } from "./AccessSection";
+import type { ComputerAccess } from "../useComputerAccess";
 import { FoldersSection } from "./FoldersSection";
 import { AgentTeamPanel } from "./connectors/AgentTeamPanel";
 import { Icon } from "./Icon";
@@ -79,6 +80,7 @@ interface Props {
   branch?: string | null;
   scratchPrimary?: boolean;
   openAccessKey?: number;
+  computer?: ComputerAccess;
   onOpenIntegrations?: () => void;
   // Feedback on a produced file goes to the conversation as a message — Mimi already
   // knows the file, so "make the background white" is all it takes (owner ask 2026-09-02).
@@ -112,6 +114,7 @@ function SessionRail({
   branch,
   scratchPrimary,
   openAccessKey = 0,
+  computer,
   onOpenIntegrations,
   onFeedback,
   onRevise,
@@ -132,7 +135,7 @@ function SessionRail({
   const [choices, setChoices] = useState<ArtifactInfo[]>([]);
   const [feedbackByPath, setFeedbackByPath] = useState(() => new Map<string, FileFeedback>());
   const openRequest = useRef(0);
-  useEffect(() => () => { openRequest.current++; }, []);
+  useEffect(() => () => { openRequest.current++; }, [openAccessKey]);
 
   // The app this conversation is building, if any: the one whose builder_session is us.
   // Polled like the artifacts list (Mimi saves from a tool call the GUI never sees) and
@@ -171,6 +174,14 @@ function SessionRail({
       .catch(() => {});
   }, [builderApp?.id, builderApp?.updated_at]);
   const builderVisible = !!builderApp && showBuilder && !selected && !choices.length;
+  // The composer's access shortcut can be used from a file preview, too.
+  const [lastAccess, setLastAccess] = useState(openAccessKey);
+  if (lastAccess !== openAccessKey) {
+    setLastAccess(openAccessKey);
+    setChoices([]);
+    setSelected(null);
+    if (builderApp) setShowBuilder(false);
+  }
 
   // Opening an artifact is ONE decision, made here: a legacy Office binary has no in-app
   // preview, so it goes to the OS; everything else opens the viewer. This used to
@@ -580,6 +591,8 @@ function SessionRail({
             sessionId={sessionId}
             personaId={personaId}
             openKey={openAccessKey}
+            refreshKey={refreshKey}
+            computer={computer}
             onOpenIntegrations={onOpenIntegrations}
           />
         </>

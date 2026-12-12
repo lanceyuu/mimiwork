@@ -4,6 +4,38 @@
 // model-written intent and is preferred when present. Fallback: "Used <tool> — <short args>".
 
 import { shortArgs } from "./components/ApprovalCard";
+import { tr } from "./i18n";
+
+// Keep page content, text being typed and screen capture identifiers out of
+// the transcript summary. Approval cards show the proposed input separately.
+const CONTROL_ACTIONS: Record<string, string> = {
+  computer_screenshot: "Send a window screenshot to the model",
+  computer_click: "Click in the window",
+  computer_type: "Type in the window",
+  computer_press: "Press a key in the window",
+  computer_scroll: "Scroll in the window",
+  browser_open_url: "Open a website",
+  browser_read_url: "Read a web page",
+  browser_snapshot: "Read a web page",
+  browser_get_text: "Read a web page",
+  browser_click: "Click on the page",
+  browser_type: "Type on the page",
+  browser_wait: "Wait for the page",
+  browser_press: "Press a key on the page",
+  browser_select: "Select a value on the page",
+  browser_upload_file: "Upload a file",
+  browser_screenshot: "Capture the browser tab",
+  browser_scroll: "Scroll the page",
+  browser_tabs: "List browser tabs",
+  browser_switch_tab: "Switch tabs",
+  browser_close: "Close browser",
+};
+
+function controlAction(name: string, args: any): HumanLine | undefined {
+  if (!Object.prototype.hasOwnProperty.call(CONTROL_ACTIONS, name)) return;
+  const action = name === "computer_click" && args?.clicks === 2 ? "Double-click in the window" : CONTROL_ACTIONS[name];
+  return { pre: tr(action) };
+}
 
 // A one-line sentence in three segments so the UI can emphasize the object:
 // "Read " + <b>runbook.md</b> + " from the shared folder".
@@ -37,6 +69,8 @@ const agentName = (a: any) => AGENT_NAMES[String(a?.agent ?? "")] || String(a?.a
 
 export function humanizeTool(name: string, args: any): HumanLine {
   const a = args && typeof args === "object" ? args : {};
+  const control = controlAction(name, a);
+  if (control) return control;
   switch (name) {
     case "run_shell": {
       const cmd = trunc(String(a.command ?? ""), 60);
@@ -136,6 +170,8 @@ export function humanizeTool(name: string, args: any): HumanLine {
 // run_shell leads with the model's own description ("Run a command — fetch stock data").
 export function humanizeApprovalTitle(name: string, args: any): HumanLine {
   const a = args && typeof args === "object" ? args : {};
+  const control = controlAction(name, a);
+  if (control) return control;
   switch (name) {
     case "write_file":
       return { pre: "Write ", obj: baseName(String(a.path ?? "a file")) };

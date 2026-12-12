@@ -872,6 +872,8 @@ export async function getAudit(params: {
 }
 
 export interface BrowserState {
+  available?: boolean;
+  detail?: string;
   open: boolean;
   url: string;
   title: string;
@@ -884,18 +886,65 @@ export interface BrowserState {
   controls: any[];
 }
 
-export async function getBrowserState(): Promise<BrowserState> {
-  const res = await fetch(`${httpBase()}/v1/browser/state`);
+const browserRoute = (action: string, sessionId: string) =>
+  `${httpBase()}/v1/browser/${action}?session_id=${encodeURIComponent(sessionId)}`;
+
+export async function getBrowserState(sessionId: string): Promise<BrowserState> {
+  const res = await fetch(browserRoute("state", sessionId));
+  if (!res.ok) throw new Error("Could not check the browser.");
   return res.json();
 }
 
-export async function takeBrowserScreenshot(): Promise<BrowserState & { ok?: boolean; error?: string }> {
-  const res = await fetch(`${httpBase()}/v1/browser/screenshot`, { method: "POST" });
+export async function takeBrowserScreenshot(sessionId: string): Promise<BrowserState & { ok?: boolean; error?: string }> {
+  const res = await fetch(browserRoute("screenshot", sessionId), { method: "POST" });
   return res.json();
 }
 
-export async function closeBrowser(): Promise<{ ok?: boolean; error?: string }> {
-  const res = await fetch(`${httpBase()}/v1/browser/close`, { method: "POST" });
+export async function closeBrowser(sessionId: string): Promise<{ ok?: boolean; error?: string }> {
+  const res = await fetch(browserRoute("close", sessionId), { method: "POST" });
+  return res.json();
+}
+
+export interface ComputerWindow {
+  id: string;
+  app: string;
+  title: string;
+}
+
+export interface ComputerState {
+  supported: boolean;
+  enabled: boolean;
+  window_id: string;
+  app: string;
+  title: string;
+  detail: string;
+}
+
+const computerRoute = (sessionId: string) =>
+  `${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/computer`;
+
+export async function getComputerState(sessionId: string): Promise<ComputerState> {
+  const res = await fetch(computerRoute(sessionId));
+  if (!res.ok) throw new Error("Could not check window sharing.");
+  return res.json();
+}
+
+// Window titles can contain sensitive information. Only request the list when
+// the person opens the picker. It stays out of chat and model messages.
+export async function getComputerWindows(sessionId: string): Promise<{ windows: ComputerWindow[]; error?: string }> {
+  const res = await fetch(computerRoute(sessionId) + "/windows", {
+    headers: { "X-MimiWork-Window": "user" },
+  });
+  if (!res.ok) throw new Error("Could not list windows.");
+  return res.json();
+}
+
+export async function setComputerWindow(sessionId: string, windowId: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch(computerRoute(sessionId), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-MimiWork-Window": "user" },
+    body: JSON.stringify({ window_id: windowId }),
+  });
   return res.json();
 }
 
@@ -2765,8 +2814,8 @@ export class Session {
     });
   }
 
-  approve(decision: string) {
-    this.send({ type: "approval", decision });
+  approve(decision: string, approvalId?: string) {
+    this.send({ type: "approval", decision, approval_id: approvalId });
   }
 
   // Reply to a `request_directory` prompt: grant a folder (with access level) or decline.

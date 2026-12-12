@@ -122,6 +122,7 @@ export type Item =
   | { kind: "tool"; id: string; name: string; args: any; status: string; preview?: string; hidden?: number; standingRule?: string; progress?: string }
   | {
       kind: "approval";
+      approvalId?: string;
       name: string;
       args: any;
       reason: string;

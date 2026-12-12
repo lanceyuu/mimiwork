@@ -355,19 +355,25 @@ def build_engine(
     # Knowledge surfaces with a multi-root workspace can ask the user mid-task for another folder.
     if agent.family == "knowledge" and root_list:
         registry.register(request_directory_tool())
+    browser = None
     if agent.connectors:
+        from .connectors.browser_automation import BrowserController
+
         enabled_connectors, enabled_tools = _enabled_connector_tools(secrets)
         # Per-session connection hierarchy (UI-REFRESH §4.3): when the caller supplies the session's
         # effective connector set, intersect it so only effective-enabled connectors expose tools.
         # Default None preserves CLI / direct callers (no per-session restriction).
         if connector_filter is not None:
             enabled_connectors = enabled_connectors & connector_filter
+        if "browser" in enabled_connectors:
+            browser = BrowserController()
         registry.register_all(
             make_integration_tools(
                 secrets,
                 enabled_connectors=enabled_connectors,
                 enabled_tools=enabled_tools,
                 roots=root_list or None,
+                browser_controller=browser,
             )
         )
     # Web search + fetch: research tools for every agent (keyless DuckDuckGo default).
@@ -679,6 +685,7 @@ def build_engine(
         engine.spill = SpillStore(Path(ws) / ".coworker" / "spill")
     engine.todo = todo  # type: ignore[attr-defined]
     engine.agent_name = agent.name  # type: ignore[attr-defined]
+    engine.browser_controller = browser
     engine.roots = root_list  # type: ignore[attr-defined]  # shared list; Slice C mutates in place
     engine.audit_context = {
         "session_id": session_id or "",

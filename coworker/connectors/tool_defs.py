@@ -37,7 +37,7 @@ TOOL_DEFS: tuple[ConnectorToolDef, ...] = (
         "browser_open_url",
         "Open URL",
         "read",
-        "Open a URL in the Playwright browser.",
+        "Open a public page in this conversation's separate browser window.",
     ),
     ConnectorToolDef(
         "browser",
@@ -75,6 +75,22 @@ TOOL_DEFS: tuple[ConnectorToolDef, ...] = (
         "Select a dropdown option.",
     ),
     ConnectorToolDef(
+        "browser", "browser_press", "Press key", "write",
+        "Press a navigation or editing key on a page control.",
+    ),
+    ConnectorToolDef(
+        "browser", "browser_scroll", "Scroll page", "write",
+        "Scroll the current page up or down.",
+    ),
+    ConnectorToolDef(
+        "browser", "browser_tabs", "List tabs", "read",
+        "List public tabs open in this conversation's browser.",
+    ),
+    ConnectorToolDef(
+        "browser", "browser_switch_tab", "Switch tab", "write",
+        "Select another tab in this conversation's browser.",
+    ),
+    ConnectorToolDef(
         "browser",
         "browser_upload_file",
         "Upload file",
@@ -89,7 +105,7 @@ TOOL_DEFS: tuple[ConnectorToolDef, ...] = (
         "browser_screenshot",
         "Screenshot",
         "read",
-        "Capture a browser screenshot.",
+        "Show the visible page to the model without saving a file.",
     ),
     ConnectorToolDef(
         "browser",

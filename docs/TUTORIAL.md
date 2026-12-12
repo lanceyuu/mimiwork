@@ -151,6 +151,27 @@ work is right, and merging into your branch goes through the same approval as an
 While they work, the chat's side panel lists each agent with its model; a change there applies
 from that agent's next round.
 
+### Use a website or a desktop window
+
+In a Cowork chat, choose **+**, then **Browser and computer**.
+
+**For a website**, enable Browser and ask Mimi to open a public page. For
+example, “Open the conference website and find the submission deadline. Show
+me the page where you found it.” Mimi uses a temporary browser for this chat.
+Install Chrome, Edge or Chromium if needed. Read the approval request before
+allowing a click, form entry or file upload. Choose **Close browser** when done.
+
+**For a Mac or Windows app**, use a model that can see images. With the chat
+idle and Inbox approvals off, select **Choose a window**, pick the window
+and click **Share window**. On a Mac, you may need to allow Screen Recording
+and Accessibility in System Settings. Try “Read the headings in this window
+and tell me which fields are empty.” Review each screenshot request and
+action. Keep the window in place while Mimi works.
+
+Browser reads can include screenshots. Desktop screenshots require your
+approval each time. Both can send visible information to the selected model.
+Choose **Stop sharing** before signing in or opening private information.
+
 ## 7 · Make it run while you don't
 
 Ask in plain words:

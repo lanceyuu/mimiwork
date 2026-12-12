@@ -157,6 +157,7 @@ interface Props {
   branch?: string | null;
   // Set while an approval is pending in the transcript: y / a / n answer it.
   onQuickApprove?: (answer: "yes" | "always" | "no") => void;
+  onOpenAccess?: () => void;
   // Unattended / send-approvals-to-Inbox — folded into the Mode menu (§22): "who approves, and
   // when" is one mental model. Absent handler = no toggle (e.g. Chat).
   unattended?: boolean;
@@ -1001,6 +1002,10 @@ function SessionComposer(props: Props) {
                     "Other files",
                     () => pickFiles("text/*,.md,.csv,.json,.yaml,.yml,.log,.py,.ts,.tsx,.js,.rs,.go,.toml"),
                   )}
+                  {props.onOpenAccess && attachItem("globe", t("Browser and computer"), () => {
+                    setAttachMenuOpen(false);
+                    props.onOpenAccess?.();
+                  })}
                 </div>
               </>
             )}
@@ -1431,7 +1436,7 @@ function ModeMenu({
 }
 
 // A row in the "+" attach menu.
-function attachItem(icon: "image" | "file" | "fileCode", label: string, onClick: () => void) {
+function attachItem(icon: "image" | "file" | "fileCode" | "globe", label: string, onClick: () => void) {
   return (
     <button
       className="w-full flex items-center gap-2.5 px-3 py-1.5 text-[13px] text-left hover:bg-paper"

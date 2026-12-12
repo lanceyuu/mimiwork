@@ -23,7 +23,7 @@ if TYPE_CHECKING:  # annotation only — the runtime import stays local, as befo
     from ..timesaved import TimeSaved
 
 from .. import code_explain, refcheck, scholarly
-from ..agent import build_engine
+from ..agent import _enabled_connector_tools, build_engine
 from ..agents import get_agent
 from ..agents import list_agents as _list_agents
 from ..audit import AuditStore
@@ -45,16 +45,14 @@ from ..connectors import (
     experimental_enabled,
     load_settings,
     make_adapter,
+    make_integration_tools,
     set_experimental_enabled,
     slack_split,
     update_connector_tools,
 )
-from ..connectors.browser_automation import (
-    browser_close_session,
-    browser_state,
-    browser_take_screenshot,
-)
+from ..connectors.computer_use import ComputerController, make_computer_tools
 from ..connectors.parked import ParkedStore
+from ..connectors.tool_defs import connector_for_tool
 from ..conversations import ConversationStore, title_from
 from ..engine import Approver, TurnEngine
 from ..events import TurnOutcome
@@ -1526,6 +1524,10 @@ class SessionManager:
         connected = self._connected_connectors()
         self.persona_connections.defaults_for(persona_id, manifest, connected=connected)
         self.persona_connections.set(persona_id, connector, bool(enabled))
+        if connector == "browser":
+            for sid, engine in list(self._engines.items()):
+                if engine.agent_name == persona_id:
+                    self.refresh_browser_tools(sid)
         return {
             "ok": True,
             "default_connections": self._persona_default_connections(
@@ -2179,7 +2181,11 @@ class SessionManager:
     def update_connector_tools(
         self, name: str, enabled: dict[str, Any]
     ) -> dict[str, Any]:
-        return update_connector_tools(self.secrets, name, enabled)
+        result = update_connector_tools(self.secrets, name, enabled)
+        if result.get("ok") and name == "browser":
+            for sid in list(self._engines):
+                self.refresh_browser_tools(sid)
+        return result
 
     def list_audit(
         self,
@@ -2193,14 +2199,99 @@ class SessionManager:
             limit=limit, session_id=session_id, connector=connector, tool=tool
         )
 
-    def browser_state(self) -> dict[str, Any]:
-        return browser_state()
+    def _browser(self, session_id: str):
+        return getattr(self._engines.get(session_id), "browser_controller", None)
 
-    def browser_screenshot(self) -> dict[str, Any]:
-        return browser_take_screenshot()
+    def refresh_browser_tools(self, session_id: str) -> None:
+        """A live conversation can outlast the browser grant used to create its engine."""
+        from ..connectors.browser_automation import BrowserController
 
-    def browser_close(self) -> dict[str, Any]:
-        return browser_close_session()
+        engine = self._engines.get(session_id)
+        if engine is None or not get_agent(engine.agent_name).connectors:
+            return
+        enabled, tools = _enabled_connector_tools(self.secrets)
+        active = "browser" in enabled and "browser" in self.effective_connectors(
+            session_id, engine.agent_name
+        )
+        for name in engine.registry.names():
+            if connector_for_tool(name) == "browser" and (not active or name not in tools):
+                engine.registry.unregister(name)
+        if not active or "browser_screenshot" not in tools:
+            engine.discard_browser_image()
+        if not active:
+            old, engine.browser_controller = engine.browser_controller, None
+            if old:
+                old.shutdown()
+            return
+        if engine.browser_controller is None:
+            engine.browser_controller = BrowserController()
+        missing = {n for n in tools if connector_for_tool(n) == "browser" and not engine.registry.get(n)}
+        if missing:
+            engine.registry.register_all(make_integration_tools(
+                self.secrets, enabled_connectors={"browser"}, enabled_tools=missing,
+                roots=engine.roots, browser_controller=engine.browser_controller,
+            ))
+
+    def browser_state(self, session_id: str) -> dict[str, Any]:
+        browser = self._browser(session_id)
+        if browser is None:
+            return {"open": False, "status": "closed", "available": False,
+                    "detail": "Enable Browser under Access in a Cowork conversation."}
+        return browser.state()
+
+    def browser_screenshot(self, session_id: str) -> dict[str, Any]:
+        browser = self._browser(session_id)
+        if browser is None or not browser.state().get("open"):
+            return {"ok": False, "error": "Open a page in this conversation first."}
+        return browser.screenshot()
+
+    def browser_close(self, session_id: str) -> dict[str, Any]:
+        browser = self._browser(session_id)
+        if browser:
+            self._engines[session_id].discard_browser_image()
+        return browser.close() if browser else {"ok": True}
+
+    def _computer(self, session_id: str):
+        if not self._session_clients.get(session_id) or self.unattended.is_unattended(session_id):
+            return None
+        return getattr(self._engines.get(session_id), "computer_controller", None)
+
+    def computer_state(self, session_id: str) -> dict[str, Any]:
+        computer = self._computer(session_id)
+        if computer is None:
+            return {"enabled": False, "supported": False, "window_id": "", "app": "", "title": "",
+                    "detail": "Open a live Cowork conversation to share a window."}
+        state = computer.state()
+        if not state["enabled"]:
+            engine = self._engines.get(session_id)
+            if engine and engine.computer_controller is computer:
+                engine.cancel_window_approval()
+        return state
+
+    def computer_windows(self, session_id: str) -> dict[str, Any]:
+        computer = self._computer(session_id)
+        if computer is None or self.is_running(session_id):
+            return {"windows": [], "error": "Choose a window in an idle, attended Cowork conversation."}
+        return computer.windows()
+
+    def stop_sharing_window(self, session_id: str) -> None:
+        engine = self._engines.get(session_id)
+        if getattr(engine, "computer_controller", None) is not None:
+            engine.stop_sharing_window()
+
+    async def share_window(self, session_id: str, window_id: str) -> dict[str, Any]:
+        if not window_id:
+            self.stop_sharing_window(session_id)
+            return {"ok": True}
+        computer = self._computer(session_id)
+        if computer is None or self.is_running(session_id):
+            return {"ok": False, "error": "Choose a window in an idle, attended Cowork conversation."}
+        result = await asyncio.to_thread(computer.select, window_id)
+        # A system permission dialog may have been open while the user switched chats.
+        if computer is not self._computer(session_id) or self.is_running(session_id):
+            computer.disable()
+            return {"ok": False, "error": "Reopen Access and choose the window again."}
+        return result
 
     # Tools whose success means a file on disk changed. Reading a folder is not producing
     # one: a conversation that opened your course folder did not make its contents.
@@ -4668,6 +4759,13 @@ class SessionManager:
     def register_session_client(self, session_id: str, send_cb: Any) -> None:
         self._session_clients.setdefault(session_id, set()).add(send_cb)
         self._unseen_done.discard(session_id)
+        engine = self._engines.get(session_id)
+        if (
+            getattr(engine, "agent_name", "") == "cowork" and not session_id.startswith("__")
+            and engine.computer_controller is None
+        ):
+            engine.computer_controller = ComputerController()
+            engine.registry.register_all(make_computer_tools(engine.computer_controller))
 
     def unregister_session_client(self, session_id: str, send_cb: Any) -> None:
         clients = self._session_clients.get(session_id)
@@ -4675,6 +4773,7 @@ class SessionManager:
             clients.discard(send_cb)
             if not clients:
                 self._session_clients.pop(session_id, None)
+                self.stop_sharing_window(session_id)
 
     async def broadcast_session(self, session_id: str, message: dict) -> None:
         """Fan a turn event out to every socket viewing this session. Best-effort: a dead socket
@@ -4710,6 +4809,11 @@ class SessionManager:
 
     async def aclose(self) -> None:
         await self.scheduler.stop()
+        for sid in list(self._engines):
+            self.stop_sharing_window(sid)
+            browser = self._browser(sid)
+            if browser:
+                await asyncio.to_thread(browser.shutdown)
         await self.stop_gateway()
         await self.mcp.aclose()
         self.audit_store.close()
@@ -5580,6 +5684,10 @@ class SessionManager:
         child processes holding pipes, and a reader thread keeps the shell alive, so
         both outlive the engine unless closed. Background jobs are separate processes
         that closing the shell does not stop."""
+        self.stop_sharing_window(session_id)
+        browser = self._browser(session_id)
+        if browser:
+            browser.shutdown()
         engine = self._engines.pop(session_id, None)
         for attr in ("executor", "python_kernel"):
             proc = getattr(engine, attr, None)
@@ -6515,6 +6623,10 @@ class SessionManager:
             except Exception:
                 pass
             # A running turn still holds its shell; it closes when the turn unwinds.
+            self.stop_sharing_window(session_id)
+            browser = self._browser(session_id)
+            if browser:
+                browser.shutdown()
             self._engines.pop(session_id, None)
         else:
             self._drop_engine(session_id)
