@@ -58,3 +58,54 @@ describe("Composer / Mimi Puppy allowance banner", () => {
   });
 
 });
+
+describe("Mimi Auto", () => {
+  const model = "qualitati:mimi-auto";
+  const china = "qualitati_cn:mimi-auto";
+  const tiers = ["qualitati:mimi-puppy", "qualitati:mimi-hound", "qualitati:mimi-wolf"];
+  const choices = {
+    model, models: tiers, modelLabels: { [model]: "Mimi Auto", [china]: "Mimi Auto (质见中国)" },
+    autoModels: { [model]: tiers, [china]: tiers.map((m) => m.replace("qualitati:", "qualitati_cn:")) },
+  };
+  const permission = () => screen.getByRole("checkbox", { name: /Allow paid models/ }) as HTMLInputElement;
+
+  it("keeps the allowance visible and consumes a paid opt-in once", () => {
+    const onSend = vi.fn();
+    render(<Composer {...props({
+      ...choices, onSend, freeTier: { cap: 500, remaining: 45, resets_at: "" },
+    })} />);
+    expect(screen.getByTestId("free-tier-banner").textContent).toContain("45 free requests");
+    expect(permission().checked).toBe(false);
+    fireEvent.click(permission());
+    const box = screen.getByRole("textbox");
+    for (const text of ["Analyse the slides", "What changed?"]) {
+      fireEvent.change(box, { target: { value: text } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(permission().checked).toBe(false);
+    }
+    expect(onSend.mock.calls[0]).toEqual(["Analyse the slides", [], undefined, true]);
+    expect(onSend.mock.calls[1]).toEqual(["What changed?", [], undefined]);
+  });
+
+  it("discards unsent consent when switching accounts, conversations or running a task", () => {
+    const { rerender } = render(<Composer {...props(choices)} />);
+    fireEvent.click(permission());
+    rerender(<Composer {...props({ ...choices, model: china })} />);
+    expect(permission().checked).toBe(false);
+    fireEvent.click(permission());
+    rerender(<Composer {...props({ ...choices, model: china, sessionId: "another" })} />);
+    expect(permission().checked).toBe(false);
+    rerender(<Composer {...props({ ...choices, running: true })} />);
+    expect(screen.queryByText(/Allow paid models/)).toBeNull();
+  });
+
+  it("does not offer paid choices or an allowance shortcut when both paid tiers are hidden", () => {
+    render(<Composer {...props({
+      ...choices, autoModels: { [model]: tiers.slice(0, 2) },
+      freeTier: { cap: 500, remaining: 0, resets_at: "" },
+    })} />);
+    expect(screen.getByRole("alert").textContent).toContain("used up");
+    expect(screen.queryByTestId("free-tier-switch")).toBeNull();
+    expect(screen.queryByText(/Allow paid models/)).toBeNull();
+  });
+});

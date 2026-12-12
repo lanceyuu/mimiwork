@@ -165,6 +165,7 @@ from ..attachments import (
     build_user_content,
     fresh_target,
 )
+from ..auto_model import AUTO_LABELS
 from ..engine import ApprovalOutcome
 from ..events import TurnOutcome
 from ..inbox import VIS_INBOX, VIS_INLINE, args_preview
@@ -2267,7 +2268,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                 "data": {
                     "session_id": session_id,
                     "agent": getattr(engine, "agent_name", "cowork"),
-                    "model": engine.model,
+                    "model": engine.selected_model,
                     "mode": engine.permissions.mode.value,
                     "workspace": (
                         str(engine.executor.cwd)
@@ -2301,7 +2302,7 @@ def create_app(manager: SessionManager) -> FastAPI:
             "iteration_end",
         }
 
-        async def run_turn(content, *, retry: bool = False, display=None) -> None:
+        async def run_turn(content, *, retry: bool = False, display=None, auto_credits=False) -> None:
             # The receive loop atomically claims this session before scheduling the task.
             # Keeping the claim outside prevents two back-to-back frames from both starting.
             outcome = TurnOutcome()
@@ -2309,7 +2310,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                 events = (
                     engine.retry()
                     if retry
-                    else engine.run(content, display=display)
+                    else engine.run(content, display=display, auto_credits=auto_credits)
                 )
                 async for event in events:
                     outcome.observe(event)
@@ -2386,7 +2387,8 @@ def create_app(manager: SessionManager) -> FastAPI:
             await ws.send_json({"type": "input_rejected", "data": {"error": reason}})
 
         async def claim_turn(
-            *, retry: bool = False, content=None, display=None, steer_text: str = ""
+            *, retry: bool = False, content=None, display=None, steer_text: str = "",
+            auto_credits: bool = False,
         ) -> None:
             if not manager.try_mark_running(session_id):
                 # Busy is not a dead end any more: a plain typed message steers the
@@ -2407,7 +2409,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                     "This session is already running a turn. Wait for it to finish or stop it."
                 )
                 return
-            asyncio.create_task(run_turn(content, retry=retry, display=display))
+            asyncio.create_task(run_turn(content, retry=retry, display=display, auto_credits=auto_credits))
             # Start the engine's fresh cancellation scope before accepting another
             # frame, so an immediate Stop cannot be erased by run() initialization.
             await asyncio.sleep(0)
@@ -2494,6 +2496,8 @@ def create_app(manager: SessionManager) -> FastAPI:
                     model = message.get("model")
                     if model is not None and not isinstance(model, str):
                         await reject_input("Invalid model: expected a string.")
+                    elif model in AUTO_LABELS and not manager.auto_models(model):
+                        await reject_input("Mimi Auto needs Puppy and Hound on this account.")
                     else:
                         await _apply_model(model)
                 elif kind == "user_message":
@@ -2592,6 +2596,15 @@ def create_app(manager: SessionManager) -> FastAPI:
                     if model is not None and not isinstance(model, str):
                         await reject_input("Invalid model: expected a string.")
                         continue
+                    # Credit consent is bound to this explicit picker ID and this
+                    # message. A queued steer cannot change a running task's budget.
+                    auto_credits = message.get("auto_credits", False)
+                    if not isinstance(auto_credits, bool) or (auto_credits and model not in AUTO_LABELS):
+                        await reject_input("Only a Mimi Auto message can allow credits.")
+                        continue
+                    if model in AUTO_LABELS and not manager.auto_models(model):
+                        await reject_input("Mimi Auto needs Puppy and Hound on this account.")
+                        continue
                     # Force-run (SKILLS-SPEC §4.1 #3): the composer's `/skill` pick rides as a
                     # separate field. Validated against the session's effective menu — a muted
                     # or unknown skill is a visible error, never a silent no-op (§4.6 #15).
@@ -2617,6 +2630,13 @@ def create_app(manager: SessionManager) -> FastAPI:
                             + (f"\n\n{text}" if text else "")
                         )
                     await _apply_model(model)
+                    # A second window can switch accounts while the first
+                    # window's model change is being broadcast.
+                    if model in AUTO_LABELS and (
+                        model != engine.selected_model or (auto_credits and manager.is_running(session_id))
+                    ):
+                        await reject_input("The active model or task changed. Review the model and send again.")
+                        continue
                     if text or attachments:
                         # Office/binary attachments (kind="file") are saved into the
                         # session's folder itself — visible in Finder next to the user's
@@ -2640,6 +2660,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                         await claim_turn(
                             content=content,
                             display=display,
+                            auto_credits=auto_credits,
                             # Only a plain typed message may steer a running turn:
                             # attachments and /skill runs need a fresh turn's framing.
                             steer_text=(

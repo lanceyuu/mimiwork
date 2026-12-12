@@ -94,7 +94,7 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
       items.push(
         m.kind === "interrupted" || m.kind === "source_warning"
           ? { kind: "notice", tone: "warn", text: m.text || "Interrupted." }
-          : m.kind === "model_switch"
+          : m.kind === "model_switch" || m.kind === "auto_model"
             ? { kind: "notice", tone: "info", text: m.text || "Model switched" }
             : m.kind === "compacted"
               ? // The subtle "compacted here" divider (OPE-27) — the transcript itself is intact.

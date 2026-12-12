@@ -23,10 +23,18 @@ Hvert steg, med den nøyaktige ordlyden i hver melding, står i [README-ens Inst
 
 Åpne **Settings ▸ Models** (Innstillinger ▸ Modeller). To veier inn:
 
-- **Logg inn med QualiTaTi** — ingen nøkler; Mimi-modellene bruker kredittene du allerede har. Etter innlogging viser kortet de tre nivåene — **Mimi Puppy** (gratis hver dag), **Mimi Hound** (rask), **Mimi Wolf** (mest kapabel) — hvert med en **Test**-knapp som gjør et ekte kall, så du vet at det virker før du trenger det. To ting verdt å sette med det samme:
+- **Logg inn med QualiTaTi**. Mimi Puppy og Mimi Hound deler en daglig gratiskvote. Mimi Wolf og Mimi Werewolf bruker kreditter fra kontoen. **Test** sender en ekte forespørsel til den valgte modellen.
   - **Model region** (modellregion) — *Default · US* (billigere kreditter) eller *Strict GDPR · Paris* (data blir i Europa). Gjelder fra kontoens neste melding, på alle enheter.
   - **Activity**-siden (venstre sidefelt) viser nøyaktig hva hvert kall kostet og hvilken pott som betalte — tallene kommer fra serverens hovedbok, ikke et lokalt anslag.
 - **Lim inn din egen nøkkel** — OpenAI, Anthropic, Gemini, Kimi, DeepSeek, Mistral og et dusin til, eller helt lokalt via Ollama. Bytt når som helst fra velgeren i skrivefeltet.
+
+### La Mimi velge modell
+
+Åpne modellmenyen ved siden av sendeknappen og velg **Mimi Auto** for ønsket konto. Valget vises når både Puppy og Hound er tilgjengelige på samme konto. Det gjelder i denne samtalen til du velger en fast modell.
+
+Mimi vurderer forespørselen og filtypene lokalt. Den kan velge Puppy til en kort oversettelse og Hound til en rapport. Kryss av for **Tillat betalte modeller for denne meldingen** hvis Mimi også kan bruke Wolf og Werewolf. Flere trinn kan bruke kreditter. Neste melding og nye forsøk starter med gratismodellene igjen.
+
+Samtalen viser hvilken modell som ble valgt og hvorfor. Hvis en fil eller kilde ikke består kontrollen, eller et trinn gjentas, kan Mimi gå opp ett nivå én gang under rettingen. Konto og tillatelser forblir de samme. En oppbrukt gratiskvote utløser aldri automatisk bruk av betalte modeller.
 
 ## 2 · Gi den en mappe
 

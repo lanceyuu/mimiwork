@@ -576,6 +576,7 @@ button.btn.danger { color: var(--accent); }
   border-radius: 10px; padding: 6px; box-shadow: var(--shadow-modal);
 }
 .dd-menu.right { left: auto; right: 0; }
+.composer .dd-menu { max-height: min(52vh, 360px); overflow-y: auto; }
 .dd-item { padding: 8px 10px; border-radius: 8px; cursor: pointer; }
 .dd-item:hover { background: var(--paper); }
 .dd-item.sel .dd-label { color: var(--accent); }

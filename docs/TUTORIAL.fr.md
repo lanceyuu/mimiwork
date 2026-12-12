@@ -23,10 +23,18 @@ Chaque étape, avec le libellé exact de chaque message, est dans la [section In
 
 Ouvrez **Settings ▸ Models** (Réglages ▸ Modèles). Deux chemins :
 
-- **Connectez-vous avec QualiTaTi** — aucune clé ; les modèles Mimi consomment vos crédits existants. Une fois connecté, la carte affiche les trois niveaux — **Mimi Puppy** (gratuit chaque jour), **Mimi Hound** (rapide), **Mimi Wolf** (le plus capable) — chacun avec un bouton **Test** qui fait un vrai appel, pour vérifier que tout marche avant d'en avoir besoin. Deux réglages à faire au passage :
+- **Connectez-vous avec QualiTaTi**. Mimi Puppy et Mimi Hound partagent un quota quotidien gratuit. Mimi Wolf et Mimi Werewolf utilisent les crédits du compte. Le bouton **Test** envoie une demande réelle au modèle choisi.
   - **Model region** (région des modèles) — *Default · US* (crédits moins chers) ou *Strict GDPR · Paris* (les données restent en Europe). S'applique dès le prochain message du compte, sur tous vos appareils.
   - La page **Activity** (barre latérale) montre le coût exact de chaque appel et le solde débité — les chiffres viennent du registre du serveur, pas d'une estimation locale.
 - **Collez votre propre clé** — OpenAI, Anthropic, Gemini, Kimi, DeepSeek, Mistral et une dizaine d'autres, ou entièrement local via Ollama. Changez à tout moment depuis le sélecteur du composeur.
+
+### Laisser Mimi choisir le modèle
+
+Dans le menu des modèles près du bouton d’envoi, choisissez **Mimi Auto** pour le compte souhaité. Cette option apparaît quand Puppy et Hound sont disponibles sur ce compte. Elle reste active dans cette conversation jusqu’au choix d’un modèle précis.
+
+Mimi examine localement la demande et les types de fichiers joints. Elle peut choisir Puppy pour une courte traduction ou Hound pour un rapport. Cochez **Autoriser les modèles payants pour ce message** pour inclure Wolf et Werewolf. Plusieurs étapes peuvent consommer des crédits. Le message suivant et les nouvelles tentatives reviennent au quota gratuit.
+
+La conversation indique le modèle choisi et la raison. En cas d’échec de la vérification d’un fichier ou d’une source, ou si une étape se répète, Mimi peut passer une seule fois au niveau supérieur pendant la correction. Le compte et les autorisations restent les mêmes. L’épuisement du quota gratuit ne déclenche aucun passage automatique à un modèle payant.
 
 ## 2 · Donnez-lui un dossier
 

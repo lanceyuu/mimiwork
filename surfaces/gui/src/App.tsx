@@ -217,6 +217,7 @@ export function App() {
   const [agent, setAgent] = useState("cowork");
   const [model, setModel] = useState("gpt-5.6-sol");
   const [models, setModels] = useState<string[]>([]);
+  const [autoModels, setAutoModels] = useState<Record<string, string[]>>({});
   const [modelLabels, setModelLabels] = useState<Record<string, string>>({});
   // {full model id → context window in tokens} from the curated matrix (verified only);
   // drives the composer usage chip's context-fill meter.
@@ -738,6 +739,7 @@ export function App() {
         if (s.language) setLang(s.language as Lang);
         if (s.time_saved) setTimeSavedTotal(s.time_saved as TimeSaved);
         setModels(s.models || []);
+        setAutoModels(s.auto_models || {});
         setModelLabels(s.model_labels || {});
         setModelContextWindows(s.model_context_windows || {});
         setContextBar(s.context_bar === true);
@@ -1216,13 +1218,13 @@ export function App() {
     return () => clearInterval(t);
   }, [surface, sessionId, browserRefreshKey, markUnattended]);
 
-  const send = (text: string, attachments?: Attachment[], skill?: string) => {
+  const send = (text: string, attachments?: Attachment[], skill?: string, autoCredits = false) => {
     // Force-run shows exactly what the user typed: "/name rest". Must match the server's
     // `display` sidecar formula so the turn_start dedupe recognizes the local echo.
     const shown = skill ? `/${skill}${text ? ` ${text}` : ""}` : text;
     setItems((p) => [...p, { kind: "user", text: shown, attachments, ts: Date.now() / 1000 }]);
     // The visible model rides along with the message (single source of truth per turn).
-    sessionRef.current?.userMessage(text, attachments, model, skill);
+    sessionRef.current?.userMessage(text, attachments, model, skill, autoCredits);
     followLatest(); // sending always re-engages stream-following, wherever the user had scrolled
   };
 
@@ -2269,6 +2271,7 @@ export function App() {
               mode={mode}
               model={model}
               models={models}
+              autoModels={autoModels}
               modelLabels={modelLabels}
               running={running}
               connected={connected}

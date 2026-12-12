@@ -27,6 +27,7 @@ from ..agent import _enabled_connector_tools, build_engine
 from ..agents import get_agent
 from ..agents import list_agents as _list_agents
 from ..audit import AuditStore
+from ..auto_model import AUTO_LABELS, available_models, idle_model
 from ..automation import Schedule, ScheduledTask, Scheduler, TaskRun, TaskStore
 from ..config import load_config, workspace_allowed_commands
 from ..connections import (
@@ -1360,6 +1361,7 @@ class SessionManager:
 
             engine.compaction_state = CompactionState.from_dict(record.compaction)
         engine.compaction_settings = self.compaction_settings
+        engine.auto_models = self.auto_models
         self._wire_tool_recovery(engine, session_id)
         self._engines[session_id] = engine
         return engine
@@ -2817,7 +2819,7 @@ class SessionManager:
             return {"ok": False, "error": "this conversation has no folder"}
         try:
             turn = engine.provider.complete(
-                model=engine.model,
+                model=idle_model(engine.selected_model),
                 messages=[
                     {"role": "system", "content": code_explain.system_prompt(language)},
                     {"role": "user", "content": f"File: {target.name}\n\n{listing}"},
@@ -2849,7 +2851,7 @@ class SessionManager:
             if engine is None:
                 raise refcheck.NoModel()
             turn = engine.provider.complete(
-                model=engine.model,
+                model=idle_model(engine.selected_model),
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 temperature=0,
                 max_tokens=8000,
@@ -3817,6 +3819,11 @@ class SessionManager:
         models = [m for m in [*MATRIX, *user] if m not in hidden]
         return list(dict.fromkeys([self.model, *models]))
 
+    def auto_models(self, selection: str) -> list[str]:
+        if selection not in AUTO_LABELS or not self._provider_configured(self._model_provider(selection)):
+            return []
+        return available_models(self._curated_models()).get(selection, [])
+
     def add_model(self, model: str) -> dict[str, Any]:
         """Add a model id (e.g. `gpt-4o`, `ollama:qwen2.5-coder:32b`) to the picker.
         Custom ids persist in prefs; a previously removed matrix model is just unhidden
@@ -3824,6 +3831,8 @@ class SessionManager:
         from ..providers.matrix import MATRIX
 
         model = (model or "").strip()
+        if model in AUTO_LABELS:
+            return {"ok": False, "error": "Choose Mimi Auto in the conversation’s model menu."}
         if not model:
             return {"ok": False, "error": "empty model"}
         hidden = [m for m in self._prefs.get("hidden_models") or [] if m != model]
@@ -3901,9 +3910,11 @@ class SessionManager:
             "provider": "openai",
             "model": self.model,
             "models": selectable,
+            # Keep chat-only routing out of automation, mail and provider test pickers.
+            "auto_models": available_models(selectable),
             # Curated-matrix display names ({full id → "GLM-5.2 · via Together"}) so every
             # picker shows human labels; custom models absent here render their raw id.
-            "model_labels": model_labels(),
+            "model_labels": {**model_labels(), **AUTO_LABELS},
             # {full id → context window in tokens}, verified matrix entries only —
             # drives the composer's context-fill meter (absent id → meter hides).
             "model_context_windows": model_context_windows(),
@@ -4109,6 +4120,8 @@ class SessionManager:
     def set_default_model(self, model: str) -> dict[str, Any]:
         """Set + persist the default model for new sessions (the UI pre-selects it)."""
         model = (model or "").strip()
+        if model in AUTO_LABELS:
+            return {"ok": False, "error": "Choose Mimi Auto in the conversation’s model menu."}
         if not model:
             return {"ok": False, "error": "empty model"}
         self.model = model
@@ -6065,7 +6078,7 @@ class SessionManager:
             SessionRecord(
                 session_id=session_id,
                 workspace=workspace,
-                model=engine.model,
+                model=engine.selected_model,
                 mode=engine.permissions.mode.value,
                 messages=engine.messages,
                 title=title_from(engine.messages),
@@ -6256,7 +6269,7 @@ class SessionManager:
         try:
             turn = await asyncio.to_thread(
                 engine.provider.complete,
-                model=engine.model,
+                model=idle_model(engine.selected_model),
                 messages=[
                     {"role": "system", "content": prompt or self._AUTOTITLE_PROMPT},
                     {

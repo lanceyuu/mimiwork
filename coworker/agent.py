@@ -12,6 +12,7 @@ from typing import Any, Callable, Optional
 
 from . import script_keys
 from .agents import Agent, AgentContext, code_agent
+from .auto_model import idle_model
 from .automation import scheduling_tools
 from .config import load_config
 from .connectors import (
@@ -458,7 +459,7 @@ def build_engine(
                 workspace=ws,
                 roots=root_list or None,
                 provider=provider,
-                default_model=model,
+                default_model=idle_model(model),
                 approver=child_approver,
                 asker=child_asker,
             )

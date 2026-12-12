@@ -29,6 +29,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from . import compaction as _compaction
 from . import repetition as _repetition
+from .auto_model import AUTO_LABELS, AutoRoute, idle_model
 from .content_policy import INSTRUCTION as CONTENT_INSTRUCTION
 from .content_policy import REFUSAL as CONTENT_REFUSAL
 from .content_policy import prohibited_request
@@ -201,7 +202,11 @@ class TurnEngine:
         self.provider = provider
         self.registry = registry
         self.permissions = permissions
-        self.model = model
+        # A session remembers the picker choice. Tools, usage and providers must
+        # always see a concrete tier, even on a restored conversation.
+        self._auto_selection = model if model in AUTO_LABELS else None
+        self.model = idle_model(model)
+        self.auto_models: Optional[Callable[[str], list[str]]] = None
         self.approver = approver or _deny_all
         self.max_iterations = max_iterations
         self.model_settings = dict(model_settings or {})
@@ -405,6 +410,7 @@ class TurnEngine:
         *,
         source: Optional[dict[str, Any]] = None,
         display: Optional[str] = None,
+        auto_credits: bool = False,
     ) -> AsyncIterator[Event]:
         # `user_input` is a string, or OpenAI content-parts (text + image_url) for attachments.
         # `source` (a MessageSource dict) is a display-only sidecar for connector messages: it
@@ -434,8 +440,12 @@ class TurnEngine:
         yield Event(EventType.TURN_START, data)
         if self.prepare_turn is not None:
             await self.prepare_turn()
-        async for event in self._loop():
+        async for event in self._loop(auto_credits=auto_credits):
             yield event
+
+    @property
+    def selected_model(self) -> str:
+        return self._auto_selection or self.model
 
     def switch_model(self, model: str) -> Optional[str]:
         """Rebind the session's model mid-conversation (roadmap item 3). History is
@@ -444,17 +454,19 @@ class TurnEngine:
         degradation warning when history carries images the new model can't see (those are
         sent as placeholders — see `_outbound_messages`). Returns the notice text, or None
         when nothing changed (same model, or first bind on a fresh session)."""
-        if not model or model == self.model:
+        if not model or model == self.selected_model:
             return None
         had_history = any(m.get("role") != "system" for m in self.messages)
-        self.model = model
+        self._auto_selection = model if model in AUTO_LABELS else None
+        self.model = idle_model(model)
         if not had_history:
             return None
         from .providers.matrix import model_labels
 
-        text = f"Model switched to {model_labels().get(model, model)}"
+        label = AUTO_LABELS.get(model) or model_labels().get(model, model)
+        text = f"Model switched to {label}"
         try:
-            caps = self.provider.capabilities(model)
+            caps = self.provider.capabilities(self.model)
         except Exception:
             caps = None
         if (
@@ -574,7 +586,38 @@ class TurnEngine:
                 return out
         return []
 
-    async def _loop(self) -> AsyncIterator[Event]:
+    async def _loop(self, *, auto_credits: bool = False) -> AsyncIterator[Event]:
+        selection = self._auto_selection
+        route = None
+        if selection:
+            choices = self.auto_models(selection) if self.auto_models else []
+            route = AutoRoute.for_turn(selection, choices, auto_credits)
+            error = "Mimi Auto needs Puppy and Hound on this account. Reconnect or choose a model."
+            request = next((m.get("content") for m in reversed(self.messages) if m.get("role") == "user"), None)
+            if route.choices and isinstance(request, list) and any(
+                isinstance(p, dict) and p.get("type") == "image_url" for p in request
+            ):
+                route.choices = tuple(
+                    m for m in route.choices
+                    if m not in self._images_refused and self.provider.capabilities(m).vision
+                )
+                error = "Mimi Auto cannot read this image on this account. Choose a model that can see images."
+            if not route.choices:
+                self._append_notice("error", error)
+                yield Event(EventType.ERROR, {"error": error, "error_type": "auto_unavailable"})
+                yield Event(EventType.TURN_END, {
+                    "status": "auto_unavailable", "iterations": 0, "time_saved": self._close_turn(),
+                })
+                return
+        try:
+            async for event in self._iterate(route):
+                yield event
+        finally:
+            # A second message, Retry, or a background task needs fresh consent.
+            if selection:
+                self.model = idle_model(selection)
+
+    async def _iterate(self, route: Optional[AutoRoute]) -> AsyncIterator[Event]:
         iterations = 0
         retries_used = 0
         credential_reloaded = False  # one silent key-reload per turn, no loops
@@ -612,6 +655,19 @@ class TurnEngine:
                     {**{"status": "max_iterations_exceeded", "iterations": iterations}, "time_saved": self._close_turn()},
                 )
                 return
+            if route:
+                choice = (
+                    route.initial(latest_user) if iterations == 0
+                    else route.correction(self.model, self.messages[-1])
+                )
+                if choice:
+                    self.model, reason = choice
+                    tier = self.model.split(":mimi-")[1].title()
+                    text = f"Auto chose Mimi {tier} {reason}."
+                    if tier in ("Wolf", "Werewolf"):
+                        text += " This uses credits."
+                    self._append_notice("auto_model", text)
+                    yield Event(EventType.NOTICE, {"kind": "auto_model", "text": text, "model": self.model})
             iterations += 1
             if (
                 iterations == self.max_iterations

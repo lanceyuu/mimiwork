@@ -31,3 +31,48 @@ test("mid-session model switch shows the marker and later turns use the new mode
     page.getByText("Echo: after the switch [model=gpt-5.5]", { exact: false }).first(),
   ).toBeVisible();
 });
+
+test("Mimi Auto sends one credit opt-in and returns to a fixed tier on request", async ({ page }, testInfo) => {
+  const tiers = ["puppy", "hound", "wolf", "werewolf"].map((name) => "qualitati:mimi-" + name);
+  const auto = "qualitati:mimi-auto";
+  await page.route("**/v1/settings", (r) => r.fulfill({
+    json: {
+      model: "anthropic:claude-opus-4-8", models: ["anthropic:claude-opus-4-8", ...tiers],
+      model_ready: true, onboarded: true, auto_models: { [auto]: tiers },
+      model_labels: {
+        [auto]: "Mimi Auto",
+        "anthropic:claude-opus-4-8": "Claude Opus 4.8", [tiers[0]]: "Mimi Puppy",
+        [tiers[1]]: "Mimi Hound", [tiers[2]]: "Mimi Wolf", [tiers[3]]: "Mimi Werewolf",
+      },
+    },
+  }));
+  await page.goto("/");
+  const box = page.getByPlaceholder(/Ask Mimi/);
+  const picker = page.locator(".composer .dd").filter({ hasText: "Claude Opus 4.8" });
+  await picker.locator(".pill").click();
+  const option = page.locator(".dd-item").filter({ hasText: "Mimi Auto" });
+  await expect(option).toContainText("Puppy or Hound");
+  await page.screenshot({ path: testInfo.outputPath("auto-menu.png") });
+  await option.click();
+  const credits = page.getByRole("checkbox", { name: "Allow paid models for this message" });
+  await expect(credits).not.toBeChecked();
+  await credits.check();
+  await box.fill("Check the workbook");
+  await page.screenshot({ path: testInfo.outputPath("auto-credits.png") });
+  await box.press("Enter");
+  await expect(page.getByText("Echo: Check the workbook", { exact: false }).first()).toBeVisible();
+  await expect(credits).not.toBeChecked();
+  await box.fill("Read my notes");
+  await box.press("Enter");
+  await expect(page.getByText("Echo: Read my notes", { exact: false }).first()).toBeVisible();
+  await page.locator(".composer .dd .pill").filter({ hasText: "Mimi Auto" }).click();
+  await page.locator(".dd-item").filter({ hasText: "Mimi Hound" }).click();
+  await expect(credits).toHaveCount(0);
+  await box.fill("Thanks");
+  await box.press("Enter");
+  await expect(page.getByText("Echo: Thanks", { exact: false }).first()).toBeVisible();
+  const sent = (page as unknown as { userMessages: {model: string; auto_credits?: boolean}[] }).userMessages;
+  expect(sent.map((m) => [m.model, m.auto_credits])).toEqual([
+    [auto, true], [auto, undefined], [tiers[1], undefined],
+  ]);
+});

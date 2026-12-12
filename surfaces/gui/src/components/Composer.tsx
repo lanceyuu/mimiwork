@@ -121,10 +121,8 @@ interface Props {
   mode: string;
   model: string;
   models?: string[];
+  autoModels?: Record<string, string[]>;
   modelLabels?: Record<string, string>; // curated display names (raw id when absent)
-  // The model is FIXED once the session has history (§17): the picker renders ONLY on a fresh
-  // session; after the first turn the fact lives in the topbar subtitle (§22) — no
-  // interactive-then-disabled control.
   running: boolean;
   connected: boolean;
   // False when the default model's provider has no key — the composer shows a "connect a model"
@@ -132,7 +130,7 @@ interface Props {
   modelReady?: boolean;
   onConnectModel?: () => void;
   onConfigureVoiceInput?: () => void;
-  onSend: (text: string, attachments?: Attachment[], skill?: string) => void;
+  onSend: (text: string, attachments?: Attachment[], skill?: string, autoCredits?: boolean) => void;
   // A built-in "/" command the composer can't perform itself (open Settings, start a
   // fresh conversation, compact…). Absent = those rows don't appear.
   onAppCommand?: (name: string) => void;
@@ -571,6 +569,20 @@ function SessionComposer(props: Props) {
   };
 
   const needsModel = props.modelReady === false;
+  const autoChoices = props.autoModels?.[props.model];
+  const offersPaid = (tiers: string[]) => tiers.some((id) => /:mimi-(wolf|werewolf)$/.test(id));
+  // This checkbox belongs to one send. Keep it out of saved drafts, and
+  // consume it synchronously so even a second Enter cannot reuse consent.
+  const creditPermission = useRef<HTMLInputElement>(null);
+  const sendDraft = (body: string, ...skill: [string?]) => {
+    const box = creditPermission.current;
+    if (box?.checked && box.value === props.model && !props.running) {
+      box.checked = false;
+      props.onSend(body, attachments, skill[0], true);
+    } else {
+      props.onSend(body, attachments, ...skill);
+    }
+  };
 
   // Two of the built-in commands are about controls the composer itself owns; the rest
   // are the app's business (open Settings, start a fresh conversation, compact…).
@@ -597,7 +609,7 @@ function SessionComposer(props: Props) {
     if (!out.ok || !out.text) {
       // Not a command after all: send what the user typed rather than swallowing it.
       if (fallback !== undefined) {
-        props.onSend(fallback.trim(), attachments);
+        sendDraft(fallback.trim());
         setText("");
         setAttachments([]);
         setPendingSkill(null);
@@ -607,7 +619,7 @@ function SessionComposer(props: Props) {
       return;
     }
     setCommandError(null);
-    props.onSend(out.text, attachments);
+    sendDraft(out.text);
     setText("");
     setAttachments([]);
     setPendingSkill(null);
@@ -661,7 +673,7 @@ function SessionComposer(props: Props) {
       props.onConnectModel?.();
       return;
     }
-    props.onSend(t, attachments, skill);
+    sendDraft(t, skill);
     setText("");
     setAttachments([]);
     setPendingSkill(null);
@@ -796,10 +808,13 @@ function SessionComposer(props: Props) {
 
   const modelsLoaded = !!(props.models && props.models.length);
   const modelOptions: Option[] = Array.from(
-    new Set([props.model, ...(props.models || [])]),
+    new Set([...Object.keys(props.autoModels || {}), props.model, ...(props.models || [])]),
   ).map((m) => ({
     value: m,
     label: props.modelLabels?.[m] || shortModel(m),
+    description: props.autoModels?.[m]
+      ? offersPaid(props.autoModels[m]) ? t("Chooses Puppy or Hound. Paid models are optional.") : t("Mimi Puppy and Mimi Hound")
+      : undefined,
   }));
 
   const iconBtn =
@@ -819,7 +834,7 @@ function SessionComposer(props: Props) {
     <div className="composer-wrap px-6 pb-5 pt-4">
       {props.approvalSlot}
 
-      <FreeTierBanner model={props.model} freeTier={props.freeTier} accountCredits={props.accountCredits} onModelChange={props.onModelChange} />
+      <FreeTierBanner model={props.model} autoChoices={autoChoices} freeTier={props.freeTier} accountCredits={props.accountCredits} onModelChange={props.onModelChange} />
 
       {waitsForTurn && (
         <div className="max-w-3xl mx-auto mb-1.5 px-1 text-[12px] text-muted" data-testid="steer-waits" role="status">
@@ -1138,6 +1153,15 @@ function SessionComposer(props: Props) {
           )}
         </div>
       </div>
+      {autoChoices && offersPaid(autoChoices) && !props.running && props.connected && (
+        <div className="max-w-3xl mx-auto flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pt-2 text-[12px] text-muted">
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input key={props.model} ref={creditPermission} type="checkbox" value={props.model} />
+            {t("Allow paid models for this message")}
+          </label>
+          <span className="text-faint">{t("Several steps may use credits.")}</span>
+        </div>
+      )}
       {/* One quiet status line under the box, the way Claude Code keeps it: folder and
           branch on the left, context and time saved on the right (owner ask 2026-09-17). */}
       {(props.folderLabel || props.branch || props.freeTier || worthShowing(props.timeSaved) || (props.usage && totalTokens(props.usage) > 0)) && (
@@ -1472,24 +1496,27 @@ function AttachChip({ a, onRemove }: { a: Attachment; onRemove: () => void }) {
  *  allowance; the paid tiers are never rate-capped here. */
 function FreeTierBanner({
   model,
+  autoChoices,
   freeTier,
   accountCredits,
   onModelChange,
 }: {
   model: string;
+  autoChoices?: string[];
   accountCredits?: number | null;
   freeTier?: { cap: number; remaining: number; resets_at: string } | null;
   onModelChange: (model: string) => void;
 }) {
   const t = useT();
   const which = /mimi-hound$/.test(model || "") ? "hound" : /mimi-puppy$/.test(model || "") ? "puppy" : null;
-  if (!freeTier || !which) return null;
+  if (!freeTier || (!which && !autoChoices)) return null;
   const { remaining, resets_at } = freeTier;
   const at = (() => {
     const d = new Date(resets_at);
     return isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   })();
-  const wolf = model.replace(/mimi-(puppy|hound)$/, "mimi-wolf");
+  const wolf = model.replace(/mimi-(puppy|hound|auto)$/, "mimi-wolf");
+  const canSwitch = !autoChoices || autoChoices.includes(wolf);
   if (remaining > 0) return null;
   {
     return (
@@ -1502,13 +1529,13 @@ function FreeTierBanner({
           {t("Today's free allowance for Mimi Puppy and Mimi Hound is used up")}
           {at ? ` · ${t("resets at")} ${at}` : ""}
           <span className="block text-[11.5px] mt-0.5">
-            {t("Mimi Wolf uses account credits.")}
+            {canSwitch && t("Mimi Wolf uses account credits.")}
             {typeof accountCredits === "number" ? ` ${t("Account credits")}: ${accountCredits}.` : ""}
           </span>
         </span>
-        <button className="btn sm shrink-0" data-testid="free-tier-switch" onClick={() => onModelChange(wolf)}>
+        {canSwitch && <button className="btn sm shrink-0" data-testid="free-tier-switch" onClick={() => onModelChange(wolf)}>
           {t("Switch to Mimi Wolf")}
-        </button>
+        </button>}
       </div>
     );
   }
@@ -1526,14 +1553,15 @@ function FreeTierChip({
   freeTier?: { cap: number; remaining: number; resets_at: string } | null;
 }) {
   const t = useT();
-  const which = /mimi-hound$/.test(model || "") ? "hound" : /mimi-puppy$/.test(model || "") ? "puppy" : null;
+  const which = /^(qualitati|qualitati_cn):mimi-auto$/.test(model) ? "auto"
+    : /mimi-hound$/.test(model || "") ? "hound" : /mimi-puppy$/.test(model || "") ? "puppy" : null;
   if (!freeTier || !which || freeTier.remaining <= 0) return null;
   const { cap, remaining, resets_at } = freeTier;
   const isLow = remaining <= Math.max(10, Math.round(cap * 0.1));
   const d = new Date(resets_at);
   const at = isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const detail =
-    `${t("daily limit")}: ${cap} · ${which === "hound" ? t("shared with Mimi Puppy") : t("shared with Mimi Hound")}` +
+    `${t("daily limit")}: ${cap}, ${which === "auto" ? t("Mimi Puppy and Mimi Hound") : which === "hound" ? t("shared with Mimi Puppy") : t("shared with Mimi Hound")}` +
     (at ? ` · ${t("resets at")} ${at}` : "") +
     `\n${t("One task can use several requests.")}` +
     (typeof accountCredits === "number" ? ` ${t("Account credits")}: ${accountCredits}.` : "");
@@ -1544,7 +1572,7 @@ function FreeTierChip({
       title={detail}
       className={"tabular-nums truncate min-w-0" + (isLow ? " text-warnInk" : "")}
     >
-      {which === "hound" ? t("Mimi Hound") : t("Mimi Puppy")}: {remaining} {t("free requests left today")}
+      {which === "auto" ? "Mimi Auto" : which === "hound" ? t("Mimi Hound") : t("Mimi Puppy")}: {remaining} {t("free requests left today")}
     </span>
   );
 }

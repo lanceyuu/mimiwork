@@ -163,3 +163,10 @@ describe("itemsFromMessages engine prompts", () => {
     ]);
   });
 });
+
+it("replays the Auto choice as information without a retry button", () => {
+  const text = "Auto chose Mimi Hound for everyday work.";
+  expect(itemsFromMessages([{ role: "notice", kind: "auto_model", text }])).toEqual([
+    { kind: "notice", tone: "info", text },
+  ]);
+});

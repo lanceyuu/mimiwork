@@ -28,6 +28,10 @@ export const LANGS: { value: Lang; label: string }[] = [
 
 // [zh, no, fr, es, ja, ar, de, pt] — en is the key itself.
 const D: Record<string, string[]> = {
+  "Chooses Puppy or Hound. Paid models are optional.": ["自动选择 Puppy 或 Hound。可选用付费模型。", "Velger Puppy eller Hound. Betalte modeller er valgfrie.", "Choisit Puppy ou Hound. Modèles payants en option.", "Elige Puppy o Hound. Los modelos de pago son opcionales.", "Puppy か Hound を選択します。有料モデルも選べます。", "يختار Puppy أو Hound. النماذج المدفوعة اختيارية.", "Wählt Puppy oder Hound. Bezahlmodelle sind optional.", "Escolhe Puppy ou Hound. Modelos pagos são opcionais."],
+  "Allow paid models for this message": ["允许此条消息使用付费模型", "Tillat betalte modeller for denne meldingen", "Autoriser les modèles payants pour ce message", "Permitir modelos de pago para este mensaje", "このメッセージで有料モデルを許可", "السماح بالنماذج المدفوعة لهذه الرسالة", "Bezahlmodelle für diese Nachricht erlauben", "Permitir modelos pagos para esta mensagem"],
+  "Several steps may use credits.": ["多个步骤都可能消耗积分。", "Flere trinn kan bruke kreditter.", "Plusieurs étapes peuvent consommer des crédits.", "Varios pasos pueden consumir créditos.", "複数のステップでクレジットを消費する場合があります。", "قد تستهلك عدة خطوات أرصدة.", "Mehrere Schritte können Guthaben verbrauchen.", "Várias etapas podem consumir créditos."],
+  "Mimi Puppy and Mimi Hound": ["Mimi Puppy 和 Mimi Hound", "Mimi Puppy og Mimi Hound", "Mimi Puppy et Mimi Hound", "Mimi Puppy y Mimi Hound", "Mimi Puppy と Mimi Hound", "Mimi Puppy وMimi Hound", "Mimi Puppy und Mimi Hound", "Mimi Puppy e Mimi Hound"],
   "Save a revised copy": ["另存修订副本", "Lagre en revidert kopi", "Enregistrer une copie révisée", "Guardar una copia revisada", "修正版を別名で保存", "حفظ نسخة منقحة", "Überarbeitete Kopie speichern", "Salvar uma cópia revisada"],
   "Edit workbook": ["编辑工作簿", "Rediger arbeidsbok", "Modifier le classeur", "Editar libro", "ブックを編集", "تعديل المصنف", "Arbeitsmappe bearbeiten", "Editar pasta de trabalho"],
   "Check formulas": ["检查公式", "Kontroller formler", "Vérifier les formules", "Comprobar fórmulas", "数式を確認", "التحقق من الصيغ", "Formeln prüfen", "Verificar fórmulas"],

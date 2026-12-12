@@ -38,17 +38,31 @@ never ask again.
 
 Open **Settings ▸ Models**. Two ways in:
 
-- **Sign in with QualiTaTi** — no keys, the Mimi models spend your existing credits.
-  After signing in you'll see the three tiers right on the card — **Mimi Puppy** (free
-  every day), **Mimi Hound** (fast, also free), **Mimi Wolf** (most capable) — each with a **Test**
-  button that makes a real one-token call, so you know it works before you need it.
-  Two things worth setting while you're here:
+- **Sign in with QualiTaTi**. Mimi Puppy and Mimi Hound share a daily free allowance.
+  Mimi Wolf and Mimi Werewolf use account credits. The **Test** button makes a real
+  request to the selected tier. You can also check these settings.
   - **Model region** — *Default · US* (cheaper credits) or *Strict GDPR · Paris 🇫🇷*
     (data stays in Europe). It applies to your account's next message, on every device.
   - The **Activity** page (left sidebar) will show exactly what each call cost and which
     pool paid — the numbers come from the server's ledger, not an estimate.
 - **Paste your own key** — OpenAI, Anthropic, Gemini, Kimi, DeepSeek, Mistral and a dozen
   more, or fully local via Ollama. Switch anytime from the picker in the composer.
+
+### Let Mimi choose a model
+
+Open the model menu next to Send and choose **Mimi Auto**. It appears when Puppy and Hound
+are both available on the same account. If you have two accounts, pick the one you want.
+Auto stays in this conversation until you choose a fixed model.
+
+Auto looks at the request and attachment types locally. It can pick Puppy for a short
+translation and Hound for a report. To let it use Wolf or Werewolf for more involved work,
+check **Allow paid models for this message** before sending. Several steps can use credits.
+The box clears after sending. A retry or a new message starts with the free tiers again.
+
+The conversation shows each choice and its reason. If a file or source check fails or a step
+keeps repeating, Auto may move up one tier once during the existing correction step.
+Auto keeps the same account and tool permissions. It never switches to a paid model just
+because the free allowance ran out.
 
 ## 2 · Give it a folder
 
