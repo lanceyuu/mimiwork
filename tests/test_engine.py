@@ -10,7 +10,7 @@ import aisuite as ai
 from helpers import ScriptedProvider
 
 from coworker.engine import ApprovalOutcome, PermissionRequest, TurnEngine
-from coworker.events import EventType
+from coworker.events import EventType, TurnOutcome
 from coworker.permissions import PermissionEngine
 from coworker.providers import (
     AssistantTurn,
@@ -468,6 +468,33 @@ def test_a_model_that_keeps_linking_a_missing_file_is_nudged_only_once(tmp_path)
     events = _collect(engine, "go")
     assert sum(e.type == EventType.NOTICE for e in events) == 1
     assert events[-1].type == EventType.TURN_END
+    assert events[-1].data["status"] == "missing_artifact"
+    assert events[-2].type == EventType.ERROR and "ghost.md" in events[-2].data["error"]
+    assert engine.messages[-1]["role"] == "notice" and "ghost.md" in engine.messages[-1]["text"]
+    outcome = TurnOutcome()
+    for event in events:
+        outcome.observe(event)
+    assert "linked file" in outcome.failure
+
+
+def test_missing_deliverables_fail_even_without_a_spare_step_for_a_retry(tmp_path):
+    engine, _ = _engine(tmp_path, [_text_turn("Here is [the file](artifact:missing.docx)")], max_iterations=1)
+    events = _collect(engine, "make a report")
+    assert events[-1].data["status"] == "missing_artifact"
+
+
+def test_a_link_can_only_verify_a_regular_file_in_a_granted_folder(tmp_path):
+    folder = tmp_path / "given"
+    folder.mkdir()
+    report = folder / "first draft.md"
+    report.write_text("A report.")
+    outside = tmp_path / "private.md"
+    outside.write_text("Private.")
+    engine, _ = _engine(folder, [])
+    for path in ("first%20draft.md", str(report)):
+        assert not engine._missing_artifact_links(f"[report](artifact:{path})")
+    for path in ("../private.md", str(outside), "."):
+        assert engine._missing_artifact_links(f"[report](artifact:{path})")
 
 
 # -- a final answer must not call an unfinished file ready ----------------------------------
@@ -532,3 +559,15 @@ def test_writing_a_file_does_not_count_as_opening_a_source(tmp_path):
     events = _collect(engine, "list journals")
     kinds = [e.data.get("kind") for e in events if e.type == EventType.NOTICE]
     assert "unsourced_facts" in kinds
+
+
+def test_listing_a_folder_cannot_substantiate_a_journal_policy(tmp_path):
+    turns = [
+        _tool_turn("list_files", {}),
+        _text_turn("JCP has run Registered Reports since 2020 (acceptance rate 35%)."),
+        _text_turn("I have not verified the journal policy."),
+    ]
+    engine, _ = _engine(tmp_path, turns)
+    events = _collect(engine, "check which journals accept registered reports")
+    assert any(e.type == EventType.TOOL_FINISHED and e.data["status"] == "ok" for e in events)
+    assert any(e.type == EventType.NOTICE and e.data["kind"] == "unsourced_facts" for e in events)

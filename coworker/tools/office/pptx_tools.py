@@ -29,7 +29,7 @@ from typing import Any
 from ... import deliverable_check
 from ...secrets import state_dir
 from . import deck_render, deck_theme
-from ._common import clip, decorate, guard, require
+from ._common import MAX_TEXT_CHARS, clip, decorate, guard, require
 from .paths import PathError, context_roots, display_path, resolve_read, resolve_write
 from .pdf_tools import MAX_PAGE_PICTURES, render_pages
 
@@ -270,9 +270,8 @@ _READ_SCHEMA = {
         "name": "read_presentation",
         "description": (
             "Read a PowerPoint (.pptx) deck as numbered slides with their titles, bullet text, "
-            "and speaker notes — so an existing deck can be revised rather than rebuilt. "
-            "This returns words only: pass show_slides to also LOOK at chosen slides as "
-            "pictures, which is the only way to judge or imitate a design. Read-only."
+            "speaker notes and native tables with rows of cell text, including grouped tables. "
+            "Pass show_slides to inspect the design and figures on chosen slides. Read-only."
         ),
         "parameters": {
             "type": "object",
@@ -288,6 +287,14 @@ _READ_SCHEMA = {
         },
     },
 }
+
+
+def _leaf_shapes(shapes):
+    for shape in shapes:
+        if hasattr(shape, "shapes"):
+            yield from _leaf_shapes(shape.shapes)
+        else:
+            yield shape
 
 
 def _bullet_entry(item: Any) -> tuple[str, int]:
@@ -353,6 +360,12 @@ def pptx_tools(context: Any) -> list:
         for offset, entry in enumerate(slides):
             if not isinstance(entry, dict):
                 raise ValueError(f"each slide must be an object, got {type(entry).__name__}")
+            if entry.get("tables"):
+                # Passing reader output straight back to the layout renderer would drop every table.
+                raise ValueError(
+                    f"Slide {offset + 1} contains a table this layout tool cannot recreate. "
+                    "Keep the original slides and edit a copy with a tool that preserves tables."
+                )
 
             def _picture(rel: str) -> str:
                 try:
@@ -469,7 +482,17 @@ def pptx_tools(context: Any) -> list:
                 title = slide.shapes.title.text.strip()
 
             bullets: list[str] = []
-            for shape in slide.shapes:
+            tables = []
+            for shape in _leaf_shapes(slide.shapes):
+                if shape.has_table:
+                    tables.append({
+                        "name": shape.name,
+                        "rows": [
+                            [clip(cell.text.strip(), MAX_TEXT_CHARS) for cell in row.cells]
+                            for row in shape.table.rows
+                        ],
+                    })
+                    continue
                 if not shape.has_text_frame or shape == slide.shapes.title:
                     continue
                 if shape.name == deck_render.FOOTER_SHAPE_NAME:
@@ -488,6 +511,7 @@ def pptx_tools(context: Any) -> list:
                     "index": index,
                     "title": clip(title),
                     "bullets": bullets,
+                    **({"tables": tables} if tables else {}),
                     "notes": clip(notes),
                 }
             )

@@ -20,6 +20,8 @@ from ._common import MAX_TEXT_CHARS, clip, decorate, guard, require
 from .paths import context_roots, display_path, resolve_read, resolve_write
 
 _DEFAULT_LIMIT = 200
+# A single page must fit below the tool spill threshold even as escaped Unicode.
+_CELL_PAGE = 4096
 
 _BLOCK_SHAPE = {
     "type": "object",
@@ -84,8 +86,9 @@ _READ_SCHEMA = {
         "name": "read_document",
         "description": (
             "Read a Word (.docx) document as numbered blocks (headings, paragraphs, bullets, "
-            "tables). Use the returned block index with edit_document. Long documents are "
-            "windowed: pass start to continue where the previous read stopped. Read-only."
+            "tables). Use the returned block index with edit_document. Pass start for more "
+            "blocks. For long table cells, pass each next_cells entry as cell to continue "
+            "reading its text. Read-only."
         ),
         "parameters": {
             "type": "object",
@@ -98,6 +101,15 @@ _READ_SCHEMA = {
                 "limit": {
                     "type": "integer",
                     "description": f"How many blocks (default {_DEFAULT_LIMIT}).",
+                },
+                "cell": {
+                    "type": "object",
+                    "description": "Read only one table cell from a character offset. All indices start at zero.",
+                    "properties": {
+                        key: {"type": "integer", "minimum": 0}
+                        for key in ("block", "row", "column", "offset")
+                    },
+                    "required": ["block", "row", "column", "offset"],
                 },
                 "revisions": {
                     "type": "boolean",
@@ -598,7 +610,8 @@ def docx_tools(context: Any) -> list:
 
     @guard
     def read_document(
-        path: str, start: int = 0, limit: int = _DEFAULT_LIMIT, revisions: bool = False
+        path: str, start: int = 0, limit: int = _DEFAULT_LIMIT, revisions: bool = False,
+        cell: dict | None = None,
     ) -> dict[str, Any]:
         docx = require("docx", "python-docx")
         target = resolve_read(path, roots)
@@ -606,6 +619,27 @@ def docx_tools(context: Any) -> list:
             raise FileNotFoundError(display_path(target, roots))
 
         document = docx.Document(str(target))
+        if cell is not None:
+            if not isinstance(cell, dict) or any(
+                type(cell.get(k)) is not int or cell[k] < 0 for k in ("block", "row", "column", "offset")
+            ):
+                raise ValueError("Use the block, row, column and offset from next_cells.")
+            # Use the same nonempty paragraph and table numbering as edit_document.
+            indexed = _indexed_blocks(document)
+            index = cell["block"]
+            if index >= len(indexed) or indexed[index] is not None:
+                raise ValueError("Choose the block index of a table.")
+            table = document.tables[indexed[:index].count(None)]
+            try:
+                text = table.rows[cell["row"]].cells[cell["column"]].text.strip()
+            except IndexError:
+                raise ValueError("Choose a row and column in this table.") from None
+            offset = cell["offset"]
+            end = offset + _CELL_PAGE
+            return {
+                "path": display_path(target, roots), "cell": cell, "text": text[offset:end],
+                "total_chars": len(text), "next_cells": [{**cell, "offset": end}] if end < len(text) else [],
+            }
         # Walk the body in document order so a table between two paragraphs keeps its place;
         # python-docx's .paragraphs / .tables are separate sequences and lose the interleaving.
         blocks: list[dict[str, Any]] = []
@@ -624,16 +658,7 @@ def docx_tools(context: Any) -> list:
                     entry["level"] = level
                 blocks.append(entry)
             elif child in tables:
-                table = tables[child]
-                blocks.append(
-                    {
-                        "type": "table",
-                        "rows": [
-                            [clip(cell.text.strip()) for cell in row.cells]
-                            for row in table.rows
-                        ],
-                    }
-                )
+                blocks.append({"type": "table", "table": tables[child]})
 
         total = len(blocks)
         begin = start if isinstance(start, int) and start > 0 else 0
@@ -641,6 +666,19 @@ def docx_tools(context: Any) -> list:
         window = blocks[begin : begin + count]
         for offset, block in enumerate(window):
             block["index"] = begin + offset
+            if block["type"] == "table":
+                rows = []
+                for r, row in enumerate(block.pop("table").rows):
+                    values = []
+                    for c, item in enumerate(row.cells):
+                        text = item.text.strip()
+                        values.append(text[:_CELL_PAGE])
+                        if len(text) > _CELL_PAGE:
+                            block.setdefault("next_cells", []).append({
+                                "block": block["index"], "row": r, "column": c, "offset": _CELL_PAGE,
+                            })
+                    rows.append(values)
+                block["rows"] = rows
 
         result: dict[str, Any] = {
             "path": display_path(target, roots),

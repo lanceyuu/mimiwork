@@ -62,6 +62,7 @@ class TurnOutcome:
 
 
 _RUN_STOP_REASONS = {
+    "missing_artifact": "Mimi could not find a linked file in this chat’s folders.",
     "refused": "Mimi declined the request.",
     "max_iterations_exceeded": "The run used up its step budget before it finished.",
     "repetition_stop": "The run stopped because it kept repeating the same step.",

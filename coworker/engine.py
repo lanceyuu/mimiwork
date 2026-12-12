@@ -77,9 +77,9 @@ Approver = Callable[[PermissionRequest], Awaitable[ApprovalOutcome]]
 # `[Title](artifact:path)` — the one-click link the system prompt asks for on every deliverable.
 _ARTIFACT_LINK = re.compile(r"\]\(\s*<?artifact:([^)>]+?)>?\s*\)")
 _MISSING_LINK_TEXT = (
-    "Your answer links to {paths}, but no such file exists: you never saved it. Save it now "
-    "at exactly that path with the file tools, or tell the user plainly that it was not "
-    "saved. Do not link a file that does not exist."
+    "I could not find {paths} in this chat’s folders. Check the link, save the requested "
+    "deliverable in a writable folder if needed, or tell the user what remains missing. "
+    "Only link files you can verify."
 )
 
 _FAILED_CHECK_TEXT = (
@@ -102,7 +102,9 @@ _OUTSIDE_FACT = re.compile(
 # Tools that only write or keep books — a turn that used nothing else opened no source.
 _NOT_A_SOURCE = re.compile(
     r"^(?:write|edit|replace|delete|create|save|move|copy|todo)_"
-    r"|^(?:ask_user|propose_plan|request_directory|remember)$"
+    r"|^(?:ask_user|propose_plan|request_directory|remember|list_files|discover_available_tools"
+    r"|apply_patch|apply_unified_diff|computer_(?:click|type|press|scroll)"
+    r"|browser_(?:type|press|scroll|upload_file|select|close|wait))$"
 )
 _UNSOURCED_TEXT = (
     "Your answer states specifics about the outside world ({examples}) but you opened no "
@@ -931,8 +933,8 @@ class TurnEngine:
                     self._inject_steering()
                     yield Event(EventType.NOTICE, {"kind": "steering", "text": "Following your updated instruction."})
                     continue
-                missing = [] if self._links_checked else self._missing_artifact_links(turn.text or "")
-                if missing and iterations < self.max_iterations:
+                missing = self._missing_artifact_links(turn.text or "")
+                if missing and not self._links_checked and iterations < self.max_iterations:
                     # A weak model once ended a run linking a report it had only pasted into
                     # chat; the card then said "moved or deleted" about a file that never
                     # was (owner report 2026-10-16). One chance per turn to save it or say so.
@@ -945,9 +947,18 @@ class TurnEngine:
                     })
                     yield Event(EventType.NOTICE, {
                         "kind": "missing_link",
-                        "text": "Mimi linked a file it hadn't saved — asked it to save it.",
+                        "text": "Mimi is checking a link to a missing file.",
                     })
                     continue
+                if missing:
+                    # The retry limit bounds the work, but success still requires a real file.
+                    error = "Mimi could not find a linked file in this chat’s folders. " + ", ".join(missing)
+                    self._append_notice("error", error)
+                    yield Event(EventType.ERROR, {"error": error, "error_type": "missing_artifact"})
+                    yield Event(EventType.TURN_END, {
+                        "status": "missing_artifact", "iterations": iterations, "time_saved": self._close_turn(),
+                    })
+                    return
                 failing = {} if self._checks_nudged else self._failing_artifact_links(turn.text or "")
                 if failing and iterations < self.max_iterations:
                     # "ALL CONFLICTS FIXED" went out over a file still full of TBDs, after
@@ -2149,9 +2160,16 @@ class TurnEngine:
         links: dict[str, Optional[Path]] = {}
         for raw in _ARTIFACT_LINK.findall(text):
             link = unquote(raw.strip())
-            path = Path(link).expanduser()
-            candidates = [path] if path.is_absolute() else [root / path for root in roots]
-            links[link] = next((c for c in candidates if c.exists()), None)
+            links[link] = None
+            for root in roots:
+                try:
+                    # A model-supplied link must pass the same folder boundary as a file read.
+                    candidate = (root / Path(link).expanduser()).resolve()
+                    if candidate.is_relative_to(root) and candidate.is_file():
+                        links[link] = candidate
+                        break
+                except (OSError, RuntimeError, ValueError):
+                    continue
         return links
 
     def _missing_artifact_links(self, text: str) -> list[str]:
