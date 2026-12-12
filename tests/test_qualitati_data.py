@@ -4,6 +4,7 @@ EXTERNAL — the class the permission engine stops on)."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -11,7 +12,9 @@ import pytest
 
 from coworker.qualitati import AUTH_PROFILE
 from coworker.risk import RiskClass, classify, is_consequential
+from coworker.spill import DEFAULT_LIMIT
 from coworker.tools.qualitati_data import qualitati_data_tools
+from coworker.tools.registry import ToolRegistry
 
 
 class _Secrets:
@@ -72,11 +75,157 @@ def test_it_carries_the_stored_sign_in_and_returns_the_account_s_projects(monkey
     assert headers["Authorization"] == "Bearer jwt-123"
 
 
-def test_a_long_transcript_is_trimmed_rather_than_flooding_the_turn(monkeypatch):
-    _stub(monkeypatch, {"turns": "x" * 100_000})
-    got = _tools(SIGNED_IN)["qualitati_interview_transcript"]("i-1")
-    assert "[trimmed]" in got["conversation"]["turns"]
-    assert len(got["conversation"]["turns"]) < 100_000
+def _session(uid="i-1", **changes):
+    return {
+        "interview_uuid": uid, "status": "completed", "is_synthetic": False,
+        "has_transcript": True, "has_participant_response": True, **changes,
+    }
+
+
+def test_model_can_request_another_approved_page_for_the_same_scope():
+    registry = ToolRegistry()
+    registry.register_all(list(_tools(SIGNED_IN).values()))
+    schemas = {s["function"]["name"]: s["function"]["parameters"] for s in registry.schemas()}
+    for name, argument in (("qualitati_interviews", "project_uuid"),
+                           ("qualitati_interview_transcript", "interview_uuid")):
+        assert schemas[name]["required"] == [argument]
+        assert {argument, "cursor", "scope"} <= set(schemas[name]["properties"])
+    assert schemas["qualitati_interview_transcript"]["properties"]["turn_index"]["type"] == "integer"
+
+
+def test_research_uses_the_project_index_and_never_treats_the_live_list_as_evidence(monkeypatch):
+    seen = []
+    _stub(monkeypatch, {"interviews": [
+        _session("i-2", external_participant_id="personal", participant_name="private"),
+        _session(), _session("i-3", status="pending"), _session("i-4", is_synthetic=True),
+        _session("i-5", has_participant_response=False), _session("i-6", has_transcript=False),
+        _session("i-7", is_synthetic=None),
+    ]}, seen=seen)
+    index = _tools(SIGNED_IN)["qualitati_interviews"]
+    result = index("p-1")
+    assert seen[0][0] == "https://qt.example/api/projects/uuid/p-1/interviews"
+    assert [r["interview_uuid"] for r in result["interviews"]] == ["i-1", "i-2"]
+    assert result["total_sessions"] == 7 and result["matching_sessions"] == 2
+    assert result["excluded_sessions"] == {
+        "synthetic": 1, "incomplete": 1, "no_transcript": 1,
+        "no_participant_response": 1, "unverified": 1,
+    }
+    assert "private" not in str(result) and "personal" not in str(result)
+    assert index("p-1", scope="synthetic")["interviews"][0]["interview_uuid"] == "i-4"
+    assert index("p-1", scope="incomplete")["interviews"][0]["interview_uuid"] == "i-3"
+    _stub(monkeypatch, [{"interview_uuid": "i-3", "status": "pending", "last_messages": ["private"]}], seen=seen)
+    live = index("p-1", scope="live")
+    assert seen[-1][0].endswith("/api/interview/projects/p-1/live-interviews")
+    assert live["scope"] == "live" and "private" not in str(live)
+
+
+def test_the_index_cursor_preserves_order_and_rejects_source_changes(monkeypatch):
+    rows = [_session(f"i-{n:03}") for n in range(72)]
+    _stub(monkeypatch, {"interviews": rows})
+    tool = _tools(SIGNED_IN)["qualitati_interviews"]
+    first = tool("p-1")
+    assert first["partial"] and first["returned"] == 50 and first["matching_sessions"] == 72
+    cursor = first["next_cursor"]
+    rows.reverse()
+    last = tool("p-1", cursor=cursor)
+    assert last["returned"] == 22 and last["next_cursor"] is None
+    assert last["first_index"] == 50 and last["interviews"][0]["interview_uuid"] == "i-050"
+    assert "error" in tool("p-2", cursor=cursor)
+    rows.pop()
+    assert "error" in tool("p-1", cursor=cursor)
+
+
+def test_the_last_correction_and_the_eliciting_question_survive_page_boundaries(monkeypatch):
+    messages = [{"role": "user", "content": "Earlier reply."}] * 49
+    messages.extend([
+        {"role": "assistant", "content": "Was it the price?"},
+        {"role": "user", "content": "No, it fit in my bag."},
+        {"role": "system", "content": "private instructions"},
+        {"role": "system", "type": "stimulus", "stimulus_id": 7, "content": "Pack B"},
+    ])
+    messages.extend([{"speaker": "interviewer", "message": "What happened next?"}] * 7)
+    messages.append({"speaker": "interviewee", "text": "Actually, it was a gift."})
+    seen = []
+    _stub(monkeypatch, {"interview_info": _session(), "messages": messages,
+                        "guidance_history": ["private guidance"]}, seen=seen)
+    tool = _tools(SIGNED_IN)["qualitati_interview_transcript"]
+    first = tool("i-1")
+    assert seen[0][0].endswith("/api/interview/interviews/i-1/conversation")
+    assert first["returned"] == 50 and first["total_turns"] == 61 and first["partial"]
+    last = tool("i-1", cursor=first["next_cursor"])
+    assert last["next_cursor"] is None and last["returned"] == 11 and last["partial"]
+    prior = last["conversation"]["preceding_moderator"]
+    assert prior["turn_index"] == 49 and prior["content"] == "Was it the price?"
+    turns = last["conversation"]["messages"]
+    assert turns[0]["moderator_turn_index"] == 49 and turns[0]["content"] == "No, it fit in my bag."
+    assert turns[1]["withheld"] and "private" not in str(last)
+    assert turns[2]["speaker"] == "stimulus" and turns[2]["stimulus_id"] == 7
+    assert turns[-1]["turn_index"] == 60 and turns[-1]["content"] == "Actually, it was a gift."
+    reopened = tool("i-1", turn_index=60)
+    assert reopened["partial"] and reopened["conversation"]["messages"] == [turns[-1]]
+    assert reopened["conversation"]["preceding_moderator"]["turn_index"] == 59
+    assert "error" in tool("i-1", turn_index=61)
+    assert "error" in tool("i-1", turn_index=-1)
+    messages[-1]["text"] = "Updated after review."
+    assert "error" in tool("i-1", cursor=first["next_cursor"])
+
+
+@pytest.mark.parametrize("reply", ["x" * 100_000, "一二三" * 12_345 + "🙂"])
+def test_oversized_replies_can_be_reassembled_exactly_without_spilling(monkeypatch, reply):
+    _stub(monkeypatch, {"interview_info": _session(), "messages": [
+        {"role": "assistant", "content": "What do you recall?"},
+        {"role": "user", "content": reply},
+        {"role": "assistant", "content": "Thank you."},
+    ]})
+    tool = _tools(SIGNED_IN)["qualitati_interview_transcript"]
+    cursor, restored = "", ""
+    for _ in range(20):
+        result = tool("i-1", cursor=cursor)
+        assert len(json.dumps(result)) < DEFAULT_LIMIT
+        for turn in result["conversation"]["messages"]:
+            if turn["turn_index"] == 1:
+                assert turn["char_start"] == len(restored)
+                restored += turn["content"]
+                assert turn["char_end"] == len(restored)
+        cursor = result["next_cursor"]
+        if cursor is None:
+            break
+    assert cursor is None and restored == reply
+    assert result["conversation"]["messages"][-1]["content"] == "Thank you."
+
+
+@pytest.mark.parametrize("scope,changes", [
+    ("synthetic", {"is_synthetic": True}), ("incomplete", {"status": "pending"}),
+])
+def test_direct_transcript_reads_keep_simulations_and_incomplete_cases_separate(monkeypatch, scope, changes):
+    _stub(monkeypatch, {"interview_info": _session(**changes), "messages": [
+        {"role": "user", "content": "Price mattered."},
+    ]})
+    tool = _tools(SIGNED_IN)["qualitati_interview_transcript"]
+    denied = tool("i-1")
+    assert denied["source"] == scope and "Price" not in str(denied)
+    extra = tool("i-1", scope=scope)
+    assert not extra["eligible_for_human_findings"]
+    if scope == "synthetic":
+        assert extra["conversation"]["messages"][0]["speaker"] == "simulated"
+
+
+def test_missing_origin_wrong_identity_and_moderator_only_content_are_never_human_evidence(monkeypatch):
+    tool = _tools(SIGNED_IN)["qualitati_interview_transcript"]
+    for info in ({"interview_uuid": "i-1", "status": "completed"}, _session("i-2"), _session()):
+        _stub(monkeypatch, {"interview_info": info, "messages": [{"role": "assistant", "content": "Why?"}]})
+        result = tool("i-1")
+        assert "error" in result and "conversation" not in result
+
+
+def test_invalid_scopes_and_path_segments_cannot_trigger_a_different_retrieval(monkeypatch):
+    seen = []
+    _stub(monkeypatch, {}, seen=seen)
+    tools = _tools(SIGNED_IN)
+    for name in ("qualitati_interviews", "qualitati_interview_transcript"):
+        assert "error" in tools[name]("i-1", scope="all")
+        assert "error" in tools[name]("../different")
+    assert seen == []
 
 
 def test_a_huge_response_list_keeps_its_head_and_says_what_it_dropped(monkeypatch):

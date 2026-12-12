@@ -16,9 +16,8 @@ Two rules shape the whole module:
 * **The account's own credential, nothing else.** Calls carry the JWT that the Settings
   sign-in stored; signed out, the tools say so instead of prompting for anything.
 
-Payload shapes are whatever the QualiTaTi API returns (its OpenAPI leaves them open), so
-lists are capped and long text is trimmed rather than reshaped — the model gets the data,
-the context window survives.
+Interview lists and transcripts use source-aware pages. Other lists are capped and
+long text is trimmed so the context window survives.
 """
 
 from __future__ import annotations
@@ -30,6 +29,7 @@ import aisuite as ai
 import httpx
 
 from ..qualitati import site_credentials, tool_site
+from .qualitati_interviews import interview_page, transcript_page, valid_id
 
 _TIMEOUT = 30.0
 
@@ -532,29 +532,50 @@ def qualitati_data_tools(secrets: Any, workspace: Optional[str | Path] = None) -
         ]
         return {"count": len(rows), "projects": _trim(rows)}
 
-    def qualitati_interviews(project_uuid: str) -> dict:
-        """List the interviews inside one QualiTaTi project. Args: project_uuid (str): the
-        project's uuid from qualitati_projects."""
-        if not (project_uuid or "").strip():
-            return {"error": "project_uuid is required"}
-        data = _get(f"/api/interview/projects/{project_uuid.strip()}/live-interviews")
-        return (
-            data
-            if isinstance(data, dict) and "error" in data
-            else {"project_uuid": project_uuid, "interviews": _trim(data)}
-        )
+    def qualitati_interviews(project_uuid: str, scope: str = "research", cursor: str = "") -> dict:
+        """List sessions in a QualiTaTi project. This reads the index only.
 
-    def qualitati_interview_transcript(interview_uuid: str) -> dict:
-        """Fetch one interview's conversation (the transcript) from QualiTaTi. Args:
-        interview_uuid (str): from qualitati_interviews."""
-        if not (interview_uuid or "").strip():
-            return {"error": "interview_uuid is required"}
-        data = _get(f"/api/interview/interviews/{interview_uuid.strip()}/conversation")
-        return (
-            data
-            if isinstance(data, dict) and "error" in data
-            else {"interview_uuid": interview_uuid, "conversation": _trim(data)}
-        )
+        Args:
+            project_uuid (str): Project UUID from qualitati_projects.
+            scope (str): research for completed human interviews, synthetic for simulations,
+                incomplete for unfinished human interviews, live for supervision only.
+            cursor (str): Use next_cursor from the same project and scope for the next page.
+        """
+        project_uuid = (project_uuid or "").strip()
+        if not valid_id(project_uuid):
+            return {"error": "A valid project_uuid is required"}
+        if scope not in ("research", "synthetic", "incomplete", "live"):
+            return {"error": "Choose research, synthetic, incomplete or live."}
+        path = (f"/api/interview/projects/{project_uuid}/live-interviews" if scope == "live"
+                else f"/api/projects/uuid/{project_uuid}/interviews")
+        data = _get(path)
+        if isinstance(data, dict) and "error" in data:
+            return data
+        return interview_page(project_uuid, data, scope, cursor)
+
+    def qualitati_interview_transcript(
+        interview_uuid: str, scope: str = "research", cursor: str = "", turn_index: int = 0
+    ) -> dict:
+        """Read a page of one approved interview, with original speaker and turn references.
+
+        Args:
+            interview_uuid (str): Interview UUID from qualitati_interviews.
+            scope (str): research for completed human evidence. Use synthetic or incomplete
+                only for separate review of those sessions.
+            cursor (str): Use next_cursor from the same interview and scope for the next page.
+            turn_index (int): Reopen a cited exchange at this zero-based position with an empty cursor.
+        """
+        interview_uuid = (interview_uuid or "").strip()
+        if not valid_id(interview_uuid):
+            return {"error": "A valid interview_uuid is required"}
+        if scope not in ("research", "synthetic", "incomplete"):
+            return {"error": "Choose research, synthetic or incomplete."}
+        if type(turn_index) is not int or turn_index < 0 or (turn_index and cursor):
+            return {"error": "Use a nonnegative turn_index or a cursor separately."}
+        data = _get(f"/api/interview/interviews/{interview_uuid}/conversation")
+        if isinstance(data, dict) and "error" in data:
+            return data
+        return transcript_page(interview_uuid, data, scope, cursor, turn_index)
 
     def qualitati_surveys(project_id: str = "", survey_id: str = "") -> dict:
         """List the surveys in the user's QualiTaTi account (id, title, status, responses,
