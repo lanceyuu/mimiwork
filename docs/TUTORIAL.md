@@ -64,6 +64,11 @@ keeps repeating, Auto may move up one tier once during the existing correction s
 Auto keeps the same account and tool permissions. It never switches to a paid model just
 because the free allowance ran out.
 
+If Wolf or Werewolf cannot start a step because the account has too few credits, Auto
+retries that step on Hound, or Puppy if only Puppy can handle it. It keeps completed
+work and stays on the free tier for the rest of the message. If the daily allowance
+is also used up, the chat shows when it resets. Choosing a fixed model keeps that choice.
+
 ## 2 · Give it a folder
 
 Click the folder starter card (or just ask "work in my Projects/interviews folder").

@@ -36,6 +36,8 @@ Mimi examine localement la demande et les types de fichiers joints. Elle peut ch
 
 La conversation indique le modèle choisi et la raison. En cas d’échec de la vérification d’un fichier ou d’une source, ou si une étape se répète, Mimi peut passer une seule fois au niveau supérieur pendant la correction. Le compte et les autorisations restent les mêmes. L’épuisement du quota gratuit ne déclenche aucun passage automatique à un modèle payant.
 
+Si les crédits sont insuffisants pour que Wolf ou Werewolf commence une étape, Auto reprend cette étape avec Hound, ou avec Puppy si lui seul convient. Les étapes terminées sont conservées et la suite du message utilise le modèle gratuit. Si le quota gratuit est également épuisé, la conversation indique l’heure de son renouvellement. Un modèle choisi manuellement reste sélectionné.
+
 ## 2 · Donnez-lui un dossier
 
 Cliquez sur la carte de démarrage « dossier » (ou dites simplement « travaille dans mon dossier Projects/interviews »). **Rien en dehors des dossiers que vous accordez n'est lisible** — c'est tout le modèle de confidentialité, alors accordez le dossier où vivent les vrais fichiers. Cliquez sur le nom d'un dossier sous Access pour l'ouvrir dans le Finder ou l'Explorateur.

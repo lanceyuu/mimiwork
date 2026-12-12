@@ -105,6 +105,7 @@ class AutoRoute:
 
     choices: tuple[str, ...]
     promoted: bool = False
+    paid_exhausted: bool = False
 
     @classmethod
     def for_turn(cls, selection: str, available: list[str], allow_credits: bool) -> AutoRoute:
@@ -121,6 +122,18 @@ class AutoRoute:
         if level >= 2 and chosen.partition(":")[2] in FREE:
             reason = "within the daily allowance"
         return chosen, reason
+
+    def fall_back_to_free(self, current: str) -> str | None:
+        """Prefer Hound. Puppy shares the allowance, so never retry a free-tier refusal."""
+        if current not in self.choices or current.partition(":")[2] not in PAID:
+            return None
+        free = tuple(m for m in self.choices if m.partition(":")[2] in FREE)
+        if not free:
+            return None
+        # A later verification nudge or network retry must stay free too.
+        self.choices = free
+        self.paid_exhausted = True
+        return free[-1]
 
     def correction(self, current: str, last: dict[str, Any]) -> tuple[str, str] | None:
         if self.promoted or last.get("role") != "user":

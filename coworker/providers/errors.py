@@ -41,6 +41,14 @@ _NO_QUOTA = (
 )
 
 
+def _coded_detail(data: object) -> Optional[dict]:
+    if isinstance(data, dict):
+        for detail in (data.get("detail"), data.get("error"), data):
+            if isinstance(detail, dict) and detail.get("code"):
+                return detail
+    return None
+
+
 def _gateway_detail(exc: Exception) -> Optional[dict]:
     """The QualiTaTi gateway's error body — {"code", "message", "used", "cap", ...} —
     when the SDK exception carries one. The OpenAI SDK formats it as
@@ -49,6 +57,12 @@ def _gateway_detail(exc: Exception) -> Optional[dict]:
     import ast
     import json
 
+    detail = _coded_detail(getattr(exc, "body", None))
+    if detail:
+        return detail
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code.upper() in {"INSUFFICIENT_CREDITS", "FREE_TIER_EXHAUSTED"}:
+        return {"code": code}
     text = str(exc)
     start = text.find("{")
     if start < 0:
@@ -73,10 +87,12 @@ def _gateway_detail(exc: Exception) -> Optional[dict]:
             data = ast.literal_eval(blob)
         except (ValueError, SyntaxError):
             return None
-    detail = data.get("detail") if isinstance(data, dict) else None
-    if isinstance(detail, dict) and detail.get("code"):
-        return detail
-    return None
+    return _coded_detail(data)
+
+
+def insufficient_credits(exc: Exception) -> bool:
+    """Only the account gateway knows the combined balance, including team credits."""
+    return str((_gateway_detail(exc) or {}).get("code", "")).upper() == "INSUFFICIENT_CREDITS"
 
 
 def _local_midnight_utc() -> str:
@@ -91,15 +107,21 @@ def _local_midnight_utc() -> str:
     return f"{when}, at {local.strftime('%H:%M')} your time (midnight UTC)"
 
 
-def friendly_gateway_error(exc: Exception) -> Optional[str]:
+def friendly_gateway_error(exc: Exception, *, paid_exhausted: bool = False) -> Optional[str]:
     """One actionable sentence for the QualiTaTi gateway's own refusals, or None."""
     detail = _gateway_detail(exc)
     if not detail:
         return None
-    code = str(detail.get("code") or "")
+    code = str(detail.get("code") or "").upper()
     if code == "FREE_TIER_EXHAUSTED":
         used, cap = detail.get("used"), detail.get("cap")
         count = f" ({used} of {cap} requests)" if isinstance(used, int) and isinstance(cap, int) else ""
+        if paid_exhausted:
+            return (
+                "There are too few credits for the paid model and today's free allowance "
+                f"for Mimi Puppy and Mimi Hound is used up{count}. It resets {_local_midnight_utc()}. "
+                "Try again after the reset or add credits."
+            )
         return (
             f"Today's free allowance for Mimi Puppy and Mimi Hound is used up{count}. It "
             f"resets {_local_midnight_utc()}. To keep going now, switch the model to Mimi "
@@ -169,7 +191,9 @@ _STATUS_IN_TEXT = re.compile(
 def is_transient(exc: Exception) -> bool:
     """True when a provider failure looks momentary (429/5xx/timeouts/network)."""
     text = str(exc).lower()
-    if any(marker in text for marker in _NO_QUOTA):
+    if any(marker in text for marker in _NO_QUOTA) or str(
+        (_gateway_detail(exc) or {}).get("code", "")
+    ).upper() in {"INSUFFICIENT_CREDITS", "FREE_TIER_EXHAUSTED"}:
         return False
     status = getattr(exc, "status_code", None)
     if status is None:

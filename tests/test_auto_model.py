@@ -275,3 +275,196 @@ def test_a_second_window_cannot_redirect_an_auto_message_during_a_model_switch(t
             events = _send(ws, model=AUTO, auto_credits=paid)
             assert events[-1]["type"] == "input_rejected"
     assert manager.provider.models == [HOUND]
+
+
+def _out_of_credits():
+    return RuntimeError('Error code: 402 - {"detail": {"code": "INSUFFICIENT_CREDITS"}}')
+
+
+@pytest.mark.parametrize(("task", "paid"), [("Check my slides", WOLF), ("Write a systematic review", WEREWOLF)])
+def test_an_empty_balance_completes_the_same_step_on_hound_and_records_the_switch(tmp_path, task, paid):
+    engine = _engine(tmp_path, _out_of_credits(), text_turn("Finished"))
+    engine.max_iterations = 1
+    events = _events(engine.run(task, auto_credits=True))
+    assert engine.provider.models == [paid, HOUND]
+    assert engine.provider.inputs[0] == engine.provider.inputs[1]
+    assert engine.selected_model == AUTO
+    assert [m["role"] for m in engine.messages] == ["user", "notice", "notice", "assistant"]
+    assert "switched to Mimi Hound" in engine.messages[-2]["text"]
+    assert engine.messages[-1]["usage"]["model"] == HOUND
+    assert events[-1].data["status"] == "completed" and events[-1].data["iterations"] == 1
+    assert not any(e.type.value == "error" for e in events)
+
+
+def test_running_out_after_a_tool_keeps_its_result_and_further_corrections_free(tmp_path):
+    engine = _engine(
+        tmp_path, tool_turn("read_excerpt", {}), _out_of_credits(),
+        text_turn("The acceptance rate is 18%."), text_turn("The rate is unknown."),
+    )
+    reads = []
+
+    def read_excerpt() -> str:
+        """Read a short passage."""
+        reads.append(True)
+        return "Abstracts may contain at most 200 words."
+
+    engine.registry.register(read_excerpt)
+    events = _events(engine.run("Research this journal", auto_credits=True))
+    assert reads == [True]
+    assert engine.provider.models == [WOLF, WOLF, HOUND, HOUND]
+    assert engine.provider.inputs[1] == engine.provider.inputs[2]
+    assert any(m["role"] == "tool" for m in engine.provider.inputs[2])
+    assert events[-1].data["status"] == "completed"
+
+
+def test_an_unaffordable_upgrade_returns_to_the_same_accounts_free_model(tmp_path):
+    engine = _engine(
+        tmp_path, text_turn("[Missing report](artifact:absent.docx)"),
+        _out_of_credits(), text_turn("The file is missing."),
+    )
+    engine.switch_model(CN)
+    choices = [t.replace("qualitati:", "qualitati_cn:") for t in TIERS]
+    engine.auto_models = lambda selection: choices
+    _events(engine.run("Prepare the report", auto_credits=True))
+    assert engine.provider.models == [choices[1], choices[2], choices[1]]
+    assert engine.selected_model == CN
+
+
+def test_a_spent_free_allowance_after_a_paid_refusal_does_not_send_the_user_in_circles(tmp_path):
+    limit = RuntimeError("Too many requests")
+    limit.status_code = 429
+    limit.body = {"detail": {"code": "FREE_TIER_EXHAUSTED", "used": 5, "cap": 5}}
+    engine = _engine(tmp_path, _out_of_credits(), limit)
+    events = _events(engine.run("Write a systematic review", auto_credits=True))
+    assert engine.provider.models == [WEREWOLF, HOUND]
+    error = events[-1].data["error"]
+    assert "free allowance" in error and "midnight UTC" in error and "5 of 5" in error
+    assert "switch the model to Mimi Wolf" not in error
+    assert not any(e.data.get("kind") == "retry" for e in events)
+
+
+def test_a_momentary_failure_after_the_switch_only_retries_the_free_request(tmp_path):
+    engine = _engine(tmp_path, _out_of_credits(), RuntimeError("Error code: 503"))
+    engine.retry_delays = (0,)
+    events = _events(engine.run("Check the workbook", auto_credits=True))
+    assert engine.provider.models == [WOLF, HOUND, HOUND]
+    assert events[-1].data["status"] == "completed"
+
+
+def test_a_new_opt_in_can_use_a_replenished_balance(tmp_path):
+    engine = _engine(tmp_path, _out_of_credits())
+    for allowed in (True, False, True):
+        _events(engine.run("Check my slides", auto_credits=allowed))
+    assert engine.provider.models == [WOLF, HOUND, HOUND, WOLF]
+
+
+@pytest.mark.parametrize("model", [WEREWOLF, WOLF, HOUND])
+def test_an_explicit_model_stays_fixed_even_if_the_balance_is_empty(tmp_path, model):
+    engine = _engine(tmp_path, _out_of_credits())
+    engine.switch_model(model)
+    events = _events(engine.run("Check my slides"))
+    assert engine.provider.models == [model] and engine.selected_model == model
+    assert events[-1].type.value == "error"
+
+
+@pytest.mark.parametrize("error", [
+    "Error code: 402 - payment required",
+    "Error code: 429 - {'detail': {'code': 'GATEWAY_BUSY'}}",
+    "Error code: 401 - unauthorized",
+    "Error code: 403 - {'error': {'code': 'permission_error'}}",
+    "Error code: 429 - {'error': {'code': 'insufficient_quota'}}",
+    "Error code: 429 - {'detail': {'code': 'FREE_TIER_EXHAUSTED'}}",
+])
+def test_only_a_confirmed_credit_shortfall_triggers_the_switch(tmp_path, error):
+    engine = _engine(tmp_path, RuntimeError(error))
+    engine.retry_delays = ()
+    events = _events(engine.run("Check my slides", auto_credits=True))
+    assert engine.provider.models == [WOLF]
+    assert events[-1].type.value == "error"
+
+
+def test_an_interrupted_answer_is_preserved_instead_of_starting_over_on_a_second_model(tmp_path):
+    from coworker.providers import StreamChunk
+
+    engine = _engine(tmp_path)
+
+    def partial(**kwargs):
+        engine.provider.models.append(kwargs["model"])
+        yield StreamChunk(text_delta="Partial answer")
+        raise _out_of_credits()
+
+    engine.provider.stream = partial
+    events = _events(engine.run("Check the workbook", auto_credits=True))
+    assert engine.provider.models == [WOLF]
+    assert events[-1].type.value == "error"
+    assert engine.messages[-2]["content"] == "Partial answer"
+
+
+def test_stop_after_the_fallback_notice_prevents_a_second_request(tmp_path):
+    engine = _engine(tmp_path, _out_of_credits())
+
+    async def run():
+        async for event in engine.run("Check my slides", auto_credits=True):
+            if event.data.get("model") == HOUND:
+                engine.request_interrupt()
+        return event
+
+    assert asyncio.run(run()).type.value == "interrupted"
+    assert engine.provider.models == [WOLF]
+
+
+def test_an_image_can_fall_back_to_puppy_when_only_puppy_can_read_it_for_free(tmp_path):
+    engine = _engine(tmp_path, _out_of_credits())
+    engine.provider.capabilities = lambda m: ModelCapabilities(vision=m != HOUND)
+    parts = [{"type": "text", "text": "Analyse this"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+    _events(engine.run(parts, auto_credits=True))
+    assert engine.provider.models == [WOLF, PUPPY]
+    assert engine.provider.inputs[0] == engine.provider.inputs[1]
+
+
+def test_if_no_free_tier_can_see_the_image_auto_keeps_it_with_the_original_model(tmp_path):
+    engine = _engine(tmp_path, _out_of_credits())
+    engine.provider.capabilities = lambda m: ModelCapabilities(vision=m == WOLF)
+    parts = [{"type": "text", "text": "Analyse this"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+    events = _events(engine.run(parts, auto_credits=True))
+    assert engine.provider.models == [WOLF]
+    assert events[-1].type.value == "error"
+
+
+def test_a_gateway_refusal_on_the_socket_shows_the_free_tier_live_and_on_reload(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    manager.secrets.put("provider:qualitati", {"api_key": "test-key"})
+    error = RuntimeError("Payment Required")
+    error.body = {"error": {"code": "insufficient_credits"}}
+    manager.provider.answers = [error, text_turn("Finished")]
+    with TestClient(create_app(manager)) as client:
+        with client.websocket_connect("/ws/session/no-credit") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            events = _send(ws, text="Write a systematic review", model=AUTO, auto_credits=True)
+            assert events[-1]["data"]["completed"]
+            assert not any(e["type"] == "error" for e in events)
+            choices = [e["data"] for e in events if e["data"].get("kind") == "auto_model"]
+            assert [c["model"] for c in choices] == [WEREWOLF, HOUND]
+        record = manager.session_store.load("no-credit")
+        assert record.model == AUTO
+        assert record.messages[-2]["text"] == choices[-1]["text"]
+        assert record.messages[-1]["usage"]["model"] == HOUND
+        assert manager.provider.models == [WEREWOLF, HOUND]
+
+
+@pytest.mark.parametrize("revoke", [True, False])
+def test_a_screen_capture_stays_revocable_until_the_free_retry_and_never_enters_history(tmp_path, revoke):
+    engine = _engine(tmp_path, _out_of_credits())
+    async def run():
+        async for event in engine.run("Analyse this", auto_credits=True):
+            if event.data.get("model") == WOLF:
+                engine._screen_images["browser_screenshot"] = b"private"
+            if revoke and event.data.get("model") == HOUND:
+                engine.discard_browser_image()
+
+    asyncio.run(run())
+    assert engine.provider.models == [WOLF, HOUND]
+    assert "data:image/png" in str(engine.provider.inputs[0])
+    assert ("data:image/png" in str(engine.provider.inputs[1])) is not revoke
+    assert "data:image/png" not in str(engine.messages)
+    assert not engine._screen_images

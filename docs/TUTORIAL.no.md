@@ -36,6 +36,8 @@ Mimi vurderer forespørselen og filtypene lokalt. Den kan velge Puppy til en kor
 
 Samtalen viser hvilken modell som ble valgt og hvorfor. Hvis en fil eller kilde ikke består kontrollen, eller et trinn gjentas, kan Mimi gå opp ett nivå én gang under rettingen. Konto og tillatelser forblir de samme. En oppbrukt gratiskvote utløser aldri automatisk bruk av betalte modeller.
 
+Hvis kontoen har for få kreditter til at Wolf eller Werewolf kan starte et trinn, prøver Auto det samme trinnet med Hound, eller med Puppy hvis bare Puppy kan håndtere forespørselen. Utført arbeid beholdes, og resten av meldingen bruker gratismodellen. Hvis gratiskvoten også er brukt opp, viser samtalen når den fornyes. En fast modell byttes aldri automatisk.
+
 ## 2 · Gi den en mappe
 
 Klikk på mappe-startkortet (eller bare si «jobb i mappen Projects/interviews»). **Ingenting utenfor mappene du gir tilgang til, kan leses** — det er hele personvernmodellen, så gi tilgang til mappen der de virkelige filene ligger. Klikk på et mappenavn under Access når som helst for å åpne den i Finder/Utforsker.

@@ -813,7 +813,7 @@ function SessionComposer(props: Props) {
     value: m,
     label: props.modelLabels?.[m] || shortModel(m),
     description: props.autoModels?.[m]
-      ? offersPaid(props.autoModels[m]) ? t("Chooses Puppy or Hound. Paid models are optional.") : t("Mimi Puppy and Mimi Hound")
+      ? offersPaid(props.autoModels[m]) ? t("Uses Puppy or Hound by default and when paid credits run out.") : t("Mimi Puppy and Mimi Hound")
       : undefined,
   }));
 

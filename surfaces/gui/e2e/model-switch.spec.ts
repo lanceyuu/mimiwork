@@ -51,7 +51,7 @@ test("Mimi Auto sends one credit opt-in and returns to a fixed tier on request",
   const picker = page.locator(".composer .dd").filter({ hasText: "Claude Opus 4.8" });
   await picker.locator(".pill").click();
   const option = page.locator(".dd-item").filter({ hasText: "Mimi Auto" });
-  await expect(option).toContainText("Puppy or Hound");
+  await expect(option).toContainText("Puppy or Hound by default and when paid credits run out");
   await page.screenshot({ path: testInfo.outputPath("auto-menu.png") });
   await option.click();
   const credits = page.getByRole("checkbox", { name: "Allow paid models for this message" });
