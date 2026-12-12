@@ -94,6 +94,35 @@ What to expect while it runs:
   produced it out of the way. The **Files** page keeps every deliverable from every
   session in one place.
 
+### Check a workbook, revise slides or verify a research claim
+
+> In Cohorts.xlsx, sum the invitations and completions directly from the four
+> cohort rows. Check each total against the formula result. Fix the formulas
+> in a new copy. Leave the rate blank where there were no invitations.
+
+Mimi can recalculate common local Excel formulas and compare the results with
+independently computed values. This catches a valid sum that ends one row too
+early. The local calculator supports arithmetic, comparisons, cell references
+across worksheets, SUM, COUNT, AVERAGE, MIN, MAX, IF, IFERROR and ROUND.
+Unsupported functions, circular references and workbooks beyond its limits
+leave the calculation unverified. Check those workbooks in Excel.
+
+> Change the threshold in Quiz.pptx from 5% to 1%. Update the interpretation
+> and presenter notes. Keep the table editable and save a new copy.
+
+Mimi can replace exact text within a line on a slide, in a table cell or in
+the notes. Specify a slide number and a longer phrase if the wording appears
+twice. The copy keeps the original figures and formatting. Check the slide
+preview when the replacement is longer than the original.
+
+> Use only the supplied excerpts. Which statements about acceptance rates and
+> decision times do they support? Identify the passage for each answer.
+
+Mimi compares citations, identifiers and selected journal figures with the
+sources it read during the turn. It asks for a recheck when a detail has no
+match and shows a warning if it remains unresolved. A matching citation can
+still be misinterpreted. Read the underlying passage before relying on it.
+
 ## 4 · Three keys to learn
 
 | Key | What it does |

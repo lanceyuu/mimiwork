@@ -177,6 +177,33 @@ function MessagePreview({ text, label }: { text: string; label?: string }) {
   return <PreviewBlock text={text} mono={false} />;
 }
 
+function OfficeEditPreview({ item }: { item: ApprovalItem }) {
+  const { source, path, sheet, cells, edits } = item.args ?? {};
+  const changes = item.name === "edit_presentation" ? edits : cells;
+  const lines = Array.isArray(changes) ? changes.map((edit) => {
+    if (item.name === "edit_workbook") {
+      return String(sheet ? sheet + "!" : "") + String(edit?.cell ?? "") + " → " + JSON.stringify(edit?.value);
+    }
+    const labels = [tr("Slide") + " " + String(edit?.slide ?? "")];
+    if (edit?.scope === "notes") labels.push(tr("Speaker notes"));
+    if (edit?.scope === "table") labels.push(tr("Table cells"));
+    if (edit?.all_matches) labels.push(tr("All matches"));
+    if (edit?.occurrence) labels.push("#" + String(edit.occurrence));
+    return labels.join(", ") + "   “" + String(edit?.old ?? "") + "” → “" + String(edit?.new ?? "") + "”";
+  }) : [];
+  return (
+    <div className="break-words">
+      {source ? (
+        <>
+          <div>{tr("Original file")} <code>{String(source)}</code></div>
+          <div>{tr("New copy")} <code>{String(path)}</code></div>
+        </>
+      ) : <div>{tr("Changes the original file")} <code>{String(path)}</code></div>}
+      <PreviewBlock text={lines.join("\n")} mono={false} />
+    </div>
+  );
+}
+
 export function DelegatePreview({ args }: { args: any }) {
   const agent = AGENT_NAMES[args?.agent] || "The agent";
   // opencode, Cursor and Gemini CLI run unattended without stopping to ask, so the card says so
@@ -298,6 +325,7 @@ export function ApprovalCard({
   const [peek, setPeek] = useState(false);
   const title = humanizeApprovalTitle(item.name, item.args);
   const control = item.name.startsWith("computer_") || item.name.startsWith("browser_");
+  const officeEdit = item.name === "edit_workbook" || item.name === "edit_presentation";
   const scope = scopeNote(item.name, item.args, item.category);
   const grants = item.name === "create_scheduled_task" ? permissionLines(item.args) : [];
   // "requires approval" is the engine's default boilerplate — only surface a real reason.
@@ -341,6 +369,7 @@ export function ApprovalCard({
 
       {/* Tool-shaped previews — the proposal, not an args dump. */}
       {control && <ControlPreview args={item.args} />}
+      {officeEdit && <OfficeEditPreview item={item} />}
       {item.name === "run_shell" && item.args?.command && (
         <PreviewBlock text={String(item.args.command)} />
       )}
@@ -404,7 +433,7 @@ export function ApprovalCard({
         </div>
       )}
       {/* Long-tail tools: no bespoke preview — fall back to the compact args line. */}
-      {!control && !FILE_WRITES.has(item.name) &&
+      {!control && !officeEdit && !FILE_WRITES.has(item.name) &&
         !["run_shell", "send_message", "send_file", "save_skill", "generate_image", "start_agent"].includes(item.name) &&
         !grants.length &&
         shortArgs(item.args) && <div className="approval-rest">{shortArgs(item.args)}</div>}

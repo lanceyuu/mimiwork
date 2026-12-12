@@ -94,4 +94,5 @@ def test_the_catalog_still_builds_without_office_libraries(context, no_office_li
     from coworker.catalog import expand
 
     tools = expand(["documents", "spreadsheets", "slides"], context)
-    assert len(tools) == 9  # docx ×4 (write/read/edit/revise), xlsx ×3, pptx ×2
+    assert len(tools) == 11  # Word, Excel and PowerPoint remain available in the catalog.
+    assert {"edit_presentation", "recalculate_workbook"} <= {t.__name__ for t in tools}

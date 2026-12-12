@@ -47,6 +47,7 @@ from .providers.errors import (
     retry_after_seconds,
 )
 from .repetition import RepetitionGuard as _RepetitionGuard
+from .research_evidence import ResearchEvidence
 from .risk import SHELL_TOOL, classify, is_consequential
 from .timesaved import TimeSaved, looks_like_question
 from .tools import RecoveryPolicy, ToolRegistry
@@ -88,31 +89,13 @@ _FAILED_CHECK_TEXT = (
     "not finish it."
 )
 
-# Outside-world specifics a model recites from memory: links, author-year citations,
-# DOIs, journal metrics, "since <year>" policy claims. Percentages are left out on purpose:
-# they mostly come from the user's own files.
-_OUTSIDE_FACT = re.compile(
-    r"https?://[^\s)>\]\"']+"
-    r"|\b[A-Z][\w'’-]+(?: et al\.?| (?:&|and) [A-Z][\w'’-]+),? \(?(?:19|20)\d{2}[a-z]?\b\)?"
-    r"|\b10\.\d{4,9}/\S+"
-    r"|\bimpact factor\b|\bacceptance rate\b"
-    r"|\bsince (?:19|20)\d{2}\b",
-    re.IGNORECASE,
-)
-# Tools that only write or keep books — a turn that used nothing else opened no source.
-_NOT_A_SOURCE = re.compile(
-    r"^(?:write|edit|replace|delete|create|save|move|copy|todo)_"
-    r"|^(?:ask_user|propose_plan|request_directory|remember|list_files|discover_available_tools"
-    r"|apply_patch|apply_unified_diff|computer_(?:click|type|press|scroll)"
-    r"|browser_(?:type|press|scroll|upload_file|select|close|wait))$"
-)
 _UNSOURCED_TEXT = (
-    "Your answer states specifics about the outside world ({examples}) but you opened no "
-    "source in this turn. Before sending it, look each one up (find_papers for papers, "
-    "web_search, web_fetch, kb_search) and keep only what a page you opened says, or tell "
-    "the user plainly which claims you have not verified. Never call a claim verified or "
-    "confirmed unless you can name the page you opened for it. If they all came from "
-    "sources opened earlier in this conversation, say which."
+    "I could not match these details to the sources read this turn, {examples}. "
+    "Check each against the original passage or paper record. Respect the user's source limits. "
+    "Only if external research is permitted, use find_papers or cite_paper for papers and "
+    "web_fetch for public pages. Keep private details out of searches. Check the exact DOI, "
+    "authors, year, metric and units. Disclose retractions. If you lack evidence, withdraw the "
+    "claim or say plainly what remains unverified. Describe a search snippet only as a lead."
 )
 
 _WRAP_UP_TEXT = (
@@ -284,6 +267,7 @@ class TurnEngine:
         # save. The builder turns this on when there is a store AND saving is enabled.
         self.memory_enabled = False
         self._turn_tools: set[str] = set()
+        self._evidence = ResearchEvidence()
         # Set by the surface when an automation started the turn, or a plan was approved.
         self.turn_scheduled = False
         self._turn_planned = False
@@ -959,7 +943,9 @@ class TurnEngine:
                         "status": "missing_artifact", "iterations": iterations, "time_saved": self._close_turn(),
                     })
                     return
-                failing = {} if self._checks_nudged else self._failing_artifact_links(turn.text or "")
+                failing = {}
+                if not self._checks_nudged and "artifact:" in (turn.text or ""):
+                    failing = await asyncio.to_thread(self._failing_artifact_links, turn.text)
                 if failing and iterations < self.max_iterations:
                     # "ALL CONFLICTS FIXED" went out over a file still full of TBDs, after
                     # the model renamed them to dodge the write-time check (2026-10-25).
@@ -978,8 +964,8 @@ class TurnEngine:
                         "text": "Mimi called a file ready that still has gaps — asked it to fix or say so.",
                     })
                     continue
-                unsourced = [] if self._facts_nudged else self._unsourced_facts(turn.text or "")
-                if unsourced and iterations < self.max_iterations:
+                unsourced = self._evidence.unmatched(turn.text or "")
+                if unsourced and not self._facts_nudged and iterations < self.max_iterations:
                     # The system prompt already forbids facts nobody looked up; Werewolf
                     # recited journal policies and odds anyway with zero searches, and its
                     # apology claimed a source it never opened (2026-10-25). A prompt rule
@@ -995,9 +981,14 @@ class TurnEngine:
                     })
                     yield Event(EventType.NOTICE, {
                         "kind": "unsourced_facts",
-                        "text": "Mimi stated facts without checking a source — asked it to verify.",
+                        "text": "Mimi is checking claims against the sources it read.",
                     })
                     continue
+                if unsourced:
+                    # Preserve the warning on reload, outside the assistant's own answer.
+                    warning = "Mimi could not verify these details from this turn’s sources. " + ", ".join(unsourced)
+                    self._append_notice("source_warning", warning)
+                    yield Event(EventType.NOTICE, {"kind": "source_warning", "text": warning})
                 yield Event(
                     EventType.TURN_END,
                     {**{"status": "completed", "iterations": iterations}, "time_saved": self._close_turn()},
@@ -2081,6 +2072,8 @@ class TurnEngine:
         if isinstance(result, dict) and "_images" in result:
             self._pending_images.extend(str(p) for p in result.get("_images") or [])
             result = {k: v for k, v in result.items() if k != "_images"}
+        if status == "ok":
+            self._evidence.observe(tool_call.name, result)
         message = _tool_result_message(tool_call, result, self.spill)
         if display:
             message["_display"] = display
@@ -2189,20 +2182,8 @@ class TurnEngine:
                 failing[link] = report["issues"]
         return failing
 
-    def _unsourced_facts(self, text: str) -> list[str]:
-        """Outside-world specifics in a reply from a turn that opened no source."""
-        # ponytail: a turn that read only the user's own file still counts as sourced; a
-        # claim-by-claim check would need a model call per reply.
-        if any(not _NOT_A_SOURCE.search(name) for name in self._turn_tools):
-            return []
-        found: list[str] = []
-        for match in _OUTSIDE_FACT.finditer(text):
-            fact = match.group(0).rstrip(".,;:")
-            if fact.lower() not in (f.lower() for f in found):
-                found.append(fact)
-        return found[:3]
-
     def _begin_turn(self) -> None:
+        self._evidence = ResearchEvidence()
         self._links_checked = False
         self._checks_nudged = False
         self._facts_nudged = False

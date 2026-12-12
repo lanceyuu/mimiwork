@@ -10,9 +10,9 @@ import type { Attachment, Item } from "./types";
 
 const STEERING_NOTICES: Record<string, string> = {
   wrap_up: "Almost out of steps — asked Mimi to wrap up.",
-  missing_link: "Mimi linked a file it hadn't saved — asked it to save it.",
+  missing_link: "Mimi is checking a link to a missing file.",
   failed_check: "Mimi called a file ready that still has gaps — asked it to fix or say so.",
-  unsourced_facts: "Mimi stated facts without checking a source — asked it to verify.",
+  unsourced_facts: "Mimi is checking claims against the sources it read.",
   repetition: "Mimi seems to be looping — nudging it to change course.",
   checkpoint: "Asked Mimi whether the work is already done.",
   degenerate: "Mimi's reply broke down — asked it to redo the step.",
@@ -92,7 +92,7 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
       // reload exactly like the live view rendered them. An error notice is retriable —
       // the Transcript only offers the button when it's the transcript tail.
       items.push(
-        m.kind === "interrupted"
+        m.kind === "interrupted" || m.kind === "source_warning"
           ? { kind: "notice", tone: "warn", text: m.text || "Interrupted." }
           : m.kind === "model_switch"
             ? { kind: "notice", tone: "info", text: m.text || "Model switched" }

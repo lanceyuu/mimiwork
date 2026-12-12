@@ -105,7 +105,10 @@ const SUGGESTIONS = [
 ];
 
 // Tools whose success means a new/changed file should show up under Artifacts right away.
-const FILE_WRITE_TOOLS = new Set(["write_file", "apply_patch", "apply_unified_diff", "replace_in_file"]);
+const FILE_WRITE_TOOLS = new Set([
+  "write_file", "apply_patch", "apply_unified_diff", "replace_in_file",
+  "write_presentation", "edit_presentation", "write_workbook", "edit_workbook",
+]);
 
 // Models sometimes pass todo items as bare strings instead of {content, status} objects (the
 // backend tool normalizes them the same way; the GUI reads the raw proposal args, so mirror it).
@@ -1035,8 +1038,9 @@ export function App() {
           setItems((p) => [...p, { kind: "notice", tone: "info", text: d.text || "Context compacted" }]);
           break;
         case "notice":
-          // Transient engine line (model retry, wrap-up nudge): informational, not an error.
-          setItems((p) => [...p, { kind: "notice", tone: "info", text: d.text || "" }]);
+          setItems((p) => [...p, {
+            kind: "notice", tone: d.kind === "source_warning" ? "warn" : "info", text: d.text || "",
+          }]);
           break;
         case "interrupted":
           flushPartialStream();

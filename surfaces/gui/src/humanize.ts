@@ -46,7 +46,15 @@ export interface HumanLine {
 }
 
 const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
-const baseName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
+const baseName = (p: string) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+
+function officeAction(name: string, a: any): HumanLine | undefined {
+  const obj = baseName(String(a.path ?? ""));
+  if (name === "recalculate_workbook") return { pre: tr("Check formulas") + " ", obj };
+  if (name === "edit_presentation" || name === "edit_workbook") {
+    return { pre: tr(a.source ? "Save a revised copy" : "Edit workbook") + " ", obj };
+  }
+}
 
 // send_message targets are "platform:chat" or "platform:chat:thread" — show the platform
 // by name and the last human-ish segment of the chat id.
@@ -69,7 +77,7 @@ const agentName = (a: any) => AGENT_NAMES[String(a?.agent ?? "")] || String(a?.a
 
 export function humanizeTool(name: string, args: any): HumanLine {
   const a = args && typeof args === "object" ? args : {};
-  const control = controlAction(name, a);
+  const control = controlAction(name, a) ?? officeAction(name, a);
   if (control) return control;
   switch (name) {
     case "run_shell": {
@@ -170,7 +178,7 @@ export function humanizeTool(name: string, args: any): HumanLine {
 // run_shell leads with the model's own description ("Run a command — fetch stock data").
 export function humanizeApprovalTitle(name: string, args: any): HumanLine {
   const a = args && typeof args === "object" ? args : {};
-  const control = controlAction(name, a);
+  const control = controlAction(name, a) ?? officeAction(name, a);
   if (control) return control;
   switch (name) {
     case "write_file":

@@ -37,6 +37,7 @@ WRITE_PATH_ARGUMENTS = {
     "write_workbook": "path",
     "edit_workbook": "path",
     "write_presentation": "path",
+    "edit_presentation": "path",
     "edit_image": "output",
     "annotate_image": "output",
     "combine_images": "output",

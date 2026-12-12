@@ -167,6 +167,8 @@ def estimate_call(tool: str, args: Optional[dict], result: Any) -> tuple[str, fl
         return "Reading", max(units, 1.0) * MIN_PER_PAGE_READ
 
     # ── decks ──
+    if name == "edit_presentation":
+        return "Decks", max(_len(args.get("edits")), 1) * MIN_PER_EDIT
     if name == "write_presentation":
         slides = args.get("slides")
         count = _num(res.get("slides_written")) or _len(slides)
@@ -185,7 +187,7 @@ def estimate_call(tool: str, args: Optional[dict], result: Any) -> tuple[str, fl
                 rows += _len(sheet.get("rows"))
         sheets = max(_len(args.get("sheets")), 1)
         return "Spreadsheets", sheets * MIN_PER_SHEET + (rows / 100.0) * MIN_PER_100_ROWS
-    if name in ("read_workbook", "inspect_data"):
+    if name in ("read_workbook", "recalculate_workbook", "inspect_data"):
         return "Reading", 3.0  # opening a dataset and working out what's in it
 
     # ── analysis ──

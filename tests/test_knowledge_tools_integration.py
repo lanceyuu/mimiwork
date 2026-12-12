@@ -35,8 +35,10 @@ EXPECTED_TOOLS = {
     "read_workbook",
     "write_workbook",
     "edit_workbook",
+    "recalculate_workbook",
     "read_presentation",
     "write_presentation",
+    "edit_presentation",
     "inspect_data",
     "run_python",
     "reset_python",
@@ -112,6 +114,7 @@ def test_read_only_tools_do_not_demand_approval(registry):
     for name in (
         "read_document",
         "read_workbook",
+        "recalculate_workbook",
         "read_presentation",
         "inspect_data",
         "read_pdf",

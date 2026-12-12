@@ -39,7 +39,7 @@ def pending_slide_brief(messages):
         # load, accept supplied context rather than a model-invented audience.
         history = messages[: i + 1]
         if any(
-            tc.get("function", {}).get("name") in {"ask_user", "write_presentation"}
+            tc.get("function", {}).get("name") in {"ask_user", "write_presentation", "edit_presentation"}
             for m in history
             for tc in m.get("tool_calls", [])
         ):

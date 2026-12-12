@@ -2307,6 +2307,7 @@ class SessionManager:
             # changes nothing, but its file belongs among the session's files
             "check_references",
             "write_presentation",
+            "edit_presentation",
             "write_workbook",
             "edit_workbook",
             "annotate_image",

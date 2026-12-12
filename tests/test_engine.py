@@ -571,3 +571,34 @@ def test_listing_a_folder_cannot_substantiate_a_journal_policy(tmp_path):
     events = _collect(engine, "check which journals accept registered reports")
     assert any(e.type == EventType.TOOL_FINISHED and e.data["status"] == "ok" for e in events)
     assert any(e.type == EventType.NOTICE and e.data["kind"] == "unsourced_facts" for e in events)
+
+
+def test_an_irrelevant_read_does_not_clear_a_citation_and_an_unresolved_warning_survives_reload(tmp_path):
+    (tmp_path / "source.txt").write_text("The abstract limit is 200 words.")
+    turns = [
+        _tool_turn("read_file", {"path": "source.txt"}),
+        _text_turn("The acceptance rate is 18%."),
+        _text_turn("The acceptance rate is 18%."),
+    ]
+    engine, _ = _engine(tmp_path, turns)
+    events = _collect(engine, "Read this file only.")
+    notices = [e.data for e in events if e.type == EventType.NOTICE]
+    assert [n["kind"] for n in notices] == ["unsourced_facts", "source_warning"]
+    assert "18%" in notices[-1]["text"]
+    assert engine.messages[-1]["kind"] == "source_warning"
+    assert all(m["role"] != "notice" for m in engine._outbound_messages())
+
+
+def test_retry_can_substantiate_a_specific_claim_and_the_next_task_starts_fresh(tmp_path):
+    (tmp_path / "facts.txt").write_text("The acceptance rate is 18%.")
+    turns = [
+        _text_turn("The acceptance rate is 18%."),
+        _tool_turn("read_file", {"path": "facts.txt"}),
+        _text_turn("The acceptance rate is 18%."),
+        _text_turn("The acceptance rate is 18%."),
+        _text_turn("That number is unverified for the other journal."),
+    ]
+    engine, _ = _engine(tmp_path, turns)
+    for question in ("Check this journal.", "Now check the other journal."):
+        events = _collect(engine, question)
+        assert [e.data["kind"] for e in events if e.type == EventType.NOTICE] == ["unsourced_facts"]

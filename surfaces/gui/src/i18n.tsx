@@ -28,6 +28,16 @@ export const LANGS: { value: Lang; label: string }[] = [
 
 // [zh, no, fr, es, ja, ar, de, pt] — en is the key itself.
 const D: Record<string, string[]> = {
+  "Save a revised copy": ["另存修订副本", "Lagre en revidert kopi", "Enregistrer une copie révisée", "Guardar una copia revisada", "修正版を別名で保存", "حفظ نسخة منقحة", "Überarbeitete Kopie speichern", "Salvar uma cópia revisada"],
+  "Edit workbook": ["编辑工作簿", "Rediger arbeidsbok", "Modifier le classeur", "Editar libro", "ブックを編集", "تعديل المصنف", "Arbeitsmappe bearbeiten", "Editar pasta de trabalho"],
+  "Check formulas": ["检查公式", "Kontroller formler", "Vérifier les formules", "Comprobar fórmulas", "数式を確認", "التحقق من الصيغ", "Formeln prüfen", "Verificar fórmulas"],
+  "Original file": ["原始文件", "Originalfil", "Fichier d’origine", "Archivo original", "元のファイル", "الملف الأصلي", "Originaldatei", "Arquivo original"],
+  "New copy": ["新副本", "Ny kopi", "Nouvelle copie", "Nueva copia", "新しいコピー", "نسخة جديدة", "Neue Kopie", "Nova cópia"],
+  "Slide": ["幻灯片", "Lysbilde", "Diapositive", "Diapositiva", "スライド", "شريحة", "Folie", "Slide"],
+  "Speaker notes": ["演讲者备注", "Foredragsnotater", "Notes du présentateur", "Notas del presentador", "発表者ノート", "ملاحظات المتحدث", "Vortragsnotizen", "Anotações do apresentador"],
+  "Table cells": ["表格单元格", "Tabellceller", "Cellules du tableau", "Celdas de la tabla", "表のセル", "خلايا الجدول", "Tabellenzellen", "Células da tabela"],
+  "All matches": ["全部匹配项", "Alle treff", "Toutes les occurrences", "Todas las coincidencias", "すべての一致", "كل التطابقات", "Alle Treffer", "Todas as ocorrências"],
+  "Changes the original file": ["将修改原始文件", "Endrer originalfilen", "Modifie le fichier d’origine", "Modifica el archivo original", "元のファイルを変更します", "يعدل الملف الأصلي", "Ändert die Originaldatei", "Altera o arquivo original"],
   "Mimi style": ["Mimi 外观", "Mimi-utseende", "Apparence de Mimi", "Estilo Mimi", "Mimiスタイル", "نمط Mimi", "Mimi-Stil", "Estilo Mimi"],
   "Classic Mimi": ["经典 Mimi", "Klassisk Mimi", "Mimi classique", "Mimi clásico", "クラシックMimi", "Mimi الكلاسيكي", "Klassisches Mimi", "Mimi clássico"],
   "Teal Mimi": ["青绿 Mimi", "Turkis Mimi", "Mimi turquoise", "Mimi verde azulado", "ティールMimi", "Mimi تركوازي", "Blaugrün Mimi", "Mimi verde-azulado"],

@@ -69,6 +69,13 @@ describe("itemsFromMessages notices", () => {
   });
 });
 
+it("keeps an unresolved source warning with the answer after reopening the chat", () => {
+  const text = "Mimi could not match the acceptance rate to a source.";
+  expect(itemsFromMessages([{ role: "notice", kind: "source_warning", text }] as any)).toEqual([
+    { kind: "notice", tone: "warn", text },
+  ]);
+});
+
 describe("itemsFromMessages model switch", () => {
   it("replays the persisted model_switch marker as an info notice", () => {
     const items = itemsFromMessages([
@@ -138,7 +145,7 @@ describe("itemsFromMessages engine prompts", () => {
     ] as any);
     expect(items.filter((i) => i.kind === "user")).toHaveLength(1);
     expect(items[items.length - 1]).toEqual({
-      kind: "notice", tone: "info", text: "Mimi linked a file it hadn't saved — asked it to save it.",
+      kind: "notice", tone: "info", text: "Mimi is checking a link to a missing file.",
     });
   });
 
@@ -151,7 +158,7 @@ describe("itemsFromMessages engine prompts", () => {
     ] as any);
     expect(items.filter((i) => i.kind === "user")).toHaveLength(1);
     expect(items.slice(-2).map((i: any) => i.text)).toEqual([
-      "Mimi stated facts without checking a source — asked it to verify.",
+      "Mimi is checking claims against the sources it read.",
       "Mimi seems to be looping — nudging it to change course.",
     ]);
   });

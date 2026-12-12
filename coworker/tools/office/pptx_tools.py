@@ -1,4 +1,4 @@
-"""PowerPoint decks — read and write .pptx deliverables.
+"""PowerPoint decks — read, edit and write .pptx deliverables.
 
 Slides are written from a small IR for the same reason Word is: the model produces
 structured JSON reliably and OOXML not at all. The IR deliberately offers more than
@@ -12,8 +12,7 @@ Speaker notes are a first-class field, not an afterthought. A deck handed over w
 is not a finished deliverable — the person presenting it has to reconstruct the argument from
 bullet fragments.
 
-``read_presentation`` returns per-slide title, bullets, and notes so an existing deck can be
-revised rather than regenerated from scratch.
+``read_presentation`` supplies the exact text to revise with ``edit_presentation``.
 """
 
 from __future__ import annotations
@@ -32,6 +31,7 @@ from . import deck_render, deck_theme
 from ._common import MAX_TEXT_CHARS, clip, decorate, guard, require
 from .paths import PathError, context_roots, display_path, resolve_read, resolve_write
 from .pdf_tools import MAX_PAGE_PICTURES, render_pages
+from .pptx_edit import edit_copy
 
 _PICTURE_TYPES = (".png", ".jpg", ".jpeg")
 _NO_RENDERER = (
@@ -210,7 +210,8 @@ _WRITE_SCHEMA = {
     "function": {
         "name": "write_presentation",
         "description": (
-            "Write an editable PowerPoint (.pptx) from structured slides. A new deck uses "
+            "Create PowerPoint slides. Use edit_presentation to revise text in an existing deck "
+            "while preserving tables and figures. A new deck uses "
             "the QualiTaTi theme. Use the audience, purpose and constraints from the brief "
             "to choose the sequence and layouts. Include useful speaker notes. Resolve "
             "layout_warnings by reflowing or splitting slides. Pass a supplied template to "
@@ -271,6 +272,7 @@ _READ_SCHEMA = {
         "description": (
             "Read a PowerPoint (.pptx) deck as numbered slides with their titles, bullet text, "
             "speaker notes and native tables with rows of cell text, including grouped tables. "
+            "For edit_presentation use the slide index plus one. "
             "Pass show_slides to inspect the design and figures on chosen slides. Read-only."
         ),
         "parameters": {
@@ -284,6 +286,47 @@ _READ_SCHEMA = {
                 },
             },
             "required": ["path"],
+        },
+    },
+}
+
+
+_EDIT_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "edit_presentation",
+        "description": (
+            "Revise exact text in a new copy of an existing PowerPoint while preserving native "
+            "tables, images, fonts, notes and layouts. Read the original with read_presentation. "
+            "Edits run in order, within one line at a time. Check wrapping on the changed slides "
+            "with read_presentation and show_slides."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "New .pptx destination. Must not already exist."},
+                "source": {"type": "string", "description": "Existing .pptx to copy."},
+                "edits": {
+                    "type": "array", "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "slide": {"type": "integer", "minimum": 1, "description": "Slide number, index plus one."},
+                            "scope": {
+                                "type": "string", "enum": ["slide", "table", "notes"],
+                                "description": "Default slide includes text and tables. Use table for cells only, notes for speaker notes.",
+                            },
+                            "old": {"type": "string", "minLength": 1, "description": "Exact text, case sensitive."},
+                            "new": {"type": "string", "description": "Replacement text."},
+                            "occurrence": {"type": "integer", "minimum": 1, "description": "Which match in document order, starting at 1."},
+                            "all_matches": {"type": "boolean", "description": "Replace every match in this scope. Default false."},
+                        },
+                        "required": ["slide", "old", "new"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["path", "source", "edits"],
         },
     },
 }
@@ -316,6 +359,13 @@ def pptx_tools(context: Any) -> list:
     most = 4
     # Per deck: the request it was last looked at in, and how many times in that request.
     looks: dict[Path, tuple[int, int]] = {}
+
+    @guard
+    def edit_presentation(path: str, source: str, edits: list) -> dict[str, Any]:
+        target = resolve_write(path, roots)
+        result = edit_copy(resolve_read(source, roots), target, edits)
+        result["path"] = display_path(target, roots)
+        return deliverable_check.attach(result, target)
 
     @guard
     def write_presentation(
@@ -364,7 +414,7 @@ def pptx_tools(context: Any) -> list:
                 # Passing reader output straight back to the layout renderer would drop every table.
                 raise ValueError(
                     f"Slide {offset + 1} contains a table this layout tool cannot recreate. "
-                    "Keep the original slides and edit a copy with a tool that preserves tables."
+                    "Use edit_presentation to change text in a copy of the original deck."
                 )
 
             def _picture(rel: str) -> str:
@@ -552,4 +602,11 @@ def pptx_tools(context: Any) -> list:
             capabilities=["write"],
         ),
         decorate(read_presentation, name="read_presentation", schema=_READ_SCHEMA),
+        decorate(
+            edit_presentation,
+            name="edit_presentation",
+            schema=_EDIT_SCHEMA,
+            risk="medium",
+            capabilities=["write"],
+        ),
     ]

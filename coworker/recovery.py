@@ -34,6 +34,7 @@ _DIRECT_TARGETS: dict[str, tuple[str, ...]] = {
     "edit_document": ("path",),
     "revise_document": ("path",),
     "write_presentation": ("path",),
+    "edit_presentation": ("path",),
     "write_workbook": ("path",),
     "edit_workbook": ("path",),
     "edit_image": ("output",),

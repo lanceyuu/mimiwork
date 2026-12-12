@@ -20,6 +20,29 @@ const sendApproval = (extra: Partial<ApprovalItem> = {}): ApprovalItem => ({
 
 afterEach(cleanup);
 
+describe("Office revisions", () => {
+  it("shows which copy receives a change and where the words will change", () => {
+    render(<ApprovalCard onApprove={vi.fn()} item={sendApproval({
+      name: "edit_presentation", category: "office",
+      args: { source: "given/Quiz.pptx", path: "out/Quiz.pptx",
+        edits: [{ slide: 2, scope: "notes", old: "5%", new: "1%", all_matches: true }] },
+    })} />);
+    expect(screen.getByText("given/Quiz.pptx")).toBeTruthy();
+    expect(screen.getByText("out/Quiz.pptx")).toBeTruthy();
+    expect(screen.getByText(/Slide 2, Speaker notes, All matches.*5%.*1%/)).toBeTruthy();
+    expect(screen.queryByText(/Changes the original/)).toBeNull();
+  });
+
+  it("identifies in-place workbook edits before approval", () => {
+    render(<ApprovalCard onApprove={vi.fn()} item={sendApproval({
+      name: "edit_workbook", category: "office",
+      args: { path: "Survey.xlsx", sheet: "Totals", cells: [{ cell: "C6", value: "=SUM(C2:C5)" }] },
+    })} />);
+    expect(screen.getByText(/Changes the original file/)).toBeTruthy();
+    expect(screen.getByText(/Totals!C6.*SUM/)).toBeTruthy();
+  });
+});
+
 describe("Computer and browser proposals", () => {
   it("uses a single confirmation even if a stale automation supplied a standing target", () => {
     const onApprove = vi.fn();

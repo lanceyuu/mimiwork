@@ -28,7 +28,7 @@ TEXT_SUFFIXES = {".md", ".txt", ".html", ".htm", ".csv", ".json", ".rst"}
 CHECKED_SUFFIXES = TEXT_SUFFIXES | {".docx", ".pptx", ".xlsx"}
 
 
-def check(path: str | Path) -> dict[str, Any]:
+def check(path: str | Path, *, calculation: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return ``{"ok": bool, "issues": [..]}`` for a freshly written deliverable."""
     target = Path(path)
     issues: list[str] = []
@@ -44,7 +44,7 @@ def check(path: str | Path) -> dict[str, Any]:
         elif suffix == ".pptx":
             text, structural = _pptx(target)
         elif suffix == ".xlsx":
-            text, structural = _xlsx(target)
+            text, structural = _xlsx(target, calculation)
         elif suffix in TEXT_SUFFIXES:
             text = target.read_text(encoding="utf-8", errors="replace")
             structural = [] if text.strip() else ["the file has no text content"]
@@ -98,11 +98,15 @@ def _docx(target: Path) -> tuple[str, list[str]]:
 
 def _pptx(target: Path) -> tuple[str, list[str]]:
     pptx = _need("pptx")
+    from .tools.office.pptx_tools import _leaf_shapes
+
     deck = pptx.Presentation(str(target))
     slides = list(deck.slides)
     chunks: list[str] = []
     for slide in slides:
-        for shape in slide.shapes:
+        for shape in _leaf_shapes(slide.shapes):
+            if shape.has_table:
+                chunks.extend(cell.text for cell in shape.table.iter_cells() if cell.text.strip())
             if getattr(shape, "has_text_frame", False) and shape.text_frame.text.strip():
                 chunks.append(shape.text_frame.text)
     issues: list[str] = []
@@ -135,27 +139,46 @@ def _default_style(deck: Any) -> bool:
     return (theme.bg, theme.ink) == (deck_theme.QUALITATI.bg, deck_theme.QUALITATI.ink)
 
 
-def _xlsx(target: Path) -> tuple[str, list[str]]:
+def _xlsx(target: Path, calculation: dict[str, Any] | None) -> tuple[str, list[str]]:
     openpyxl = _need("openpyxl")
     book = openpyxl.load_workbook(str(target), read_only=True, data_only=False)
     chunks: list[str] = []
-    filled = 0
-    for ws in book.worksheets:
-        for row in ws.iter_rows(values_only=True):
-            for value in row:
-                if value is None or str(value).strip() == "":
-                    continue
-                filled += 1
-                if isinstance(value, str):
-                    chunks.append(value)
-    book.close()
-    issues = ["the workbook has no filled cells"] if filled == 0 else []
+    issues: list[str] = []
+    filled = formulas = False
+    try:
+        for ws in book.worksheets:
+            ws.reset_dimensions()
+            for row in ws.iter_rows():
+                for cell in row:
+                    value = cell.value
+                    if value is None or str(value).strip() == "":
+                        continue
+                    filled = True
+                    if cell.data_type == "f":
+                        formulas = True
+                    elif cell.data_type == "e" and len(issues) < 10:
+                        issues.append(f"{ws.title}!{cell.coordinate} contains {value}")
+                    elif isinstance(value, str):
+                        chunks.append(value)
+    finally:
+        book.close()
+    if not filled:
+        issues.append("the workbook has no filled cells")
+    if formulas:
+        if calculation is None:
+            from .tools.office.workbook_calc import recalculate
+
+            calculation = recalculate(target)
+        if calculation["status"] != "ok":
+            issues.extend(calculation["issues"][:10] or ["Some formulas could not be checked."])
     return "\n".join(chunks), issues
 
 
-def attach(result: dict[str, Any], target: str | Path) -> dict[str, Any]:
+def attach(
+    result: dict[str, Any], target: str | Path, *, calculation: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Add ``verification`` to a write-tool result when the check finds issues."""
-    report = check(target)
+    report = check(target, calculation=calculation)
     if not report["ok"]:
         result["verification"] = {
             "ok": False,
