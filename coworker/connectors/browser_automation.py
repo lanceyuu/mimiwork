@@ -261,7 +261,7 @@ class BrowserController:
                         return {"error": "This browser was closed."}
                     self._active = asyncio.current_task()
                     try:
-                        return await fn()
+                        return await fn(generation)
                     finally:
                         self._active = None
 
@@ -383,7 +383,7 @@ class BrowserController:
         self._thread.join(timeout=1)
 
     def call(self, action: str, fn: Callable) -> dict[str, Any]:
-        async def run():
+        async def run(generation):
             if action == "open_url":
                 try:
                     await self._open()
@@ -404,6 +404,10 @@ class BrowserController:
                     if action in {"click", "type", "select", "press", "scroll", "upload_file"}:
                         if self._observed_url != page.url:
                             raise ValueError("The page changed. Take a new snapshot before acting.")
+                # When a check and cancellation finish together, wait_for can
+                # return the result. Closing still invalidates this queued action.
+                if self._disposed or self._generation != generation:
+                    raise asyncio.CancelledError
                 result = await fn(page)
                 current = self._page
                 if action != "tabs" and current is not None and not current.is_closed():

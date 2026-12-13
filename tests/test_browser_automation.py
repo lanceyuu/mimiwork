@@ -281,6 +281,43 @@ def test_chromium_checks_the_destination_of_a_redirect_before_connecting(offline
     assert "https://elsewhere.invalid/" in checked
 
 
+def test_close_during_an_address_check_never_dispatches_the_pending_action(monkeypatch):
+    import threading
+
+    browser = web.BrowserController()
+    checking = threading.Event()
+    page = Mock(url="https://test.invalid/")
+    page.is_closed.return_value = False
+    page.title = AsyncMock(return_value="Test")
+
+    async def open_page():
+        browser._page = page
+
+    async def finishing_check(_url):
+        checking.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            # wait_for can return a finished result on the same tick as cancellation.
+            return None
+
+    monkeypatch.setattr(browser, "_open", open_page)
+    monkeypatch.setattr(web, "_check", finishing_check)
+    action = AsyncMock(return_value={"ok": True})
+    result = {}
+    try:
+        assert browser.call("open_url", AsyncMock(return_value={"ok": True}))["ok"]
+        worker = threading.Thread(target=lambda: result.update(browser.call("click", action)))
+        worker.start()
+        assert checking.wait(timeout=2)
+        assert browser.close()["ok"]
+        worker.join(timeout=2)
+        action.assert_not_awaited()
+        assert "error" in result and not browser.state()["open"]
+    finally:
+        browser.shutdown()
+
+
 def test_close_cancels_an_inflight_browser_wait_and_does_not_restart_the_window(offline_chromium):
     import threading
     import time
