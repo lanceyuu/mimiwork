@@ -200,3 +200,36 @@ test("a narrow window shows partial results and reuses an input without running 
   const area = page.getByTestId("agent-system-page");
   expect(await area.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
 });
+
+test("the pattern gallery stays readable and expands without creating a team", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("nav-agents").click();
+  const pattern = page.getByTestId("agent-pattern-parallel");
+  await pattern.scrollIntoViewIfNeeded();
+  await expect(pattern.locator(".ag-node")).toHaveCount(5);
+  await expect.poll(async () => (await pattern.locator(".ag-node").first().boundingBox())?.width).toBeGreaterThan(135);
+  await pattern.locator("..").screenshot({ path: testInfo.outputPath("parallel.png") });
+  await page.getByRole("button", { name: "Enlarge Parallel work" }).click();
+  const enlarged = page.getByRole("dialog", { name: "Parallel work" });
+  await expect(enlarged).toBeVisible();
+  await expect.poll(async () => (await enlarged.locator(".ag-node").first().boundingBox())?.width).toBeGreaterThan(215);
+  await enlarged.screenshot({path: testInfo.outputPath("expanded.png")});
+  await page.keyboard.press("Escape");
+  await expect(enlarged).not.toBeVisible();
+  for (const id of ["reflection", "human_review"]) {
+    const diagram = page.getByTestId(`agent-pattern-${id}`);
+    const loop = diagram.locator(".ag-edge-loop .react-flow__edge-text");
+    await expect(loop).toHaveText("revise, up to 3 times");
+    await expect.poll(() => diagram.evaluate((el) => {
+      const label = el.querySelector(".ag-edge-loop .react-flow__edge-text")!.getBoundingClientRect();
+      const nodes = [...el.querySelectorAll(".ag-node")];
+      return label.bottom < el.getBoundingClientRect().bottom &&
+        nodes.every((node) => node.getBoundingClientRect().bottom < label.top);
+    })).toBe(true);
+  }
+  await page.setViewportSize({width: 860, height: 740});
+  await expect(pattern).toBeVisible();
+  await expect.poll(async () => pattern.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await expect(page.getByTestId("agent-system-title")).toHaveCount(0);
+});

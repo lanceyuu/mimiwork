@@ -130,6 +130,9 @@ function AgentNodeCard({ data, selected }: NodeProps<FlowNode>) {
         </div>
       )}
       <Handle type="source" position={Position.Right} />
+      {/* Keep the return path below the nodes, clear of the forward arrow and its label. */}
+      <Handle type="source" id="loop-out" position={Position.Bottom} isConnectable={false} style={{ visibility: "hidden" }} />
+      <Handle type="target" id="loop-in" position={Position.Bottom} isConnectable={false} style={{ visibility: "hidden" }} />
     </div>
   );
 }
@@ -139,11 +142,17 @@ const edgeId = (e: AgentEdge) => `${e.from}->${e.to}`;
 
 function toFlowEdge(e: AgentEdge, selected: boolean): Edge {
   const loop = e.max_rounds != null;
-  const text = [e.label, loop ? `up to ${e.max_rounds} times` : ""].filter(Boolean).join(" · ");
+  const text = [e.label, loop ? `up to ${e.max_rounds} ${e.max_rounds === 1 ? "time" : "times"}` : ""].filter(Boolean).join(", ");
   return {
     id: edgeId(e),
     source: e.from,
     target: e.to,
+    ...(loop && {
+      type: "smoothstep" as const,
+      sourceHandle: "loop-out",
+      targetHandle: "loop-in",
+      pathOptions: { offset: 20, borderRadius: 8 },
+    }),
     label: text || undefined,
     selected,
     className: loop ? "ag-edge-loop" : e.kind === "assign" ? "ag-edge-assign" : undefined,
@@ -152,6 +161,10 @@ function toFlowEdge(e: AgentEdge, selected: boolean): Edge {
     markerEnd: { type: MarkerType.ArrowClosed },
   };
 }
+
+const normalFit = { padding: 0.075, maxZoom: 1.55 };
+// fitView measures nodes only. Reserve space below them for the return path at full zoom.
+const loopFit = { ...normalFit, padding: { x: 0.075, top: "14px", bottom: "72px" } } as const;
 
 const toFlowNode = (n: AgentNode): FlowNode => ({ id: n.id, type: "agent", position: n.position, data: { node: n } });
 
@@ -232,7 +245,9 @@ export function AgentCanvas({
   defaultModel = "",
   codingAgents = [],
 }: Props) {
-  const [flowNodes, setFlowNodes] = useState<FlowNode[]>(() => system.nodes.map(toFlowNode));
+  const [flowNodes, setFlowNodes] = useState<FlowNode[]>(() => system.nodes.map((n) => toFlowNode(
+    readOnly ? { ...n, position: { x: n.position.x, y: n.position.y * 0.78 } } : n
+  )));
   const [edges, setEdges] = useState<AgentEdge[]>(system.edges);
   const [entry, setEntry] = useState(system.entry);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -240,6 +255,7 @@ export function AgentCanvas({
 
   const nodes = useMemo(() => flowNodes.map((f) => ({ ...f.data.node, position: f.position })), [flowNodes]);
   const flowEdges = useMemo(() => edges.map((e) => toFlowEdge(e, edgeId(e) === selectedEdge)), [edges, selectedEdge]);
+  const galleryFit = edges.some((e) => e.max_rounds != null) ? loopFit : normalFit;
 
   // Autosave. The timer reads the latest state from a ref the commit effect keeps current,
   // so a burst of edits (typing, dragging) becomes one PATCH.
@@ -247,6 +263,18 @@ export function AgentCanvas({
   const save = useRef(onSave);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const instance = useRef<ReactFlowInstance<FlowNode> | null>(null);
+  const diagram = useRef<HTMLDivElement>(null);
+  // A sidebar toggle or a narrow window can move the preview below its description.
+  useEffect(() => {
+    if (!readOnly || !diagram.current || typeof ResizeObserver === "undefined") return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { void instance.current?.fitView(galleryFit); });
+    });
+    observer.observe(diagram.current);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, [readOnly, galleryFit]);
   useEffect(() => {
     latest.current = { nodes, edges, entry };
     save.current = onSave;
@@ -354,7 +382,7 @@ export function AgentCanvas({
         onPaneClick={() => setSelectedId(null)}
         onInit={(rf) => (instance.current = rf)}
         fitView
-        fitViewOptions={{ padding: readOnly ? 0.08 : 0.25, maxZoom: readOnly ? 0.75 : 1 }}
+        fitViewOptions={readOnly ? galleryFit : { padding: 0.25, maxZoom: 1 }}
         // The default floor (0.5) stops a five-agent pattern shrinking into its gallery card.
         minZoom={readOnly ? 0.05 : 0.2}
         nodesDraggable={!readOnly}
@@ -374,7 +402,10 @@ export function AgentCanvas({
     </ViewCtx.Provider>
   );
 
-  if (readOnly) return <div className="ag-mini">{flow}</div>;
+  if (readOnly) {
+    const ys = flowNodes.map((n) => n.position.y);
+    return <div ref={diagram} className={Math.max(...ys) - Math.min(...ys) > 160 ? "ag-mini branched" : "ag-mini"}>{flow}</div>;
+  }
 
   return (
     <div className="ag-canvas" data-testid="agent-canvas">

@@ -61,6 +61,8 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
   const wishField = useRef<HTMLTextAreaElement>(null);
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState("");
+  const [preview, setPreview] = useState<AgentSystemPattern | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const { items: systems, error: listError, refresh } = useLibraryItems(getAgentSystems, true);
   const { items: patterns, error: patternError, refresh: loadPatterns } = useLibraryItems(getAgentSystemPatterns);
   const [openId, setOpenId] = useState<string | null>(initialOpenId ?? null);
@@ -223,28 +225,50 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
           <div className="dim" style={{ marginBottom: 10, fontSize: 12.5 }}>
             Choose a hotel front desk example to save an editable copy.
           </div>
+          <dialog ref={dialog} className="ag-enlarged" aria-label={preview?.title}
+            onClose={() => setPreview(null)}>
+            {preview && <>
+              <div className="flex items-center justify-between gap-3 p-4">
+                <h2 className="text-lg font-semibold">{preview.title}</h2>
+                <button className="btn" onClick={() => dialog.current?.close()}>{t("Close")}</button>
+              </div>
+              <div className="overflow-auto"><AgentCanvas system={preview.system} readOnly /></div>
+              <div className="flex items-center justify-between gap-3 p-4 flex-wrap">
+                <p className="text-[14px] flex-1 min-w-48">{preview.summary}</p>
+                <button className="btn-primary" disabled={!!adding} onClick={() => {
+                  dialog.current?.close();
+                  void addPattern(preview);
+                }}>{t("Use pattern")}</button>
+              </div>
+            </>}
+          </dialog>
           {[...GROUPS, ...new Set(patterns.map((p) => p.group).filter((g) => !GROUPS.includes(g)))].map((g) => {
             const items = choices.filter((p) => p.group === g);
             if (!items.length) return null;
             return (
               <div key={g} className="ag-gallery-group">
                 <div className="apps-gallery-cat">{g}</div>
-                <div className="grid gap-2.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))" }}>
+                <div className="grid gap-4">
                   {items.map((p) => (
-                    <button
-                      key={p.pattern}
-                      className={CARD + " ag-pattern text-left hover:border-accent"}
-                      data-testid={`agent-pattern-${p.pattern}`}
-                      disabled={!!adding}
-                      onClick={() => void addPattern(p)}
-                    >
-                      <AgentCanvas system={p.system} readOnly />
-                      <div className="p-3 pt-2 flex flex-col gap-1">
-                        <div className="text-[13.5px] font-medium">{p.title}</div>
-                        <div className="text-[12.5px] text-muted">{p.summary}</div>
-                        <div className="text-[11.5px] text-faint">Use when: {p.when}</div>
+                    <article key={p.pattern} className={CARD + " ag-pattern"}>
+                      <div className="ag-pattern-info">
+                        <h3 className="font-semibold text-[17px]">{p.title}</h3>
+                        <p className="text-[14px]">{p.summary}</p>
+                        <p className="text-[13px] text-muted">{p.when}</p>
+                        <div className="flex items-center gap-2 flex-wrap mt-2">
+                          <button className="btn sm" onClick={() => {
+                            setPreview(p);
+                            dialog.current?.showModal();
+                          }} aria-label={`Enlarge ${p.title}`}>{t("Enlarge")}</button>
+                          <button className="btn-primary sm" data-testid={`use-pattern-${p.pattern}`}
+                            onClick={() => void addPattern(p)} disabled={!!adding}>{t("Use pattern")}</button>
+                        </div>
                       </div>
-                    </button>
+                      <button className="ag-diagram" data-testid={`agent-pattern-${p.pattern}`}
+                        aria-label={`Use ${p.title} pattern`} disabled={!!adding} onClick={() => void addPattern(p)}>
+                        <AgentCanvas system={p.system} readOnly />
+                      </button>
+                    </article>
                   ))}
                 </div>
               </div>
@@ -277,7 +301,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   return (
     <main className="flex-1 min-w-0 flex bg-paper">
       <div className="flex-1 min-w-0 overflow-y-auto hairline-scroll">
-        <div className="max-w-4xl mx-auto px-7 py-6">{children}</div>
+        <div className="max-w-[1160px] mx-auto px-5 lg:px-7 py-6">{children}</div>
       </div>
     </main>
   );

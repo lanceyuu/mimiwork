@@ -235,6 +235,8 @@ const D: Record<string, string[]> = {
   "High": ["高", "Høy", "Élevé", "Alto", "高", "مرتفع", "Hoch", "Alto"],
   "Project folder": ["项目文件夹", "Prosjektmappe", "Dossier du projet", "Carpeta del proyecto", "プロジェクトフォルダ", "مجلد المشروع", "Projektordner", "Pasta do projeto"],
   "Starts here": ["从这里开始", "Starter her", "Commence ici", "Empieza aquí", "ここから開始", "يبدأ هنا", "Beginnt hier", "Começa aqui"],
+  "Enlarge": ["放大", "Forstørr", "Agrandir", "Ampliar", "拡大", "تكبير", "Vergrößern", "Ampliar"],
+  "Use pattern": ["使用此模式", "Bruk mønster", "Utiliser ce modèle", "Usar patrón", "このパターンを使う", "استخدام النمط", "Muster verwenden", "Usar padrão"],
   "Activity": ["活动", "Aktivitet", "Activité", "Actividad", "アクティビティ", "النشاط", "Aktivität", "Atividade"],
   "Files": ["文件", "Filer", "Fichiers", "Archivos", "ファイル", "الملفات", "Dateien", "Arquivos"],
   "saved so far": ["累计节省", "spart så langt", "gagnées jusqu'ici", "guardados hasta ahora", "これまでの保存", "تم الحفظ حتى الآن", "bisher gespeichert", "salvos até agora"],

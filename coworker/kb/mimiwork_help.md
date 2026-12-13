@@ -70,7 +70,7 @@ Use "Refresh models" on the Coding agents page to check installed versions, sign
 Account row > "Connectors" > "MCP servers": external tool servers shared by all conversations. "+ Add server" takes pasted JSON (name → config); "Refresh connections" reloads them. Enabled servers' tools load with your next message and follow your permission mode.
 
 ## Agents: what an agent system is
-Sidebar > "Agents". An agent system is a reusable team of agents for a job you do again and again, drawn as a diagram. "Describe what you need" + "Design it with Mimi" opens a conversation that designs one with you; "Start from a pattern" offers nine working examples (Sequence, Routing, Parallel work, Reflection, ReAct, Planning, Tool use, Multi-agent, Human review). A system's page has "Run", "Duplicate", "Export" (saves system.json to Downloads) and "Delete"; click the title to rename it. Mimi links to a system with a link of the form agent:<id>, which opens it in Agents.
+Sidebar > "Agents". An agent system is a reusable team of agents for a job you do again and again, drawn as a diagram. "Describe what you need" + "Design it with Mimi" opens a conversation that designs one with you; "Start from a pattern" offers nine working examples (Sequence, Routing, Parallel work, Reflection, ReAct, Planning, Tool use, Multi-agent, Human review). Use "Enlarge" to inspect the diagram and "Use pattern" to open an editable copy. A system's page has "Run", "Duplicate", "Export" (saves system.json to Downloads) and "Delete"; click the title to rename it. Mimi links to a system with a link of the form agent:<id>, which opens it in Agents.
 
 ## Agents: the kinds of node
 Add nodes from the bar above the canvas:
