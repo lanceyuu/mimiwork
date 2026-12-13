@@ -147,7 +147,8 @@ def test_a_swapped_or_tampered_grant_is_never_used(tmp_path):
     assert store.get(_KEY)["vault_locked"]
 
 
-def test_mac_keychain_declines_ui_and_never_replaces_a_missing_or_locked_key(monkeypatch):
+@pytest.fixture
+def mac_security(monkeypatch):
     sec = SimpleNamespace(
         kSecClass="class",
         kSecClassGenericPassword="password",
@@ -160,18 +161,36 @@ def test_mac_keychain_declines_ui_and_never_replaces_a_missing_or_locked_key(mon
         errSecSuccess=0,
         errSecItemNotFound=-1,
         errSecDuplicateItem=-2,
-        SecItemCopyMatching=Mock(side_effect=[(-1, None), (-3, None), (-1, None), (0, b"a" * 32)]),
+        SecItemCopyMatching=Mock(return_value=(-1, None)),
+        SecKeychainCopyDefault=Mock(return_value=(0, object())),
         SecItemAdd=Mock(return_value=(-2, None)),
     )
     monkeypatch.setitem(sys.modules, "Security", sec)
     data = SimpleNamespace(dataWithBytes_length_=lambda key, size: key)
     monkeypatch.setitem(sys.modules, "Foundation", SimpleNamespace(NSData=data))
+    return sec
+
+
+@pytest.mark.parametrize("status", [-25307, 0])
+def test_mac_never_starts_keychain_setup_without_a_default_keychain(mac_security, status):
+    mac_security.SecKeychainCopyDefault.return_value = (status, None)
+    with pytest.raises(grants.VaultUnavailable, match=grants.UNLOCK_MESSAGE):
+        grants._mac_key(create=True)
+    mac_security.SecKeychainCopyDefault.assert_called_once_with(None)
+    mac_security.SecItemAdd.assert_not_called()
+
+
+def test_mac_keychain_declines_ui_and_never_replaces_a_missing_or_locked_key(mac_security):
+    sec = mac_security
+    sec.SecItemCopyMatching.side_effect = [(-1, None), (-3, None), (-1, None), (0, b"a" * 32)]
     with pytest.raises(grants.VaultUnavailable):
         grants._mac_key(create=False)
     with pytest.raises(grants.VaultUnavailable):
         grants._mac_key(create=True)
     sec.SecItemAdd.assert_not_called()
+    sec.SecKeychainCopyDefault.assert_not_called()
     assert grants._mac_key(create=True) == b"a" * 32
+    sec.SecKeychainCopyDefault.assert_called_once_with(None)
     assert all(call.args[0]["ui"] == "fail" for call in sec.SecItemCopyMatching.call_args_list)
     sec.SecItemAdd.assert_called_once()
     assert sec.SecItemAdd.call_args.args[0]["ui"] == "fail"

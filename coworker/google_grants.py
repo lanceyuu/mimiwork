@@ -39,6 +39,11 @@ def _mac_key(create: bool) -> bytes:
     lookup = {**query, sec.kSecReturnData: True}
     status, data = sec.SecItemCopyMatching(lookup, None)
     if status == sec.errSecItemNotFound and create:
+        # With no default keychain, SecItemAdd can open macOS's keychain
+        # setup dialog even when authentication prompts are disabled.
+        status, keychain = sec.SecKeychainCopyDefault(None)
+        if status != sec.errSecSuccess or keychain is None:
+            raise VaultUnavailable()
         key = os.urandom(32)
         status, _ = sec.SecItemAdd(
             {**query, sec.kSecValueData: NSData.dataWithBytes_length_(key, len(key))}, None
