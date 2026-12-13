@@ -330,3 +330,109 @@ test("Mail opens the email connector to add a second account and reviews local r
   await expect(page.getByTestId("account-" + work)).toHaveCount(0);
   await expect(page.getByTestId("account-" + personal)).toContainText("Default");
 });
+
+async function openAllAccounts(page: Page) {
+  const home = "home@example.com", work = "work+research@example.com";
+  const accounts = [home, work];
+  const saved: string[] = [];
+  const address = (url: string) => new URL(url).searchParams.get("account") || home;
+  const draft = (id: string) => ({
+    id: "shared", thread_key: "", to: "ana@example.com", cc: "", subject: id === home ? "Lunch tomorrow" : "Course schedule",
+    body: id === home ? "See you tomorrow." : "Can we meet on Friday?",
+    answers: "", answers_id: "", reply: false, interrupted: false, updated_at: Math.floor(Date.now() / 1000),
+  });
+  await page.route(/\/v1\/mail\/status(\?.*)?$/, (route) => {
+    const id = address(route.request().url());
+    return route.fulfill({ json: {
+      ok: true, connected: true, address: id, accounts, account_id: id,
+      syncing: false, revision: 1, draft_revision: 1, last_sync: 0, last_error: "", can_archive: true,
+      can_bin: true, has_sent: true, sorting: false, sorting_asked: true,
+    } });
+  });
+  await page.route(/\/v1\/mail\/threads(\?.*)?$/, (route) => {
+    const url = new URL(route.request().url());
+    const threads = url.searchParams.get("tab") === "sent"
+      ? [{ ...MAIL_THREADS[0], unread: false, awaiting_reply: true, key: "sent", to: "Li Chen", subject: "Workshop feedback" }]
+      : MAIL_THREADS;
+    return route.fulfill({ json: { ok: true, threads } });
+  });
+  await page.route(/\/v1\/mail\/drafts(\/shared)?(\?.*)?$/, (route) => {
+    const request = route.request();
+    const id = address(request.url());
+    if (request.method() !== "GET") saved.push(id);
+    return route.fulfill({ json: { ok: true, drafts: [draft(id)], draft: draft(id) } });
+  });
+
+  await openMail(page);
+  await page.getByTestId("mail-account").selectOption("all");
+  const rows = page.getByTestId("mail-row");
+  await expect(rows).toHaveCount(8);
+  return { home, work, saved, rows };
+}
+
+test("All accounts keeps the sender and unsaved edits with their own draft across identical IDs", async ({ page }, testInfo) => {
+  const { home, work, saved, rows } = await openAllAccounts(page);
+  await page.getByTestId("mail-tab-attention").click();
+  await expect(rows).toHaveCount(2);
+  await rows.filter({ hasText: work }).click();
+  await expect(page.getByTestId("mail-open-account")).toHaveText(work);
+  await page.getByTestId("mail-tab-waiting").click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("Li Chen");
+  await page.getByTestId("mail-tab-review").click();
+  await rows.filter({ hasText: work }).click();
+  await expect(page.getByTestId("mail-draft-body")).toHaveValue("Can we meet on Friday?");
+  await page.screenshot({ path: testInfo.outputPath("all-accounts.png") });
+  await page.getByTestId("mail-draft-body").fill("Friday works for us.");
+  await rows.filter({ hasText: home }).click();
+  await expect(page.getByTestId("mail-draft-body")).toHaveValue("See you tomorrow.");
+  await expect.poll(() => saved[0]).toBe(work);
+  await page.getByTestId("mail-send").click();
+  await expect(page.getByTestId("mail-review")).toContainText(home);
+  await page.screenshot({ path: testInfo.outputPath("unified-mail.png") });
+  await page.getByTestId("confirm-cancel").click();
+  await page.getByTestId("mail-new").click();
+  await page.getByTestId("mail-choose-account").getByRole("button", { name: work }).click();
+  await expect(page.getByTestId("mail-open-account")).toHaveText(work);
+  expect(saved.at(-1)).toBe(work);
+});
+
+test("All accounts scopes writing preferences and resets Drive choices when the sender changes", async ({ page }) => {
+  const { home, work, rows } = await openAllAccounts(page);
+  const saved: string[] = [];
+  await page.route(/\/v1\/mail\/writing(\?.*)?$/, (route) => {
+    const request = route.request();
+    const account = new URL(request.url()).searchParams.get("account");
+    if (request.method() === "PUT") saved.push(account ?? "");
+    const style = { tone: account === work ? "Academic" : "Personal", greeting: "", length: "", signoff: "", learn: false };
+    return route.fulfill({ json: { ok: true, styles: { default: style } } });
+  });
+  const sourceRequests: (string | null)[] = [];
+  await page.route(/\/v1\/mail\/sources(\?.*)?$/, (route) => {
+    sourceRequests.push(new URL(route.request().url()).searchParams.get("account"));
+    return route.fulfill({ json: { ok: true, drives: [home, work] } });
+  });
+  await page.getByTestId("mail-tab-review").click();
+  await rows.filter({ hasText: work }).click();
+  await page.getByTestId("mail-sorting").click();
+  await page.getByTestId("mail-writing-toggle").click();
+  const style = page.getByTestId("mail-writing-settings");
+  await expect(style).toContainText(work);
+  await expect(style.getByLabel("Tone")).toHaveValue("Academic");
+  await style.getByLabel("Tone").fill("Concise");
+  await style.getByRole("button", { name: "Save style" }).click();
+  await expect.poll(() => saved).toEqual([work]);
+  await page.getByTestId("mail-settings-close").click();
+  const sources = page.locator(".mail-sources > summary");
+  await sources.click();
+  await page.getByLabel("Drive account").selectOption(work);
+  await rows.filter({ hasText: home }).click();
+  await expect(page.getByTestId("mail-open-account")).toHaveText(home);
+  await expect(page.getByLabel("Drive account")).toHaveCount(0);
+  await sources.click();
+  await expect.poll(() => sourceRequests).toEqual([work, home]);
+  await page.getByTestId("mail-sorting").click();
+  await page.getByTestId("mail-writing-toggle").click();
+  await expect(style).toContainText(home);
+  await expect(style.getByLabel("Tone")).toHaveValue("Personal");
+});

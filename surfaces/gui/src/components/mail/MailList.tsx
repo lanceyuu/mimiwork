@@ -4,12 +4,15 @@ import { Icon } from "../Icon";
 /** One row of the list: a conversation, or a search result. */
 export interface MailRow {
   id: string;
+  account?: string;
   sender: string;
   subject: string;
   date: number;
   unread: boolean;
   count?: number;
   has_attachments?: boolean;
+  draftFile?: string;
+  draftQuestion?: string;
   /** Where a search result sits, shown because it may not be the inbox. */
   folder?: string;
   /** One line on what the conversation is about, written by Mimi when sorting is on. */
@@ -80,9 +83,20 @@ export function MailList({
               <span className="mail-row-date">{formatMailDate(row.date)}</span>
             </span>
             <span className="mail-row-subject" data-no-translate>{row.subject || "—"}</span>
+            {row.draftQuestion && (
+              <span className="mail-row-summary mail-row-question" title={row.draftQuestion}>
+                {t("Mimi asks")}, “<span data-no-translate>{row.draftQuestion}</span>”
+              </span>
+            )}
+            {row.draftFile && (
+              <span className="mail-row-summary" title={row.draftFile}>
+                {t("Attached to draft")}, <span data-no-translate>{row.draftFile}</span>
+              </span>
+            )}
             {row.summary ? (
               <span className="mail-row-summary" data-no-translate data-testid="mail-row-summary">{row.summary}</span>
             ) : null}
+            {row.account && <span className="mail-row-account" data-no-translate title={row.account}>{row.account}</span>}
             {row.folder ? <span className="mail-row-folder">{row.folder}</span> : null}
             {row.error ? <span className="mail-row-error" role="alert">{row.error}</span> : null}
           </button>

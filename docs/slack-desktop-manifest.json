@@ -6,7 +6,7 @@
   "oauth_config": {
     "redirect_urls": ["http://localhost:43851/slack/oauth/callback"],
     "scopes": {
-      "user": ["channels:read", "groups:read", "chat:write", "files:write"]
+      "user": ["channels:read", "groups:read", "chat:write", "files:write", "channels:history", "groups:history"]
     },
     "pkce_enabled": true
   },

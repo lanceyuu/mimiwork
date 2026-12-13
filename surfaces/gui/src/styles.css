@@ -2504,6 +2504,12 @@ ul.help-tip-list { list-style: disc; }
 /* Sorting: the offer made once, the settings, and the one-line summary in the list. */
 .mail-row-summary { font-size: 12px; color: var(--faint); padding-left: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mail-tabs { flex-wrap: wrap; }
+.mail-unified-tabs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px 5px; }
+.mail-unified-tabs .mail-tab { padding: 6px 3px; text-align: left; }
+.mail-unified-tabs .mail-tab.active { color: var(--accent); }
+.mail-unified-hint { padding: 8px 13px; font-size: 12px; color: var(--muted); line-height: 1.4; border-bottom: 1px solid var(--line); }
+.mail-row-account { padding-left: 13px; font-size: 11.5px; color: var(--accent); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mail-selected-account { color: var(--accent); font-size: 12px; margin-bottom: 8px; overflow-wrap: anywhere; }
 .mail-offer { margin: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--accent-soft); font-size: 12.5px; color: var(--ink); }
 .mail-offer p { margin: 0; color: var(--muted); }
 .mail-offer-actions { display: flex; align-items: center; gap: 8px; }
@@ -2564,3 +2570,17 @@ ul.help-tip-list { list-style: disc; }
 .apps-detail .app-stage { min-height: 340px; }
 .apps-detail .app-note { flex: none; }
 .apps-build .apps-wish { min-height: 65px; }
+
+.mail-sources { min-width: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.mail-sources summary, .mail-sources legend { color: var(--ink); font-weight: 500; cursor: pointer; }
+.mail-sources p, .mail-sources fieldset, .mail-source-preview { margin: 8px 0; }
+.mail-source-preview p { max-height: 120px; overflow-y: auto; white-space: pre-wrap; }
+.mail-sources form { display: flex; gap: 5px; margin: 6px 0; }
+.mail-sources form .btn { flex: 0 0 auto; white-space: nowrap; }
+.mail-sources .mail-inline-link { max-width: 100%; text-align: start; white-space: normal; }
+.mail-sources fieldset, .mail-sources .tmpl-input { min-width: 0; width: 100%; }
+.mail-source-results { max-height: 190px; overflow-y: auto; }
+.mail-source-results > :is(button,label) { width: 100%; padding: 6px; border-bottom: 1px solid var(--line); display: block; text-align: left; color: var(--ink); cursor: pointer; }
+.mail-source-results > :is(button,label):hover { background: var(--accent-soft); }
+.mail-source-results small { display: block; color: var(--muted); }
+.mail-source-results input { margin-right: 6px; }

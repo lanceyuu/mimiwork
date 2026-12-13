@@ -3,6 +3,7 @@ import type { MailSettings } from "../../api";
 import { useMailbox } from "./mailbox";
 import { useT } from "../../i18n";
 import { OFFLINE } from "./mailWork";
+import { MailStyleSettings } from "./MailWriting";
 
 const offline = (): MailSettings => ({ ok: false, error: OFFLINE, sorting: false, excluded: [], sort_error: "" });
 
@@ -41,6 +42,7 @@ export function MailSortingSettings({ onChanged, onClose }: { onChanged: () => v
   const { client: { getMailSettings, putMailSettings } } = useMailbox();
   const [settings, setSettings] = useState<MailSettings | null>(null);
   const [senders, setSenders] = useState("");
+  const [writingOpen, setWritingOpen] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
@@ -78,6 +80,13 @@ export function MailSortingSettings({ onChanged, onClose }: { onChanged: () => v
       </div>
       {settings && (
         <>
+          <div>
+            <button type="button" className="mail-inline-link" data-testid="mail-writing-toggle"
+              aria-expanded={writingOpen} onClick={() => setWritingOpen((open) => !open)}>
+              {t(writingOpen ? "Close writing preferences" : "Writing preferences")}
+            </button>
+            {writingOpen && <MailStyleSettings />}
+          </div>
           <label className="mail-settings-switch">
             <input
               type="checkbox"

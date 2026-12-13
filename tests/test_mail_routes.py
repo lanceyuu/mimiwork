@@ -385,3 +385,38 @@ def test_upgrading_a_single_mailbox_preserves_local_drafts_across_default_change
     assert not boxes.get().draft(draft_id)["ok"]
     assert boxes.get(ADDRESS).draft(draft_id)["draft"]["body"] == "Keep these edits."
     boxes.close()
+
+
+def test_writing_preferences_only_use_the_selected_mailbox_and_sent_examples(tmp_path):
+    server = FakeMailServer()
+    server.add("Sent", mail("Test", sender=f"Me <{ADDRESS}>", body="Hi Ben,\nSee you soon!\nThanks,\nMe"))
+    client = _client(tmp_path, server)
+    _sync(client)
+    path = "/v1/mail/writing"
+    assert client.get(path).json() == {"ok": True, "styles": {}}
+    assert not client.put(path, json={"audience": "clients", "style": {"learn": "false"}}).json()["ok"]
+    sent = client.get("/v1/mail/threads", params={"tab": "sent"}).json()["threads"]
+    option = client.post(path + "/examples", json={"keys": [sent[0]["key"]]}).json()
+    assert option["ok"] and option["suggestion"]["signoff"] == "Thanks"
+    assert client.put(path, json={"audience": "clients", "style": option["suggestion"]}).json()["ok"]
+    assert client.get(path).json()["styles"]["clients"]["greeting"] == "Hi"
+    assert not client.get(path, params={"account": "other@example.com"}).json()["ok"]
+
+
+def test_waiting_for_others_skips_messages_sent_to_yourself(tmp_path):
+    server = FakeMailServer()
+    server.add("Sent", mail("A memo", sender=ADDRESS, to=ADDRESS), seen=True)
+    server.add("Sent", mail("A question", sender=ADDRESS, to="Ana <ana@example.com>"), seen=True)
+    client = _client(tmp_path, server)
+    _sync(client)
+    sent = client.get("/v1/mail/threads?tab=sent").json()["threads"]
+    assert {row["subject"]: row["awaiting_reply"] for row in sent} == {"A memo": False, "A question": True}
+
+
+def test_source_picker_reports_account_availability_without_disclosing_credentials(tmp_path):
+    client = _client(tmp_path, FakeMailServer())
+    client.app.state.manager.secrets.put("slack:default", {"bot_token": "private"})
+    lookup = "/v1/mail/sources"
+    assert client.post(lookup, json={"action": "connections"}).json() == {"ok": True, "slack": True, "drives": []}
+    unavailable = client.post(lookup + "?account=gone@example.com", json={"action": "connections"}).json()
+    assert not unavailable["ok"]

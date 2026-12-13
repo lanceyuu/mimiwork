@@ -1,18 +1,21 @@
 // What the reader keeps for a conversation besides its mail: the comments, and the draft
 // of the reply. Both are saved as they are typed.
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { MailSources } from "./MailSourcesPanel";
 import { useMailbox } from "./mailbox";
 import {
   type MailComment,
   type MailDraft,
   type MailDraftFields,
   type MailReply,
+  type MailAudience,
+  type MailWritingOptions,
 } from "../../api";
 
 export const OFFLINE = "Could not reach MimiWork. Try again.";
 const SAVE_AFTER_MS = 600;
 // What a call that never reached the sidecar is taken to have answered.
-const offline = (): MailReply & { draft?: undefined; text?: undefined; note?: undefined } => ({
+const offline = (): MailReply & { draft?: undefined; text?: undefined; note?: undefined; question?: undefined } => ({
   ok: false,
   error: OFFLINE,
 });
@@ -163,8 +166,11 @@ export function useMailDraft(
   const { client: {
     createMailDraft, deleteMailDraft, getMailDraft, sendMailDraft, updateMailDraft, writeMailReply,
   } } = useMailbox();
+  const [sources, setSources] = useState<MailSources>({});
   const [draft, setDraft] = useState<MailDraft | null>(null);
   const [busy, setBusy] = useState<MailBusy>("");
+  const [audience, setAudience] = useState<MailAudience>("default");
+  const pending = draft?.question;
   const [error, setError] = useState("");
   // The last failure was Mimi not writing, which is worth reporting; a bad address is not.
   const [modelFailed, setModelFailed] = useState(false);
@@ -190,7 +196,10 @@ export function useMailDraft(
     getMailDraft(id)
       .then((reply) => {
         if (!alive) return;
-        if (reply.ok && reply.draft) setDraft(reply.draft);
+        if (reply.ok && reply.draft) {
+          setDraft(reply.draft);
+          if (reply.draft.question?.audience) setAudience(reply.draft.question.audience);
+        }
         else setError(reply.error || OFFLINE);
       })
       .catch(() => alive && setError(OFFLINE));
@@ -210,7 +219,7 @@ export function useMailDraft(
     const next = { ...draft, ...fields };
     setError("");
     setDraft(next);
-    saver.queue({ id: draft.id, fields: { to: next.to, cc: next.cc, subject: next.subject, body: next.body } });
+    saver.queue({ id: draft.id, fields: { to: next.to, cc: next.cc, subject: next.subject, body: next.body, ...(next.drive_file !== undefined ? { drive_file: next.drive_file } : {}) } });
   };
 
   /** Start the reply to a message. Gives back the draft, or null with `error` set. */
@@ -224,16 +233,30 @@ export function useMailDraft(
     }
     setBusy("");
     setDraft(reply.draft);
+    if (reply.draft.question?.audience) setAudience(reply.draft.question.audience);
     return reply.draft;
+  };
+
+  const dismissQuestion = async () => {
+    if (!draft || !pending || busy) return;
+    setBusy("starting");
+    setError("");
+    if (!await saver.flush()) return fail(OFFLINE);
+    const result = await updateMailDraft(draft.id, { resolve_question: pending.id }).catch(offline);
+    if (!result.ok) return fail(result.error);
+    setDraft({ ...draft, question: undefined });
+    setBusy("");
   };
 
   /** Have Mimi write the reply from the comments. With no draft yet, or with one left
    *  empty on an earlier message of the conversation, the reply is started for `answer`. */
-  const write = async (answer: MailAnswer, guidance = "") => {
-    const stale = !!draft && !draft.body.trim() && !!answer.message_id && draft.answers_id !== answer.message_id;
+  const write = async (answer: MailAnswer, guidance = "", decision?: { question: string; answer: string }) => {
+    if (pending && !decision) return;
+    const stale = !!draft && !pending && !draft.drive_file && !draft.body.trim()
+      && !!answer.message_id && draft.answers_id !== answer.message_id;
     const started = !draft || stale;
     const target = started ? await start(answer) : draft;
-    if (!target) return;
+    if (!target || (target.question && !decision)) return;
     setBusy("writing");
     setError("");
     // What was just typed must be saved first: the comments, because Mimi reads the saved
@@ -241,7 +264,21 @@ export function useMailDraft(
     // hers. If either cannot be saved, she is not asked.
     const saved = await Promise.all([saveNotes(), saver.flush()]);
     if (!saved.every(Boolean)) return fail(OFFLINE);
-    const reply = await writeMailReply(target.id, guidance).catch(offline);
+    const options: MailWritingOptions = {};
+    if (sources.context) options.context = sources.context;
+    if (audience !== "default") options.audience = audience;
+    if (decision) {
+      options.answers = [...(pending?.answers ?? []), decision];
+      guidance = pending?.guidance ?? guidance;
+    }
+    const reply = await (Object.keys(options).length
+      ? writeMailReply(target.id, guidance, options)
+      : writeMailReply(target.id, guidance)).catch(offline);
+    if (reply.ok && reply.question) {
+      setDraft({ ...target, question: reply.question });
+      setBusy("");
+      return;
+    }
     if (!reply.ok || !reply.text) {
       if (started) {
         // A reply started only to be written, and not written, is not left under Drafts.
@@ -251,10 +288,17 @@ export function useMailDraft(
       return fail(reply.error, true);
     }
     const body = reply.text;
+    if (pending) {
+      // Only a successful save of the new text can unlock sending. A failed
+      // request leaves the question available for another attempt.
+      const saved = await updateMailDraft(target.id, { body, resolve_question: pending.id }).catch(offline);
+      if (!saved.ok) return fail(saved.error);
+    } else {
+      saver.queue({ id: target.id, fields: { body } });
+      await saver.flush();
+    }
     setBefore(target.body.trim() ? target.body : null);
-    setDraft((now) => (now ? { ...now, body } : now));
-    saver.queue({ id: target.id, fields: { body } });
-    await saver.flush();
+    setDraft((now) => (now ? { ...now, body, question: undefined } : now));
     setBusy("");
   };
 
@@ -266,7 +310,7 @@ export function useMailDraft(
   };
 
   const send = async () => {
-    if (!draft) return;
+    if (!draft || pending) return;
     setBusy("sending");
     setError("");
     // Never send text older than what is on screen. The comments are saved too: sending
@@ -274,7 +318,7 @@ export function useMailDraft(
     const saved = await Promise.all([saveNotes(), saver.flush()]);
     if (!saved.every(Boolean)) return fail(OFFLINE);
     const { to, cc, subject, body } = draft;
-    const reply = await sendMailDraft(draft.id, { to, cc, subject, body }).catch(offline);
+    const reply = await sendMailDraft(draft.id, { to, cc, subject, body, ...(draft.drive_file ? { drive_file: draft.drive_file } : {}) }).catch(offline);
     if (!reply.ok) {
       if (!here.current) onSendFailed(reply.error || OFFLINE);
       return fail(reply.error);
@@ -294,11 +338,13 @@ export function useMailDraft(
     }
     saver.drop();
     setDraft(null);
+    setSources({});
     setBefore(null);
     return true;
   };
 
   return {
+    sources, setSources,
     draft,
     busy,
     error: error || saver.error,
@@ -306,6 +352,9 @@ export function useMailDraft(
     saving: saver.saving,
     retrySave: saver.error ? () => { setError(""); void saver.flush(); } : undefined,
     canRestore: before !== null,
+    audience, setAudience,
+    question: pending?.had_sources && sources.context ? { ...pending, had_sources: false } : pending,
+    dismissQuestion,
     edit,
     start,
     write,

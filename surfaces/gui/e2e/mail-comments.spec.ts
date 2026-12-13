@@ -491,3 +491,146 @@ test("a reply rewritten from the user's text survives a failed save and manual r
   await expect(body).toHaveValue("Hi Ana, Our room is 235. Me");
   expect(writes).toBe(2);
 });
+
+test("selected Sent examples set an audience style and Mimi asks in private before drafting", async ({ page }, testInfo) => {
+  const suggested = { tone: "Warm", length: "A few sentences", greeting: "Hi", signoff: "Best" };
+  const question = { id: "question-1", prompt: "What time should I suggest to Ana?", choices: ["10 am", "2 pm"], audience: "students" };
+  const requests: unknown[] = [];
+  await page.route(/\/v1\/mail\/writing(?:\?.*)?$/, (route) => {
+    const styles = route.request().method() === "PUT" ? { students: route.request().postDataJSON().style } : {};
+    return route.fulfill({ json: { ok: true, styles } });
+  });
+  await page.route("**/v1/mail/writing/examples*", (route) => {
+    expect(route.request().postDataJSON()).toEqual({ keys: ["f6f6f6f6f6f6f6f6"] });
+    return route.fulfill({ json: { ok: true, suggestion: suggested } });
+  });
+  await page.route("**/v1/mail/reply*", (route) => {
+    requests.push(route.request().postDataJSON());
+    const response = requests.length === 1 ? { question } : { text: "Hi Ana, Friday at two works." };
+    return route.fulfill({ json: { ok: true, ...response } });
+  });
+
+  await openMail(page);
+  await page.getByTestId("mail-sorting-no").click();
+  await page.getByTestId("mail-sorting").click();
+  await page.getByTestId("mail-writing-toggle").click();
+  const preferences = page.getByTestId("mail-writing-settings");
+  await preferences.getByLabel("Writing style").selectOption("students");
+  await preferences.getByText("Choose examples from Sent").click();
+  await preferences.getByLabel(/Agenda for the workshop/).check();
+  await preferences.getByText(/Suggest preferences/).click();
+  await expect(preferences.getByLabel("Tone")).toHaveValue("Warm");
+  await preferences.getByLabel("Tone").fill("Encouraging");
+  await preferences.getByLabel(/Learn from replies/).check();
+  await preferences.getByText("Save style").click();
+  await expect(preferences.getByText("Saved.")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("mail-writing-preferences.png") });
+  await page.getByTestId("mail-settings-close").click();
+
+  await openPlan(page);
+  await page.getByTestId("mail-free-note").fill("Suggest either 10 am or 2 pm on Friday.");
+  await page.getByTestId("mail-comments").getByLabel("Writing style").selectOption("students");
+  await page.getByTestId("mail-write-reply").click();
+  const followUp = page.getByTestId("mail-follow-up");
+  await expect(followUp).toContainText(question.prompt);
+  await expect(page.getByTestId("mail-draft-body")).toHaveValue("");
+  await expect(page.getByTestId("mail-send")).toBeDisabled();
+  await page.screenshot({ path: testInfo.outputPath("mail-follow-up.png") });
+  // The sidecar keeps the decision separately from the editable message.
+  const saved = {
+    id: (requests[0] as {id: string}).id, to: "ana@example.com", cc: "", subject: "Re: Plan for Friday",
+    thread_key: "a1a1a1a1a1a1a1a1", answers_id: "<2@example.com>", answers: "Ana", reply: true,
+    updated_at: Math.floor(Date.now() / 1000), body: "", interrupted: false, question,
+  };
+  await page.route(/\/v1\/mail\/drafts(?:\/[^?]+)?(?:\?.*)?$/, (route) => {
+    if (route.request().method() !== "GET" || requests.length !== 1) return route.fallback();
+    const list = new URL(route.request().url()).pathname.endsWith("/drafts");
+    return route.fulfill({ json: list ? { ok: true, drafts: [saved] } : { ok: true, draft: saved } });
+  });
+  await page.getByTestId("mail-tab-drafts").click();
+  await expect(page.getByTestId("mail-row")).toContainText(question.prompt);
+  await page.getByTestId("mail-row").click();
+  await expect(followUp).toContainText(question.prompt);
+  await expect(page.getByTestId("mail-send")).toBeDisabled();
+  await expect(page.getByTestId("mail-comments").getByLabel("Writing style")).toHaveValue("students");
+  await page.screenshot({ path: testInfo.outputPath("mail-question-reopened.png") });
+  await followUp.getByText("2 pm").click();
+  await expect(followUp).toHaveCount(0);
+  await expect(page.getByTestId("mail-draft-body")).toHaveValue("Hi Ana, Friday at two works.");
+  await expect(page.getByTestId("mail-send")).toBeEnabled();
+  expect(requests).toEqual([
+    expect.objectContaining({ audience: "students" }),
+    expect.objectContaining({ audience: "students", answers: [{ question: question.prompt, answer: "2 pm" }] }),
+  ]);
+});
+
+test("only checked excerpts guide the reply and the Drive file needs a separate attachment review", async ({ page }, testInfo) => {
+  const file = {
+    account: "work@example.com", id: "agenda", name: "Agenda.pdf", version: "3", modified: "2026-10-12T10:00:00Z",
+  };
+  const draft = "Hi Ana, Friday works. Let’s meet in room 3.";
+  const requests: string[] = [];
+  const writes: unknown[] = [];
+  await page.route("**/v1/mail/sources*", (route) => {
+    const body = route.request().postDataJSON();
+    requests.push(body.action);
+    const json = (data: object) => route.fulfill({ json: { ok: true, ...data } });
+    switch (body.action) {
+      case "connections":
+        return json({ drives: ["home@example.com", file.account], slack: true });
+      case "channels":
+        return json({ team: "T111", channels: [{ id: "C123", name: "workshop" }] });
+      case "history":
+        expect(body).toMatchObject({ team: "T111", channel: "C123" });
+        return json({ messages: [
+          { text: "Room 3 is available. https://private.example", ts: "100.120000", date: file.modified },
+          { text: "Staff only", ts: "100.130000", date: file.modified },
+        ] });
+      case "files":
+        expect(body.drive).toBe(file.account);
+        return json({ files: [{ ...file, folder: false }] });
+      case "excerpt":
+        expect(body.file).toEqual(file);
+        return json({ excerpt: "The meeting is on Friday." });
+      default:
+        throw new Error("Unexpected request");
+    }
+  });
+  await page.route("**/v1/mail/reply*", (route) => {
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true, text: draft } });
+  });
+
+  await openMail(page);
+  await openPlan(page);
+  expect(requests).toEqual([]);
+  const panel = page.locator(".mail-sources");
+  await panel.locator("summary").click();
+  await panel.getByLabel("Drive account").selectOption(file.account);
+  await panel.getByText("Browse").click();
+  await panel.getByRole("button", { name: /Agenda.pdf/ }).click();
+  await expect(panel).toContainText("The meeting is on Friday.");
+  await panel.getByPlaceholder("Find a channel").fill("workshop");
+  await panel.getByRole("button", { name: "Find", exact: true }).click();
+  await panel.getByLabel("Slack channel").selectOption("C123");
+  await panel.getByLabel(/Room 3 is available/).check();
+  await expect(panel.locator("summary")).toContainText("(2)");
+  await page.screenshot({ path: testInfo.outputPath("mail-selected-sources.png") });
+  await panel.locator("summary").click();
+  await page.getByTestId("mail-write-reply").click();
+  await expect(page.getByTestId("mail-draft-body")).toHaveValue(draft);
+  expect(requests).toEqual(["connections", "files", "excerpt", "channels", "history"]);
+  expect(writes).toEqual([expect.objectContaining({ context: expect.stringContaining("Room 3 is available") })]);
+  expect(JSON.stringify(writes)).toContain("The meeting is on Friday.");
+  expect(JSON.stringify(writes)).not.toMatch(/https:|Staff only|drive_file|work@example.com/);
+  const review = page.getByTestId("mail-review");
+  await page.getByTestId("mail-send").click();
+  await expect(review).toContainText("No attachments");
+  await page.keyboard.press("Escape");
+  await page.getByText("Attach Agenda.pdf").click();
+  await expect(page.getByTestId("mail-save-state")).toHaveText("Saved");
+  await page.getByTestId("mail-send").click();
+  await expect(review).toContainText("Agenda.pdf from work@example.com");
+  await expect(review).not.toContainText("Room 3 is available");
+  await page.screenshot({ path: testInfo.outputPath("mail-attachment-review.png") });
+});

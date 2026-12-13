@@ -151,3 +151,20 @@ def test_related_annotations_and_private_style_directions_go_to_one_synthesis_ca
     assert "1. Passage" not in user
     assert all(note in user for note in ("only online", "ten works", "don't mention my travel", "friendly and brief"))
     assert result == reply
+
+
+def test_a_decision_overrides_an_earlier_request_to_ask_about_the_same_time():
+    import pytest
+
+    question = {"question": "Which time should I confirm?", "answer": "Friday at 10"}
+    request = dict(
+        original="Friday at 10 or Monday at 2?", sender="Sam", subject="Meeting", date="",
+        comments=[], note="Ask which slot to use.", guidance="Confirm a single option.", answers=[question],
+    )
+    system, prompt = build_request(**request)
+    assert prompt.index("Ask which slot") < prompt.index("Confirm a single option") < prompt.index("My decision")
+    assert "Friday at 10" in prompt.split("My decision")[-1]
+    assert "already been answered" in system
+    with pytest.raises(ValueError, match="repeated a question"):
+        write_reply(lambda *_: '{"question":"Which time should I confirm?","choices":[]}', **request)
+    assert write_reply(lambda *_: "Friday at 10 works.", **request) == "Friday at 10 works."

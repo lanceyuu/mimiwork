@@ -8,6 +8,7 @@ import {
 import { PILL_ACCENT } from "./ui";
 
 export function BrowserSignIn({ c, onConnected }: { c: Connector; onConnected: () => void }) {
+  const [history, setHistory] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState("");
   const cancel = useRef<() => void>(() => {});
@@ -23,7 +24,7 @@ export function BrowserSignIn({ c, onConnected }: { c: Connector; onConnected: (
     setError("");
     setWaiting(true);
     try {
-      const start = await startBrowserConnect(c.name);
+      const start = await (history ? startBrowserConnect(c.name, true) : startBrowserConnect(c.name));
       id = start.flow_id;
       // The modal may have closed while the sidecar was opening the browser.
       if (closed) return cancel.current();
@@ -67,6 +68,10 @@ export function BrowserSignIn({ c, onConnected }: { c: Connector; onConnected: (
           ? "MimiWork can find channels and send messages and files as you."
           : "MimiWork can search and read your Google Drive files. Your files stay unchanged."}
       </p>
+      {c.name === "slack" && <label className="flex items-start gap-2 text-[12px]">
+        <input type="checkbox" checked={history} disabled={waiting} onChange={(e) => setHistory(e.target.checked)} />
+        Allow reading public and private channel history for Mail. You choose which messages to use.
+      </label>}
       <button
         className={PILL_ACCENT + " w-full !py-2"}
         onClick={signIn}

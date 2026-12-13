@@ -698,8 +698,8 @@ function browserConnectUrl(name: string, flowId?: string): string {
   return flowId ? `${base}/${encodeURIComponent(flowId)}` : base;
 }
 
-export async function startBrowserConnect(name: string): Promise<{ ok: boolean; flow_id?: string; error?: string }> {
-  const res = await fetch(browserConnectUrl(name), { method: "POST" });
+export async function startBrowserConnect(name: string, history = false): Promise<{ ok: boolean; flow_id?: string; error?: string }> {
+  const res = await fetch(browserConnectUrl(name) + (history ? "?history=true" : ""), { method: "POST" });
   return res.json();
 }
 
@@ -3547,6 +3547,7 @@ export interface MailStatus {
   syncing: boolean;
   /** Moves whenever the list may have changed; the screen reloads when it differs. */
   revision: number;
+  draft_revision?: number;
   last_sync: number;
   last_error: string;
   can_archive: boolean;
@@ -3577,6 +3578,8 @@ export interface MailThreadRow {
   summary: string;
   /** Under Sent: who the message went to, by name where the mail gives one. */
   to?: string;
+  /** A message to another person with no newer reply in the synced conversation. */
+  awaiting_reply?: boolean;
 }
 
 export interface MailEnvelope {
@@ -3641,7 +3644,18 @@ export interface MailComments extends MailReply {
   note: string;
 }
 
+export type DriveFile = { account: string; id: string; name: string; version: string; modified: string };
+export type SourceList = MailReply & {
+  drives?: string[]; slack?: boolean; team?: string;
+  channels?: { id: string; name: string }[];
+  messages?: { text: string; date: string; ts: string }[];
+  files?: (DriveFile & { folder: boolean })[]; excerpt?: string;
+};
+
 export interface MailDraft {
+  drive_file?: DriveFile | null;
+  /** Private local state. Never include it in outgoing mail. */
+  question?: MailQuestion;
   id: string;
   /** The conversation a reply belongs to; "" for a new message. */
   thread_key: string;
@@ -3662,8 +3676,35 @@ export interface MailDraft {
   updated_at: number;
 }
 
-export type MailDraftFields = Partial<Pick<MailDraft, "to" | "cc" | "subject" | "body">>;
+export type MailDraftFields = Partial<Pick<MailDraft, "to" | "cc" | "subject" | "body" | "drive_file">>;
 type MailDraftReply = MailReply & { draft?: MailDraft };
+
+export type MailAudience = "default" | "colleagues" | "students" | "clients";
+export interface MailTraits {
+  tone: string;
+  length: string;
+  greeting: string;
+  signoff: string;
+}
+export interface MailStyle extends MailTraits {
+  learn: boolean;
+  learned?: Partial<MailTraits>;
+}
+type MailStylesReply = MailReply & { styles?: Partial<Record<MailAudience, MailStyle>> };
+export interface MailQuestion {
+  id: string;
+  prompt: string;
+  choices: string[];
+  audience?: MailAudience;
+  guidance?: string;
+  answers?: MailWritingOptions["answers"];
+  had_sources?: boolean;
+}
+export interface MailWritingOptions {
+  audience?: MailAudience;
+  answers?: { question: string; answer: string }[];
+  context?: string;
+}
 
 export interface MailSettings extends MailReply {
   sorting: boolean;
@@ -3788,7 +3829,7 @@ export function mailFor(account: string) {
     return (await fetch(mailDraftUrl(id))).json();
   }
 
-  function updateMailDraft(id: string, fields: MailDraftFields): Promise<MailReply> {
+  function updateMailDraft(id: string, fields: MailDraftFields & { resolve_question?: string }): Promise<MailReply> {
     return mailPost(mailDraftUrl(id), fields, "PUT");
   }
 
@@ -3797,13 +3838,30 @@ export function mailFor(account: string) {
   }
 
   /** Ask Mimi for the text of a reply, from the conversation's comments. Sends nothing. */
-  function writeMailReply(id: string, guidance = ""): Promise<MailReply & { text?: string }> {
-    return mailPost(mailUrl("/reply"), { id, guidance });
+  function writeMailReply(id: string, guidance = "", options: MailWritingOptions = {}):
+    Promise<MailReply & { text?: string; question?: MailQuestion }> {
+    return mailPost(mailUrl("/reply"), { id, guidance, ...options });
+  }
+
+  async function getMailStyles(): Promise<MailStylesReply> {
+    return (await fetch(mailUrl("/writing"))).json();
+  }
+
+  function putMailStyle(audience: MailAudience, style: MailStyle): Promise<MailStylesReply> {
+    return mailPost(mailUrl("/writing"), { audience, style }, "PUT");
+  }
+
+  function suggestMailStyle(keys: string[]): Promise<MailReply & { suggestion?: MailTraits }> {
+    return mailPost(mailUrl("/writing/examples"), { keys });
   }
 
   /** Send the draft. `note` says so when it went but no copy could be filed in Sent. */
-  function sendMailDraft(id: string, reviewed: Required<MailDraftFields>): Promise<MailReply & { note?: string }> {
+  function sendMailDraft(id: string, reviewed: Omit<Required<MailDraftFields>, "drive_file"> & { drive_file?: DriveFile }): Promise<MailReply & { note?: string }> {
     return mailPost(mailDraftUrl(id, "/send"), reviewed);
+  }
+
+  function mailSources(body: Record<string, unknown>): Promise<SourceList> {
+    return mailPost(mailUrl("/sources"), body);
   }
 
   async function getMailSettings(): Promise<MailSettings> {
@@ -3821,7 +3879,7 @@ export function mailFor(account: string) {
     markMailMessageRead, archiveMailThread, binMailThread, searchMail,
     saveMailAttachment, getMailComments, putMailComments, getMailDrafts,
     createMailDraft, getMailDraft, updateMailDraft, deleteMailDraft,
-    writeMailReply, sendMailDraft, getMailSettings, putMailSettings,
+    writeMailReply, sendMailDraft, mailSources, getMailSettings, putMailSettings, getMailStyles, putMailStyle, suggestMailStyle,
   };
 }
 
@@ -3831,5 +3889,5 @@ export const {
   markMailMessageRead, archiveMailThread, binMailThread, searchMail,
   saveMailAttachment, getMailComments, putMailComments, getMailDrafts,
   createMailDraft, getMailDraft, updateMailDraft, deleteMailDraft,
-  writeMailReply, sendMailDraft, getMailSettings, putMailSettings,
+  writeMailReply, sendMailDraft, mailSources, getMailSettings, putMailSettings, getMailStyles, putMailStyle, suggestMailStyle,
 } = mailFor("");

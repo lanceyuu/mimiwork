@@ -3,7 +3,7 @@
 Open **Settings → Connectors**, choose **Connect**, then **Sign in with Slack** or **Sign in with Google**. Approve access in the system browser and return to MimiWork. The connection appears automatically. Closing the sign-in dialog cancels the attempt.
 
 - **Google Drive** can search, browse and read files. Choose **Add account** to connect another address or renew access to an existing one. The first account stays the default until you change it.
-- **Slack** looks up channels and sends messages and files as the signed-in person. MimiWork uses separate permissions for these actions. Receiving direct messages, responding to mentions and handling Inbox approvals require a Slack bot. To use a bot, disconnect browser Slack and choose **Manual** for Socket Mode.
+- **Slack** looks up channels and sends messages and files as the signed-in person. The optional channel history setting lets you choose recent messages as private references in Mail. Existing users can reconnect to grant this access. Receiving direct messages, responding to mentions and handling Inbox approvals require a Slack bot. To use a bot, disconnect browser Slack and choose **Manual** for Socket Mode.
 
 ## One-time setup for MimiWork maintainers
 
@@ -15,7 +15,7 @@ Create a dedicated app at [Slack apps](https://api.slack.com/apps) using [the Mi
 
 - Enable [PKCE for public clients](https://docs.slack.dev/authentication/using-pkce/). Slack treats this as a one-way change.
 - Register exactly `http://localhost:43851/slack/oauth/callback`. MimiWork listens on the loopback interface during an active sign-in.
-- Request only the user scopes `channels:read`, `groups:read`, `chat:write`, `files:write`. Slack desktop redirects support user scopes only.
+- Register the user scopes `channels:read`, `groups:read`, `chat:write`, `files:write`, `channels:history` and `groups:history`. MimiWork requests the last two only if the user opts in to reading channel history for Mail. Slack desktop redirects support user scopes only.
 - Record the **Client ID** from **Basic Information**. For additional workspaces, check [Slack distribution requirements](https://docs.slack.dev/distribution/).
 
 ### Google Drive
@@ -39,7 +39,7 @@ The state folder defaults to `~/.config/coworker` on macOS and Linux and `%APPDA
 ## Check a configured installation
 
 - Start each sign-in and decline access. The dialog should offer another attempt and keep existing accounts.
-- Sign in to Slack. Check the workspace and username, ask Mimi to prepare a message to a test channel and decline the send approval. No message should be posted.
+- Test Slack with and without channel history. In Mail, select a message from a test channel only after granting access. Check the workspace and username, ask Mimi to prepare a message to a test channel and decline the send approval. No message should be posted.
 - Sign in to Drive, search for a known file, then add a second account. Confirm the original default is unchanged. Check a read again after the first access token expires.
 - Disconnect both services and check that their tools disappear on the next message in an existing conversation.
 

@@ -111,3 +111,24 @@ describe("MailDraftError", () => {
     expect(container.textContent).toBe("");
   });
 });
+
+it("requires a decision or a manual edit before reviewing an unfinished reply", () => {
+  const onAnswer = vi.fn();
+  const onDismiss = vi.fn();
+  render(<MailComposer draft={REPLY} busy="" onSend={vi.fn()} onEdit={vi.fn()} onDiscard={vi.fn()}
+    question={{ id: "q", prompt: "Which time?", choices: ["10 am", "2 pm"] }} onAnswer={onAnswer} onDismiss={onDismiss} />);
+  expect(screen.getByTestId("mail-send")).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByText("2 pm"));
+  expect(onAnswer).toHaveBeenCalledWith("2 pm");
+  fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Only next week." } });
+  fireEvent.click(screen.getByText("Update draft"));
+  expect(onAnswer).toHaveBeenCalledWith("Only next week.");
+  fireEvent.click(screen.getByText("I'll edit it myself"));
+  expect(onDismiss).toHaveBeenCalledTimes(1);
+  cleanup();
+  show({ ...REPLY, body: "Let's meet on [confirm date]." });
+  expect(screen.getByTestId("mail-send")).toHaveProperty("disabled", true);
+  cleanup();
+  show({ ...REPLY, body: "See reference [5]." });
+  expect(screen.getByTestId("mail-send")).toHaveProperty("disabled", false);
+});

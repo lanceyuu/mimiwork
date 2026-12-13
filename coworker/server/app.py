@@ -1188,8 +1188,8 @@ def create_app(manager: SessionManager) -> FastAPI:
         return result
 
     @app.post("/v1/connectors/{name}/browser-connect")
-    async def start_sign_in(name: str) -> dict[str, Any]:
-        return sign_ins.start(name)
+    async def start_sign_in(name: str, history: bool = False) -> dict[str, Any]:
+        return sign_ins.start(name, history=history)
 
     @app.get("/v1/connectors/{name}/browser-connect/{flow_id}")
     async def sign_in_status(name: str, flow_id: str) -> dict[str, Any]:
@@ -1877,6 +1877,11 @@ def create_app(manager: SessionManager) -> FastAPI:
     async def mail_not_connected(request: Request, error: Exception):
         return JSONResponse({"ok": False, "error": "Email is not connected.", "threads": []})
 
+    @app.post("/v1/mail/sources")
+    def mail_sources(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
+        from ..mail.sources import lookup
+        return lookup(manager.secrets, body)
+
     @app.get("/v1/mail/status")
     def mail_status(account: str = "") -> dict[str, Any]:
         return manager.mail.status(account)
@@ -1888,6 +1893,18 @@ def create_app(manager: SessionManager) -> FastAPI:
     @app.get("/v1/mail/threads")
     def mail_threads(tab: str = "all", box=Depends(mailbox)) -> dict[str, Any]:
         return box.threads(tab)
+
+    @app.get("/v1/mail/writing")
+    def mail_writing_styles(box=Depends(mailbox)) -> dict[str, Any]:
+        return box.writing_styles()
+
+    @app.put("/v1/mail/writing")
+    def mail_save_writing_style(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.put_writing_style(body.get("audience"), body.get("style"))
+
+    @app.post("/v1/mail/writing/examples")
+    def mail_writing_examples(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.suggest_writing_style(body.get("keys"))
 
     @app.get("/v1/mail/settings")
     def mail_settings(box=Depends(mailbox)) -> dict[str, Any]:
@@ -1954,7 +1971,10 @@ def create_app(manager: SessionManager) -> FastAPI:
     @app.post("/v1/mail/reply")
     def mail_reply(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
         body = body or {}
-        return box.write_reply(str(body.get("id") or ""), str(body.get("guidance") or ""))
+        return box.write_reply(
+            str(body.get("id") or ""), str(body.get("guidance") or ""),
+            audience=body.get("audience", "default"), answers=body.get("answers"), context=body.get("context", ""),
+        )
 
     @app.get("/v1/mail/drafts")
     def mail_drafts(box=Depends(mailbox)) -> dict[str, Any]:

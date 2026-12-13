@@ -439,3 +439,31 @@ def test_what_sorting_said_goes_with_the_mail_with_the_mailbox_and_when_sorting_
     store.note_unsorted(ME, [{"key": "here", "for_message": "<x>"}], noted)
     assert count() == 0
 
+
+
+def test_waiting_requires_the_latest_sent_message_to_be_newer_than_any_received(tmp_path):
+    store = _store(tmp_path)
+    store.add([
+        _row("INBOX", 1, date=100),
+        _row("Sent", 2, date=200),
+        _row("INBOX", 3, key="answered", date=201),
+        _row("Sent", 4, key="answered", date=200),
+        _row("INBOX", 5, key="tied", date=200),
+        _row("Sent", 6, key="tied", date=200),
+    ])
+    sent = store.sent(ME, "Sent", "INBOX")
+    assert {row["key"]: row["sent_last"] for row in sent} == {"k1": True, "answered": False, "tied": False}
+
+
+def test_draft_changes_invalidate_only_the_review_queue(tmp_path):
+    store = _store(tmp_path)
+    assert store.draft_revision == 0
+    store.add_draft(_draft("d1"))
+    assert store.draft_revision == 1
+    assert store.update_draft(ME, "d1", {"body": "Ready."}, 10)
+    assert store.draft_revision == 2
+    assert not store.delete_draft(ME, "other")
+    assert store.draft_revision == 2
+    assert store.delete_draft(ME, "d1")
+    assert store.draft_revision == 3
+    assert store.revision == 0

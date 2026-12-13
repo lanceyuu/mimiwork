@@ -11,6 +11,8 @@ import {
 import { useT } from "../../i18n";
 import type { Attachment } from "../../types";
 import { Icon } from "../Icon";
+import { ALL_ACCOUNTS, MailAccountPicker } from "./MailAccountPicker";
+import { UnifiedMailbox } from "./UnifiedMailbox";
 import { MailAsk } from "./MailAsk";
 import { MailDraftPane } from "./MailComposer";
 import { formatMailDate, MailList, type MailRow } from "./MailList";
@@ -42,7 +44,7 @@ const openedId = (opened: Opened | null): string =>
         ? draftRow(opened.id)
         : `${opened.folder}/${opened.uid}`;
 
-interface MailViewProps {
+export interface MailViewProps {
   onOpenConnectors: () => void;
   /** Open a new chat with this question, and the open conversation when there is one. */
   onAsk?: (text: string, attachments?: Attachment[]) => void;
@@ -54,7 +56,10 @@ export function MailView(props: MailViewProps) {
     // A status response from an unmounted mailbox cannot switch us back.
     setAccount((current) => current === account ? next : current);
   }, [account]);
-  const mailbox = useMemo(() => ({ account, client: account ? api.mailFor(account) : api }), [account]);
+  const mailbox = useMemo(() => ({
+    account, client: account && account !== ALL_ACCOUNTS ? api.mailFor(account) : api,
+  }), [account]);
+  if (account === ALL_ACCOUNTS) return <UnifiedMailbox {...props} onSwitch={switchAccount} />;
   // The key drops the previous mailbox's reader, search and review dialog in
   // one render. Unmount flushes pending edits through the old client.
   return (
@@ -332,6 +337,8 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
       ? drafts.map((d) => ({
           id: draftRow(d.id),
           sender: d.to || t("No recipient yet"),
+          draftFile: d.drive_file?.name,
+          draftQuestion: d.question?.prompt,
           subject: d.subject,
           date: d.updated_at,
           unread: false,
@@ -396,16 +403,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
           <span className="app-title">{t("Mail")}</span>
           <span className="app-desc" data-testid="mail-sync-line">
             {status.accounts?.length ? (
-              <select
-                className="mail-account"
-                aria-label={t("Email account")}
-                data-testid="mail-account"
-                value={account}
-                onChange={(event) => event.target.value ? onSwitch(event.target.value) : onOpenConnectors()}
-              >
-                {status.accounts.map((id) => <option value={id} key={id}>{id}</option>)}
-                <option value="">{t("Manage email accounts…")}</option>
-              </select>
+              <MailAccountPicker accounts={status.accounts} account={account} onSwitch={onSwitch} onManage={onOpenConnectors} />
             ) : status.address}
             {offline || syncLine ? `, ${offline ? t(OFFLINE) : syncLine}` : ""}
           </span>

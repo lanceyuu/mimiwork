@@ -1,5 +1,6 @@
 import { useState } from "react";
-import type { MailComment } from "../../api";
+import type { MailAudience, MailComment } from "../../api";
+import { MailAudienceSelect } from "./MailWriting";
 import { useT } from "../../i18n";
 import { Icon } from "../Icon";
 import type { MailNotes } from "./mailWork";
@@ -15,6 +16,8 @@ export interface Picked {
  *  for anything else, and the button that has Mimi write the reply from them. */
 export function MailComments({
   comments,
+  audience,
+  onAudience,
   note,
   picked,
   fresh = -1,
@@ -25,8 +28,11 @@ export function MailComments({
   onAdd,
   onChange,
   onWrite,
+  sourcePanel, hasContext, pending,
 }: {
   comments: MailComment[];
+  audience?: MailAudience;
+  onAudience?: (value: MailAudience) => void;
   note: string;
   picked: Picked | null;
   /** Which comment was added just now, so the cursor goes straight into its note. */
@@ -42,6 +48,9 @@ export function MailComments({
   onAdd: (from: Picked) => void;
   onChange: (next: MailNotes) => void;
   onWrite: () => void;
+  sourcePanel?: React.ReactNode;
+  hasContext?: boolean;
+  pending?: boolean;
 }) {
   const t = useT();
   // Pressing a button can clear the selection in the email before the click arrives. What
@@ -50,7 +59,7 @@ export function MailComments({
   const [held, setHeld] = useState<Picked | null>(null);
   const from = held ?? picked;
   const taken = !!from && comments.some((c) => c.message_id === from.messageId && c.quote === from.quote);
-  const canWrite = !!note.trim() || comments.some((c) => c.note.trim());
+  const canWrite = hasContext || !!note.trim() || comments.some((c) => c.note.trim());
 
   const add = () => {
     setHeld(null);
@@ -115,11 +124,13 @@ export function MailComments({
           onChange={(event) => onChange({ comments, note: event.target.value })}
         />
       </label>
+      {sourcePanel}
+      {audience && onAudience && <MailAudienceSelect value={audience} onChange={onAudience} disabled={locked} />}
       {error && <div className="mail-error" role="alert" data-testid="mail-comments-error">{t(error)}</div>}
-      <button className="btn-primary" data-testid="mail-write-reply" disabled={!canWrite || locked} onClick={onWrite}>
+      <button className="btn-primary" data-testid="mail-write-reply" disabled={pending || !canWrite || locked} onClick={onWrite}>
         {writing ? t("Writing the reply…") : t("Write reply")}
       </button>
-      {!canWrite && (
+      {!canWrite && !pending && (
         <p className="mail-side-hint" data-testid="mail-write-hint">
           {t("Add a note to a comment, or write one here, and Mimi can write the reply.")}
         </p>

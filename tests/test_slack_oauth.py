@@ -60,6 +60,10 @@ def test_desktop_sign_in_uses_pkce_and_only_user_permissions(store, monkeypatch)
     params = parse_qs(url.query, keep_blank_values=True)
     assert params["scope"] == [""]
     assert set(params["user_scope"][0].split(",")) == set(USER["scope"].split(","))
+    expanded = slack_oauth.authorize_url({**CONFIG, "history": True}, CALLBACK, "new", "challenge")
+    assert set(parse_qs(urlsplit(expanded).query)["user_scope"][0].split(",")) == {
+        *USER["scope"].split(","), "channels:history", "groups:history",
+    }
     assert params["state"] == ["unique"]
     assert params["code_challenge"] == ["challenge"]
     assert params["code_challenge_method"] == ["S256"]

@@ -27,7 +27,7 @@ def authorize_url(config: dict, redirect_uri: str, state: str, challenge: str) -
         {
             "client_id": config["client_id"],
             "scope": "",
-            "user_scope": ",".join(_SCOPES),
+            "user_scope": ",".join((*_SCOPES, "channels:history", "groups:history") if config.get("history") else _SCOPES),
             "redirect_uri": redirect_uri,
             "state": state,
             "code_challenge": challenge,

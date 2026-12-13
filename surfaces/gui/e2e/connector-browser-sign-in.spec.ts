@@ -34,7 +34,8 @@ test("Slack connects in the browser and offers sending without listener controls
   const row = page.getByTestId("connector-slack");
   await row.getByRole("button", { name: "Connect" }).click();
   const modal = page.getByTestId("add-connection-modal");
-  await expect(modal.locator("input")).toHaveCount(0);
+  await expect(modal.locator("input:not([type=checkbox])")).toHaveCount(0);
+  await expect(modal.getByRole("checkbox", { name: /channel history/ })).not.toBeChecked();
   await modal.getByRole("button", { name: "Sign in with Slack" }).click();
   await expect(modal.getByRole("status")).toContainText("your browser");
   await expect(modal).toHaveCount(0);
@@ -45,6 +46,20 @@ test("Slack connects in the browser and offers sending without listener controls
   await expect(page.getByTestId("slack-manual-card")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Disconnect" })).toBeVisible();
+});
+
+test("channel history is a separate opt-in when signing into Slack", async ({ page }) => {
+  await page.route("**/v1/connectors", (route) => route.fulfill({ json: { connectors: [{
+    ...common, name: "slack", title: "Slack", logo: "slack",
+  }] } }));
+  await page.route("**/v1/connectors/slack/browser-connect?history=true", (route) =>
+    route.fulfill({ json: { ok: false, error: "Channel history requested" } }));
+  await openConnectors(page);
+  await page.getByTestId("connector-slack").getByRole("button", { name: "Connect" }).click();
+  const modal = page.getByTestId("add-connection-modal");
+  await modal.getByRole("checkbox", { name: /channel history/ }).check();
+  await modal.getByRole("button", { name: "Sign in with Slack" }).click();
+  await expect(modal.getByRole("alert")).toHaveText("Channel history requested");
 });
 
 test("Drive waits for each new browser sign-in even when the first account is connected", async ({ page }) => {

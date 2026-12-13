@@ -1,3 +1,4 @@
+import { MailSourcesPanel } from "./MailSourcesPanel";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMailbox } from "./mailbox";
 import {
@@ -319,6 +320,12 @@ export function MailReader({
         {work.draft ? (
           <MailComposer
             draft={work.draft}
+            question={work.question}
+            onAnswer={(choice) => answer && work.question && void work.write(answer, "", {
+              question: work.question.prompt, answer: choice,
+            }).then(onDrafts)}
+            onDismiss={() => void work.dismissQuestion().then(onDrafts)}
+            suggestedFile={work.sources.file}
             busy={work.busy}
             saving={work.saving}
             onRetry={work.retrySave}
@@ -344,7 +351,12 @@ export function MailReader({
       </div>
       {answer && (
         <MailComments
+          pending={!!work.question}
+          hasContext={!!work.sources.context}
+          sourcePanel={<MailSourcesPanel value={work.sources} onChange={work.setSources} disabled={work.busy !== ""} />}
           comments={notes.comments}
+          audience={work.audience}
+          onAudience={work.setAudience}
           note={notes.note}
           picked={picked}
           fresh={fresh}

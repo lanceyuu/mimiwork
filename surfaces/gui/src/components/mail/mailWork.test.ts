@@ -233,3 +233,42 @@ describe("useMailDraft", () => {
     expect(api.sendMailDraft).toHaveBeenCalledWith("d2", expect.objectContaining({ body: "" }));
   });
 });
+
+it("keeps a private question out of autosave and sends the decision only to the reply writer", async () => {
+  const saveNotes = vi.fn(async () => true);
+  const { result } = renderHook(() => useMailDraft("d1", saveNotes, vi.fn(), vi.fn()));
+  await waitFor(() => expect(result.current.draft).not.toBeNull());
+  const question = { id: "q", prompt: "Which time?", choices: ["10 am", "2 pm"], guidance: "Friendly" };
+  api.writeMailReply.mockResolvedValueOnce({ ok: true, question });
+  act(() => result.current.setAudience("students"));
+  await act(() => result.current.write(ANSWER, "Friendly"));
+  expect(result.current.question).toEqual(question);
+  expect(api.updateMailDraft).not.toHaveBeenCalled();
+  await act(() => result.current.send());
+  expect(api.sendMailDraft).not.toHaveBeenCalled();
+  const decision = { question: question.prompt, answer: "2 pm" };
+  await act(() => result.current.write(ANSWER, "", decision));
+  expect(api.writeMailReply).toHaveBeenLastCalledWith("d1", "Friendly", { audience: "students", answers: [decision] });
+  expect(result.current.question).toBeUndefined();
+  expect(api.updateMailDraft.mock.calls).toEqual([["d1", { body: "MIMI'S TEXT", resolve_question: "q" }]]);
+  expect(api.sendMailDraft).not.toHaveBeenCalled();
+});
+
+it("restores a private question and keeps sending locked until its dismissal is saved", async () => {
+  const question = { id: "q", prompt: "Which date?", choices: [], audience: "clients", had_sources: true };
+  api.getMailDraft.mockResolvedValue({ ok: true, draft: { ...DRAFT, body: "Existing text", question } });
+  const { result } = renderHook(() => useMailDraft("d1", async () => true, vi.fn(), vi.fn()));
+  await waitFor(() => expect(result.current.question).toEqual(question));
+  expect(result.current.audience).toBe("clients");
+  expect(result.current.sources).toEqual({});
+  api.updateMailDraft.mockResolvedValueOnce(FAILED);
+  await act(() => result.current.dismissQuestion());
+  await act(() => result.current.send());
+  expect(api.sendMailDraft).not.toHaveBeenCalled();
+  expect(result.current.question).toEqual(question);
+  await act(() => result.current.dismissQuestion());
+  expect(api.updateMailDraft).toHaveBeenLastCalledWith("d1", { resolve_question: "q" });
+  expect(result.current.question).toBeUndefined();
+  expect(result.current.draft?.body).toBe("Existing text");
+  expect(api.sendMailDraft).not.toHaveBeenCalled();
+});

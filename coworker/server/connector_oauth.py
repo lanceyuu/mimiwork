@@ -42,13 +42,15 @@ class ConnectorSignIns:
         self.browser_page = browser_page
         self.flows: dict[str, _Flow] = {}
 
-    def start(self, name: str) -> dict[str, Any]:
+    def start(self, name: str, *, history: bool = False) -> dict[str, Any]:
         provider = provider_for(name)
         if provider is None:
             return {"ok": False, "error": "This connector does not support browser sign-in."}
         config = provider.client_config(self.store)
         if not config:
             return {"ok": False, "error": "Browser sign-in needs setup for this installation."}
+        if name == "slack" and history:
+            config = {**config, "history": "1"}
         existing = self.flows.get(name)
         if existing and existing.status == "authorizing":
             return {"ok": False, "error": "A sign-in is already open for this connector."}

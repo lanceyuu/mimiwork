@@ -61,3 +61,10 @@ describe("formatMailDate", () => {
     expect(formatMailDate(0)).toBe("");
   });
 });
+
+it("shows draft filenames and pending questions separately from the sender’s words", () => {
+  const row = { ...ROWS[0], draftQuestion: "Which date?", draftFile: "Agenda.pdf" };
+  render(<MailList rows={[row]} selected="" onOpen={() => {}} empty="" />);
+  expect(screen.getByTestId("mail-row").textContent).toContain("Mimi asks, “Which date?”");
+  expect(screen.getByText("Agenda.pdf").hasAttribute("data-no-translate")).toBe(true);
+});

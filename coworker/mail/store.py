@@ -94,6 +94,8 @@ class MailStore:
         # "anything new?" without fetching the list. In memory only: a restarted sidecar
         # starts again from 0 and the screen, seeing a different number, reloads.
         self.revision = 0
+        # Autosaves should refresh the review queue without reloading both thread lists.
+        self.draft_revision = 0
         # Moves when the user starts a change (a mark, an archive) and again when the mail
         # server has answered it. A sync pass notes it before asking the server anything and
         # hands it back with what it writes. If it has moved, or a change is still under
@@ -106,6 +108,10 @@ class MailStore:
         self.epoch = 0
         with self._lock, self._conn:
             self._conn.executescript(_SCHEMA)
+            columns = {r[1] for r in self._conn.execute("PRAGMA table_info(draft)")}
+            for name in ("drive_file", "question"):
+                if name not in columns:
+                    self._conn.execute(f"ALTER TABLE draft ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
 
     def close(self) -> None:
         with self._lock:
@@ -299,6 +305,9 @@ class MailStore:
                     "subject": mine[-1]["subject"],
                     "sender": mine[-1]["sender"],
                     "recipients": mine[-1]["recipients"],
+                    # Consider only the synced, non-deleted conversation. If timestamps
+                    # tie, a possible reply is enough to keep it out of Waiting.
+                    "sent_last": all(r["folder"] == sent or r["date"] < mine[-1]["date"] for r in rows),
                     "date": mine[-1]["date"],
                     "unread": False,
                     "count": len(_distinct(rows, inbox)),
@@ -525,22 +534,25 @@ class MailStore:
             if epoch is not None and epoch != self.epoch:
                 return False
             self._conn.execute(f"INSERT INTO draft ({', '.join(_DRAFT_COLUMNS)}) VALUES ({marks})", row)
+            self.draft_revision += 1
             return True
 
     def update_draft(self, account: str, draft_id: str, fields: dict[str, str], now: float) -> bool:
         """Change what the user may change. False when the draft is no longer there."""
-        names = [name for name in DRAFT_FIELDS if name in fields]
+        names = [name for name in (*DRAFT_FIELDS, "drive_file", "question") if name in fields]
         sets = ", ".join(f"{name} = ?" for name in [*names, "updated_at"])
         with self._lock, self._conn:
             done = self._conn.execute(
                 f"UPDATE draft SET {sets} WHERE account = ? AND id = ?",
                 (*(fields[name] for name in names), now, account, draft_id),
             )
+            self.draft_revision += int(done.rowcount > 0)
             return done.rowcount > 0
 
     def delete_draft(self, account: str, draft_id: str) -> bool:
         with self._lock, self._conn:
             done = self._conn.execute("DELETE FROM draft WHERE account = ? AND id = ?", (account, draft_id))
+            self.draft_revision += int(done.rowcount > 0)
             return done.rowcount > 0
 
     def mark_sending(self, draft_id: str, started_at: float) -> None:
@@ -548,6 +560,7 @@ class MailStore:
         still set was being sent when the app stopped."""
         with self._lock, self._conn:
             self._conn.execute("UPDATE draft SET send_started_at = ? WHERE id = ?", (started_at, draft_id))
+            self.draft_revision += 1
 
     # -- replies drafted ahead -------------------------------------------------------
     def drafted_for(self, account: str) -> dict[str, str]:
@@ -613,6 +626,7 @@ class MailStore:
             for table in ("folder", "message", "body", "setting", "comment", "draft", "thread_ai", "drafted"):
                 self._conn.execute(f"DELETE FROM {table}")
             self.revision += 1
+            self.draft_revision += 1
             # A pass, or a request, still running when the mailbox was disconnected must
             # not write its mail back, so everything they noted is made out of date.
             self.touched += 1

@@ -1,8 +1,10 @@
+import { MailSourcesPanel, type MailSources } from "./MailSourcesPanel";
 import { useEffect, useRef, useState } from "react";
-import type { MailDraft, MailDraftFields } from "../../api";
+import type { MailDraft, MailDraftFields, MailQuestion } from "../../api";
 import { useT } from "../../i18n";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { ReportProblem } from "../ReportProblem";
+import { MailAudienceSelect, MailFollowUp } from "./MailWriting";
 import { useMailbox } from "./mailbox";
 import { senderName } from "./MailList";
 import { useMailDraft, type MailBusy } from "./mailWork";
@@ -22,7 +24,7 @@ export function MailDraftError({ error, report }: { error: string; report: boole
 /** The draft editor, for a reply and for a new message. It holds nothing itself: every
  *  keystroke goes to `onEdit`, which saves it. */
 export function MailComposer({
-  draft,
+  draft, suggestedFile,
   busy,
   saving,
   onRetry,
@@ -30,10 +32,14 @@ export function MailComposer({
   onSend,
   onDiscard,
   onRewrite,
+  question,
+  onAnswer,
+  onDismiss,
   older = false,
   onRestore,
 }: {
   draft: MailDraft;
+  suggestedFile?: MailSources["file"];
   busy: MailBusy;
   saving?: boolean;
   onRetry?: () => void;
@@ -42,6 +48,9 @@ export function MailComposer({
   onDiscard: () => void;
   /** Have Mimi write the reply again, with one line on how. A reply only. */
   onRewrite?: (guidance: string) => void;
+  question?: MailQuestion;
+  onAnswer?: (choice: string) => void;
+  onDismiss?: () => void;
   /** The conversation has a newer message than the one this reply answers. */
   older?: boolean;
   /** Put back what was in the editor before Mimi wrote over it; absent when there is nothing to put back. */
@@ -57,6 +66,7 @@ export function MailComposer({
   useEffect(() => box.current?.scrollIntoView?.({ block: "nearest" }), []);
   const reviewing = review === draft;
   const locked = busy !== "" || reviewing;
+  const unfinished = draft.reply && /\[(?:(?:confirm|choose|provide|decide|insert|specify|enter|add|fill in|your|Mimi:|TBD|TODO)\b[^\]\n]{0,180}|(?:date|time|name|amount|deadline|link|location))\]/i.test(draft.body);
   const field = (name: "to" | "cc" | "subject", label: string) => (
     <label className="mail-field">
       <span>{label}</span>
@@ -91,6 +101,17 @@ export function MailComposer({
       {field("to", t("To"))}
       {field("cc", t("Cc"))}
       {field("subject", t("Subject"))}
+      {draft.drive_file ? <div className="mail-side-hint">
+        <span data-no-translate>{t("Attached from Drive")}, {draft.drive_file.name}, {draft.drive_file.account}</span>
+        <button className="btn sm ml-2" disabled={locked} onClick={() => onEdit({drive_file: null})}>{t("Remove")}</button>
+      </div> : suggestedFile && <button className="btn sm self-start" disabled={locked}
+        onClick={() => onEdit({drive_file: suggestedFile})}>{t("Attach")} <span data-no-translate>{suggestedFile.name}</span></button>}
+      {question && onAnswer && onDismiss && (
+        <MailFollowUp key={question.id} question={question} busy={locked} onAnswer={onAnswer} onDismiss={onDismiss} />
+      )}
+      {unfinished && !question && (
+        <p className="mail-side-hint" role="status">{t("Replace the missing details in brackets or ask Mimi to rewrite this reply.")}</p>
+      )}
       <textarea
         className="tmpl-input mail-draft-body"
         data-testid="mail-draft-body"
@@ -104,7 +125,7 @@ export function MailComposer({
         <p className="mail-side-hint">{t("The original message will be quoted beneath your reply.")}</p>
       )}
       <div className="mail-composer-actions">
-        <button className="btn-primary" data-testid="mail-send" disabled={locked || !draft.to.trim()} onClick={() => setReview(draft)}>
+        <button className="btn-primary" data-testid="mail-send" disabled={locked || !!question || unfinished || !draft.to.trim()} onClick={() => setReview(draft)}>
           {busy === "sending" ? t("Sending…") : t("Review and send")}
         </button>
         <button className="btn sm" data-testid="mail-discard" disabled={locked} onClick={() => setAsking(true)}>
@@ -115,7 +136,7 @@ export function MailComposer({
             ? <button className="link" disabled={locked} onClick={onRetry}>{t("Retry save")}</button>
             : t("Saved")}
         </span>
-        {onRewrite && (
+        {onRewrite && !question && (
           <form
             className="mail-rewrite"
             onSubmit={(event) => {
@@ -161,7 +182,11 @@ export function MailComposer({
               {draft.cc.trim() && <><dt>{t("Cc")}</dt><dd data-no-translate>{draft.cc}</dd></>}
               <dt>{t("Subject")}</dt><dd data-no-translate>{draft.subject.trim() || t("No subject")}</dd>
             </dl>
-            <p className="text-muted">{t("No attachments")}</p>
+            {draft.drive_file ? <p data-no-translate>Attachment, {draft.drive_file.name} from {draft.drive_file.account},
+              {" "}{new Date(draft.drive_file.modified).toLocaleString()}</p> :
+              <p className={/\b(?:attached|attachment|enclosed)\b/i.test(draft.body) ? "mail-error" : "text-muted"}>
+                {t("No attachments")}{/\b(?:attached|attachment|enclosed)\b/i.test(draft.body) && ". Your draft mentions a file. Check before sending."}
+              </p>}
             <div className="mail-review-text" data-no-translate>{draft.body.trim() ? draft.body : t("Empty message")}</div>
             {draft.quote && <details>
               <summary>{t("Original message")}</summary>
@@ -209,8 +234,17 @@ export function MailDraftPane({
   return (
     <div className="mail-reader" data-testid="mail-draft-pane">
       <MailDraftError error={work.error} report={work.modelFailed} />
+      {work.draft && <MailSourcesPanel attachmentOnly={!work.draft.reply} value={work.sources}
+        onChange={work.setSources} disabled={work.busy !== ""} />}
+      {work.draft?.reply && <MailAudienceSelect value={work.audience} onChange={work.setAudience} disabled={work.busy !== ""} />}
       {work.draft ? (
         <MailComposer
+          question={work.question}
+          onAnswer={(choice) => work.question && void work.write(answer, "", {
+            question: work.question.prompt, answer: choice,
+          })}
+          onDismiss={work.dismissQuestion}
+          suggestedFile={work.sources.file}
           draft={work.draft}
           busy={work.busy}
           saving={work.saving}

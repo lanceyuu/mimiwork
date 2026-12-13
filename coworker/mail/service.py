@@ -8,6 +8,7 @@ from this file, and its `email_send` and `email_save_draft` still stop for appro
 from __future__ import annotations
 
 import functools
+import hashlib
 import imaplib
 import json
 import re
@@ -34,7 +35,7 @@ from ..connectors.email_tools import (
 )
 from ..secrets import SecretStore
 from . import reply as reply_writer
-from . import triage
+from . import sources, triage, writing
 from .imap import MailConnection, MailError
 from .render import attachment_bytes, attachments, render_message
 from .store import DRAFT_FIELDS, MailStore
@@ -297,6 +298,9 @@ class MailService:
         # in flight, and `send_started_at` in the cache says a send was cut short.
         self._sending: set[str] = set()
         self._sending_lock = threading.Lock()
+        self._style_lock = threading.RLock()
+        # A digest lets us distinguish edits from accepting the model output as-is.
+        self._proposed: dict[str, tuple[str, bytes]] = {}
 
     def _account(self) -> str:
         profile = email_profile(self._secrets, self._account_id)
@@ -341,7 +345,9 @@ class MailService:
         The pass under way is ended first, or it would write the mail straight back."""
         self._sync.stop()
         self._conn.close()
-        self._store.clear()
+        with self._style_lock:
+            self._store.clear()
+            self._proposed.clear()
 
     # -- reading ---------------------------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -353,6 +359,7 @@ class MailService:
             "address": account,
             "syncing": self._sync.running,
             "revision": self._store.revision,
+            "draft_revision": self._store.draft_revision,
             "last_sync": float(self._store.get("last_sync") or 0),
             "last_error": self._store.get("last_error"),
             "can_archive": bool(self._store.get("can_archive")),
@@ -384,6 +391,9 @@ class MailService:
             for row in rows:
                 # Names where the mail gives them, as the inbox shows a sender's name.
                 people = _people(row.pop("recipients"))
+                row["awaiting_reply"] = row.pop("sent_last") and any(
+                    address.casefold() != account.casefold() for _, address in people
+                )
                 row["to"] = ", ".join(" ".join(name.split()) or address for name, address in people)
             return {"ok": True, "threads": rows}
         rows = self._store.threads(self._account(), INBOX)
@@ -651,6 +661,7 @@ class MailService:
                     comments=[],
                     name=str(profile.get("display_name") or "").strip(),
                     ahead=True,
+                    style=writing.prompt(self._styles(account), "default"),
                 )
                 problem = "" if text else "The model returned nothing."
             except _Stopped:
@@ -667,7 +678,8 @@ class MailService:
                 # Nothing to put in it: an empty reply nobody asked for is not left behind.
                 self._store.delete_draft(account, draft["id"])
                 continue
-            self._store.update_draft(account, draft["id"], {"body": text}, time.time())
+            if self._store.update_draft(account, draft["id"], {"body": text}, time.time()):
+                self._remember_proposal(account, draft["id"], "default", text)
 
     def thread(self, key: str) -> dict[str, Any]:
         account = self._account()
@@ -848,6 +860,94 @@ class MailService:
             return {"ok": False, "error": f"Could not save the file: {exc.strerror or exc}"}
         return {"ok": False, "error": "Could not save the file: too many files with this name."}
 
+    # -- writing preferences ----------------------------------------------------------
+    def _styles(self, account: str) -> dict[str, Any]:
+        return json.loads(self._store.get(f"writing:{account}") or "{}")
+
+    def writing_styles(self) -> dict[str, Any]:
+        account = self._account()
+        if not account:
+            return _not_connected()
+        profiles = self._styles(account)
+        visible = {}
+        for audience, profile in profiles.items():
+            samples = profile.get("samples", [])
+            visible[audience] = {
+                **writing.clean_settings(profile),
+                "learned": writing.suggest(samples) if samples else {},
+            }
+        return {"ok": True, "styles": visible}
+
+    def put_writing_style(self, audience: str, values: Any) -> dict[str, Any]:
+        account = self._account()
+        if not account:
+            return _not_connected()
+        try:
+            if audience not in writing.AUDIENCES:
+                raise ValueError
+            profile = writing.clean_settings(values)
+        except ValueError:
+            return {"ok": False, "error": "Check the audience and writing preferences."}
+        with self._style_lock:
+            profiles = self._styles(account)
+            if profile["learn"]:
+                profile["samples"] = profiles.get(audience, {}).get("samples", [])
+            else:
+                # Turning learning off forgets both old observations and pending ones.
+                self._proposed = {k: v for k, v in self._proposed.items() if v[0] != audience}
+            profiles[audience] = profile
+            self._store.put(f"writing:{account}", json.dumps(profiles))
+            return self.writing_styles()
+
+    @_answers
+    def suggest_writing_style(self, keys: Any) -> dict[str, Any]:
+        """The latest sent reply per selected conversation. Never use an inbound message."""
+        account = self._account()
+        if not account:
+            return _not_connected()
+        if (not isinstance(keys, list) or not 1 <= len(keys) <= 5
+                or any(not isinstance(key, str) or not _KEY.fullmatch(key) for key in keys)
+                or len(set(keys)) != len(keys)):
+            return {"ok": False, "error": "Choose one to five different sent conversations."}
+        folder = self._store.folder_for(account, "sent")
+        samples = []
+        for key in keys:
+            rows = self._store.thread_rows(account, key, folder) if folder else []
+            if not rows:
+                return {"ok": False, "error": "A selected example is no longer in Sent. Refresh and try again."}
+            row = max(rows, key=lambda r: (r["date"], r["uid"]))
+            if row["size"] > _AHEAD_MAX_BYTES:
+                return {"ok": False, "error": "An example is too large. Choose a smaller message."}
+            msg = self._conn.message(folder, row["uid"])
+            if (msg is None or thread_key(msg, account=account, folder=folder, uid=row["uid"]) != key
+                    or account.casefold() not in {address.casefold() for _, address in _people(msg.get("From"))}):
+                return {"ok": False, "error": "Choose messages sent from this address."}
+            sample = writing.traits(render_message(msg)["text"])
+            if not sample:
+                return {"ok": False, "error": "Choose examples that contain your own reply text."}
+            samples.append(sample)
+        return {"ok": True, "suggestion": writing.suggest(samples)}
+
+    def _remember_proposal(self, account: str, draft_id: str, audience: str, text: str) -> None:
+        with self._style_lock:
+            self._proposed.pop(draft_id, None)
+            if self._styles(account).get(audience, {}).get("learn"):
+                if len(self._proposed) >= 256:
+                    self._proposed.pop(next(iter(self._proposed)))
+                self._proposed[draft_id] = (audience, hashlib.sha256(text.strip().encode()).digest())
+
+    def _learn_from_edits(self, account: str, row: dict[str, Any]) -> None:
+        with self._style_lock:
+            proposed = self._proposed.pop(row["id"], None)
+            if not proposed or proposed[1] == hashlib.sha256(row["body"].strip().encode()).digest():
+                return
+            profiles = self._styles(account)
+            profile = profiles.get(proposed[0])
+            sample = writing.traits(row["body"])
+            if profile and profile.get("learn") and sample:
+                profile["samples"] = [sample, *profile.get("samples", [])[:9]]
+                self._store.put(f"writing:{account}", json.dumps(profiles))
+
     # -- comments --------------------------------------------------------------------
     # Comments and drafts are kept by conversation, not by where its mail sits, so they
     # are there for a search result too, and stay when the conversation is archived.
@@ -879,10 +979,16 @@ class MailService:
 
     # -- drafts ----------------------------------------------------------------------
     def _draft(self, row: dict[str, Any], *, include_quote: bool = True) -> dict[str, Any]:
+        question = json.loads(row["question"]) if row.get("question") else None
+        if question and not include_quote:
+            # Prior decisions and guidance are only needed when the draft is opened.
+            question = {k: question[k] for k in ("id", "prompt", "choices")}
         return {
             # Only an open draft needs its original. The list is polled frequently.
             **({"quote": _with_original({**row, "body": ""}).lstrip("\n")} if include_quote and row["orig_text"] else {}),
             "id": row["id"],
+            **({"question": question} if question else {}),
+            **({"drive_file": json.loads(row["drive_file"])} if row.get("drive_file") else {}),
             "thread_key": row["thread_key"],
             "to": row["recipients"],
             "cc": row["cc"],
@@ -929,7 +1035,8 @@ class MailService:
             answered = _one_line(msg.get("Message-ID"))
             existing = self._store.reply_draft(account, key)
             if existing:
-                in_use = existing["body"].strip() or existing["id"] in self._sending
+                in_use = (existing["body"].strip() or existing.get("drive_file") or existing.get("question")
+                          or existing["id"] in self._sending)
                 if existing["orig_message_id"] == answered or in_use:
                     return {"ok": True, "draft": self._draft(existing)}
                 # Left empty on an earlier message of the conversation. Kept, it would
@@ -955,7 +1062,7 @@ class MailService:
         else:
             # Pressing New message again gives back the one still empty, not another.
             for old in self._store.drafts(account):
-                if not old["thread_key"] and not any(old[name] for name in DRAFT_FIELDS):
+                if not old["thread_key"] and not old.get("drive_file") and not any(old[name] for name in DRAFT_FIELDS):
                     return {"ok": True, "draft": self._draft(old)}
         row.update(id=uuid.uuid4().hex, account=account, updated_at=time.time())
         try:
@@ -973,6 +1080,12 @@ class MailService:
             return _not_connected()
         fields = fields if isinstance(fields, dict) else {}
         clean = {}
+        if "drive_file" in fields:
+            item = fields["drive_file"]
+            try:
+                clean["drive_file"] = json.dumps(sources.validate_file(item)) if item is not None else ""
+            except sources.SourceError as exc:
+                return {"ok": False, "error": str(exc)}
         for name, column in _DRAFT_NAMES.items():
             if name not in fields:
                 continue
@@ -987,6 +1100,15 @@ class MailService:
         with self._sending_lock:
             if draft_id in self._sending:
                 return {"ok": False, "error": "This message is already being sent."}
+            if "resolve_question" in fields:
+                # A stale editor must not dismiss a more recent question. Save a
+                # regenerated reply and clear its question in the same transaction.
+                current = self._store.draft(account, draft_id)
+                if not current:
+                    return {"ok": False, "error": _NO_DRAFT}
+                if not current["question"] or json.loads(current["question"])["id"] != fields["resolve_question"]:
+                    return {"ok": False, "error": "The question changed. Reopen this draft."}
+                clean["question"] = ""
             if not self._store.update_draft(account, draft_id, clean, time.time()):
                 return {"ok": False, "error": _NO_DRAFT}
         return {"ok": True}
@@ -999,11 +1121,15 @@ class MailService:
             if draft_id in self._sending:
                 return {"ok": False, "error": "This message is already being sent."}
             self._store.delete_draft(account, draft_id)
+            with self._style_lock:
+                self._proposed.pop(draft_id, None)
         return {"ok": True}
 
-    def write_reply(self, draft_id: str, guidance: str = "") -> dict[str, Any]:
-        """Ask the model for the text of a reply, from the conversation's comments. Sends
-        nothing and changes nothing: the text goes back to the screen for the user to edit."""
+    def write_reply(
+        self, draft_id: str, guidance: str = "", *, audience: str = "default", answers: Any = None,
+        context: str = "",
+    ) -> dict[str, Any]:
+        """Return the editable text to the screen. Only a private question is persisted here."""
         account = self._account()
         if not account:
             return _not_connected()
@@ -1011,7 +1137,14 @@ class MailService:
         if row is None or not row["thread_key"]:
             return {"ok": False, "error": _NO_DRAFT}
         noted = self._store.comments(account, row["thread_key"])
-        if not row["body"].strip() and not reply_writer.has_something_to_say(noted["comments"], noted["note"]):
+        try:
+            decisions = reply_writer.clean_answers(answers)
+            if audience not in writing.AUDIENCES or not isinstance(context, str) or len(context) > 40_000:
+                raise ValueError
+        except ValueError:
+            return {"ok": False, "error": "Check the audience, answers and selected sources."}
+        if (not row["body"].strip() and not context.strip() and not decisions
+                and not reply_writer.has_something_to_say(noted["comments"], noted["note"])):
             return {"ok": False, "error": "Add a comment or a note first, so Mimi knows what to say."}
         profile = email_profile(self._secrets, self._account_id)
         try:
@@ -1028,9 +1161,39 @@ class MailService:
                 name=str(profile.get("display_name") or "").strip(),
                 guidance=str(guidance or ""),
                 draft=row["body"],
+                style=writing.prompt(self._styles(account), audience),
+                answers=decisions,
+                context=context,
             )
             if not text:
                 raise RuntimeError("The model returned nothing. Try again.")
+            evidence = [
+                row["orig_text"], row["orig_subject"], noted["note"], *[c["note"] for c in noted["comments"]],
+                str(guidance or ""), *[pair["answer"] for pair in decisions],
+            ]
+            question = reply_writer.clarification(text, sources=evidence)
+            if question:
+                if len(decisions) >= 10:
+                    raise RuntimeError("Please complete the remaining details directly in the draft.")
+                reply_writer.check_private_sources(question["prompt"], context, evidence)
+                # Keep the question with its local draft. Selected Slack or Drive
+                # excerpts stay ephemeral and must be reselected after leaving.
+                pending = {
+                    **question, "id": uuid.uuid4().hex, "audience": audience,
+                    "answers": decisions, "guidance": str(guidance or "")[:reply_writer.GUIDANCE_LIMIT],
+                    "had_sources": bool(context),
+                }
+                with self._sending_lock:
+                    current = self._store.draft(account, draft_id)
+                    if not current:
+                        return {"ok": False, "error": _NO_DRAFT}
+                    if draft_id in self._sending or current["question"] != row["question"]:
+                        return {"ok": False, "error": "This draft changed. Reopen it and try again."}
+                    if not self._store.update_draft(account, draft_id, {"question": json.dumps(pending)}, time.time()):
+                        return {"ok": False, "error": _NO_DRAFT}
+                return {"ok": True, "question": pending}
+            reply_writer.check_private_sources(text, context, [*evidence, row["body"]])
+            self._remember_proposal(account, draft_id, audience, text)
         except Exception as exc:  # every way a provider can fail lands here
             return {"ok": False, "error": f"Mimi could not write the reply. {exc}".strip()}
         return {"ok": True, "text": text}
@@ -1053,8 +1216,15 @@ class MailService:
             row = self._store.draft(account, draft_id)
             if row is None:
                 return {"ok": False, "error": _NO_DRAFT}
+            if row["question"]:
+                return {"ok": False, "error": "Answer or dismiss the private question before sending."}
+            if row["thread_key"] and reply_writer.unfinished(row["body"]):
+                return {"ok": False, "error": "Complete the missing details in the reply before sending."}
             # A different editor may have saved after the preview was opened.
             # Compare the same snapshot we compose from, using update_draft's header rules.
+            attachment = json.loads(row["drive_file"]) if row.get("drive_file") else None
+            if (reviewed or {}).get("drive_file") != attachment:
+                return {"ok": False, "error": "The attachment changed. Open the draft and review it again."}
             if reviewed is not None:
                 for name, column in _DRAFT_NAMES.items():
                     value = reviewed.get(name)
@@ -1088,6 +1258,8 @@ class MailService:
                 )
                 if isinstance(msg, dict):
                     raise ValueError(msg.get("error"))
+                if attachment:
+                    sources.attach_reviewed(self._secrets, msg, attachment)
                 msg["Date"] = formatdate(localtime=True)
             except Exception as exc:
                 # Nothing has left the computer yet.
@@ -1104,6 +1276,12 @@ class MailService:
             if "error" in result:
                 return {"ok": False, "error": _plain_send_error(str(result["error"]))}
             self._store.delete_draft(account, draft_id)
+            try:
+                self._learn_from_edits(account, row)
+            except Exception:
+                # The server has already accepted the message. An optional style
+                # update must never invite another send.
+                pass
             if row["thread_key"]:
                 # The reply has answered them.
                 self._store.put_comments(account, row["thread_key"], [], "")
