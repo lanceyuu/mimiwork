@@ -7,20 +7,17 @@ import {
   type GmailAccount,
 } from "../../api";
 import { ConnectorBadge } from "../../connectors/ConnectorIcon";
+import { useT } from "../../i18n";
 import type { DetailProps } from "./ConnectorsSection";
 import { ToolsDisclosure } from "./ToolsDisclosure";
 import { FOOT, GRP, GRP_H, PILL_ACCENT, ROW, TAG_ACCENT, TAG_WARN, XBTN } from "./ui";
 import { Icon } from "../Icon";
 
-// The Gmail detail page (UX-DECISIONS §21): connected mailboxes (multi-account,
-// Default badge, per-account disconnect) + "Never show agents" privacy filters.
-// Adding an account launches managed OAuth DIRECTLY — Gmail has one connect mode,
-// so no modal (the pill-modal is only for ≥2-mode connectors like Slack).
-
 const LABEL = "text-[12.5px] text-muted w-24 shrink-0";
 
 export function GmailDetail({ c, slack: _slack, onChanged }: DetailProps) {
-  const [showAdd, setShowAdd] = useState(false);
+  const t = useT();
+  const [connecting, setConnecting] = useState<{ email?: string } | null>(null);
   const accounts = (c.accounts ?? []) as GmailAccount[]; // email-keyed (pre-generic-layer shape)
 
   return (
@@ -45,26 +42,23 @@ export function GmailDetail({ c, slack: _slack, onChanged }: DetailProps) {
         <button
           className={PILL_ACCENT}
           data-testid="add-account-btn"
-          onClick={() => setShowAdd(true)}
+          onClick={() => setConnecting({})}
         >
           ＋ Add account
         </button>
       </div>
-
-      {!c.connected && (
-        <div className={GRP}>
-          <div className={ROW + " text-[12.5px] text-muted"}>
-            Sign in with Google — each mailbox stays separate, agents say which one they use.
-          </div>
-        </div>
-      )}
 
       {accounts.length > 0 && (
         <>
           <div className={GRP_H + " !mt-0"}>Accounts</div>
           <div className={GRP} data-testid="gmail-accounts">
             {accounts.map((a) => (
-              <AccountRow key={a.email} a={a} onChanged={onChanged} />
+              <AccountRow
+                key={a.email}
+                a={a}
+                onChanged={onChanged}
+                onReconnect={() => setConnecting({ email: a.email })}
+              />
             ))}
           </div>
         </>
@@ -72,11 +66,13 @@ export function GmailDetail({ c, slack: _slack, onChanged }: DetailProps) {
 
       <FiltersGroup c={c} onChanged={onChanged} />
 
-      {showAdd && (
+      {connecting && (
         <AddConnectionModal
           c={c}
-          title="Add an account"
-          onClose={() => setShowAdd(false)}
+          title={connecting.email
+            ? t("Sign in again as {address}").replace("{address}", connecting.email)
+            : t("Add a Gmail account")}
+          onClose={() => setConnecting(null)}
           onChanged={onChanged}
         />
       )}
@@ -90,15 +86,23 @@ export function GmailDetail({ c, slack: _slack, onChanged }: DetailProps) {
   );
 }
 
-function AccountRow({ a, onChanged }: { a: GmailAccount; onChanged: () => void }) {
+function AccountRow({ a, onChanged, onReconnect }: {
+  a: GmailAccount;
+  onChanged: () => void;
+  onReconnect: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   return (
-    <div className={ROW} data-testid={`gmail-account-${a.email}`}>
+    <div className={ROW + " flex-wrap"} data-testid={`gmail-account-${a.email}`}>
       <span className="min-w-0 flex-1 flex items-center gap-2">
         <span className="text-[13px] font-medium truncate">{a.email}</span>
         {a.default && <span className={TAG_ACCENT}>Default</span>}
-        {a.needs_reauth && <span className={TAG_WARN}><Icon name="alert" size={12} className="inline-block align-[-2px]" /> Sign in again</span>}
       </span>
+      {a.needs_reauth && (
+        <button className={TAG_WARN + " hover:underline"} onClick={onReconnect} disabled={busy}>
+          <Icon name="alert" size={12} className="inline-block align-[-2px]" /> Sign in again
+        </button>
+      )}
       {!a.default && (
         <button
           className="text-[12px] text-muted hover:text-ink shrink-0"

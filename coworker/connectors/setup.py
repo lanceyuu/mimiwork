@@ -244,10 +244,12 @@ def _gmail_account_list(secrets: SecretStore) -> list[dict[str, Any]]:
                 "email": email,
                 "default": email == default,
                 "managed": bool(profile.get("managed")),
+                "mode": "browser" if profile.get("mode") == "browser" else "",
                 "scopes": profile.get("scope") or "",
                 # Expired with no way to renew silently → the GUI offers Reauthorize.
                 "needs_reauth": bool(
-                    expires and expires < time() and not profile.get("refresh_token")
+                    profile.get("needs_reauth")
+                    or (expires and expires < time() and not profile.get("refresh_token"))
                 ),
             }
         )
@@ -378,6 +380,13 @@ def connect_connector(
         profile["approval_owner_ids"] = list(existing["approval_owner_ids"])
     if identity:
         profile["account"] = identity
+    if name == "gmail":
+        # A manual connection beside browser accounts must retain the default
+        # mailbox and the user's sender and label filters.
+        from . import gmail_accounts
+
+        profile.setdefault("account", "default")
+        return gmail_accounts.managed_connect_account(secrets, profile)
     if d.account_field:
         # Account-patterned connector: connecting ADDS an account (a second
         # submit with different creds is a second account, not an overwrite).

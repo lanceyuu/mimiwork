@@ -2,9 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Connector } from "../../api";
 import { AddConnectionModal } from "./AddConnectionModal";
+import { setLang } from "../../i18n";
 
 afterEach(() => {
   cleanup();
+  setLang("en");
   vi.unstubAllGlobals();
 });
 
@@ -21,11 +23,35 @@ const slack: Connector = {
 
 it("explains missing app setup and still allows manual Socket Mode", () => {
   render(<AddConnectionModal c={{ ...slack, browser_configured: false }} onChanged={vi.fn()} onClose={vi.fn()} />);
-  expect(screen.getByRole("status").textContent).toContain("needs setup");
+  expect(screen.getByRole("status").textContent).toContain("settings for Slack sign-in");
   expect(screen.queryByTestId("browser-sign-in")).toBeNull();
   fireEvent.click(screen.getByTestId("modal-pane-manual"));
   expect(screen.getByPlaceholderText(/Bot token/)).toBeTruthy();
   expect(screen.getByPlaceholderText(/App token/)).toBeTruthy();
+});
+
+it.each([["gmail", "Gmail"], ["google_drive", "Google Drive"]])(
+  "explains missing Google sign-in settings for %s and keeps manual setup available",
+  (name, title) => {
+    const c = { ...slack, name, title, logo: name, browser_configured: false,
+      fields: [{ ...slack.fields[0], key: "access_token", label: "OAuth access token" }] };
+    render(<AddConnectionModal c={c} onChanged={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByRole("status").textContent).toContain("settings for Google sign-in");
+    expect(screen.getByRole("status").textContent).toContain("Choose Manual");
+    expect(screen.queryByTestId("browser-sign-in")).toBeNull();
+    fireEvent.click(screen.getByTestId("modal-pane-manual"));
+    expect(screen.getByLabelText("OAuth access token").getAttribute("type")).toBe("password");
+  },
+);
+
+it("describes Gmail access in the selected language without showing Drive or Slack permissions", () => {
+  setLang("fr");
+  const c = { ...slack, name: "gmail", title: "Gmail", logo: "gmail" };
+  render(<AddConnectionModal c={c} onChanged={vi.fn()} onClose={vi.fn()} />);
+  const modal = screen.getByRole("dialog", { name: "Connecter Gmail" });
+  expect(modal.textContent).toContain("enregistrer des brouillons");
+  expect(modal.textContent).not.toMatch(/Drive|Slack/);
+  expect(screen.getByTestId("browser-sign-in").textContent).toBe("Se connecter avec Google");
 });
 
 it("cancels the correct Slack attempt even if the user switches panes before launch finishes", async () => {

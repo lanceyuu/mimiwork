@@ -451,15 +451,10 @@ export async function mockApi(page: import("@playwright/test").Page) {
     installations: githubState.installations.map((i) => ({ ...i, allowed_users: [...i.allowed_users] })),
     unauthorized: githubParked.map((x) => ({ ...x })),
   });
-  // Gmail — PER-TEST multi-account state (starts disconnected; managed connects add
-  // mailboxes instantly, mirroring the backend's gmail:account:<email> profiles).
-  // NOTE: the real server currently sends managed_paused: true for the Google trio
-  // (CASA pending). The fixture keeps gmail UNPAUSED because the cloud-machinery specs
-  // use its one-click as their subject; the paused UI is covered by google-paused.spec.ts
-  // via a per-test connectors override.
+  // Browser and manual sign-ins use the same local Gmail account list.
   const gmailState = {
     accounts: [] as {
-      email: string; default: boolean; managed: boolean; scopes: string; needs_reauth: boolean;
+      email: string; default: boolean; managed: boolean; scopes: string; needs_reauth: boolean; mode?: string;
     }[],
     filters: { senders: [] as string[], labels: [] as string[] },
   };
@@ -468,6 +463,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
     const base = CONNECTORS.connectors.find((c: any) => c.name === "gmail");
     return {
       ...base,
+      managed: false, browser_auth: true, browser_configured: true,
       connected: gmailState.accounts.length > 0,
       enabled: gmailState.accounts.length > 0,
       account: gmailState.accounts.find((a) => a.default)?.email ?? null,
@@ -1682,8 +1678,21 @@ export async function mockApi(page: import("@playwright/test").Page) {
       }
       return json({ ok: false, error: `${name} has no MCP connect path` });
     }
+    if (p.endsWith("/v1/connectors/gmail/browser-connect") && m === "POST") {
+      return json({ ok: true, flow_id: String(gmailState.accounts.length) });
+    }
+    if (/\/v1\/connectors\/gmail\/browser-connect\/\d+$/.test(p) && m === "GET") {
+      const i = Number(p.split("/").pop());
+      if (i === gmailState.accounts.length) {
+        gmailState.accounts.push({
+          email: GMAIL_NEXT[i] || `acct${i}@x.com`, default: i === 0, managed: false, mode: "browser",
+          scopes: "gmail.readonly gmail.compose", needs_reauth: false,
+        });
+      }
+      return json({ ok: true, status: "connected" });
+    }
     if (/\/v1\/connectors\/[^/]+\/connect$/.test(p) && m === "POST") {
-      // Manual connect (the only connect path since the managed broker was removed):
+      // Manual connect:
       // account-patterned connectors land the next account, everything else flips
       // the base connector to connected.
       if (p.includes("/connectors/gmail/")) {

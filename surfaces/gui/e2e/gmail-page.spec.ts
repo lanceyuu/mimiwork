@@ -1,21 +1,16 @@
-// The Gmail detail page (M3.6 Step 3, UX-DECISIONS §21): multi-account with a
-// Default badge, per-account disconnect, direct one-click add (no modal — Gmail
-// has one connect mode), and the "Never show agents" filter lists.
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
 
-async function openConnectors(page) {
+async function openConnectors(page: Page) {
   await page.goto("/");
   await page.getByTestId("account-row").click();
   await page.getByRole("button", { name: "Connectors", exact: true }).click();
 }
 
-async function connectFirstAccount(page) {
+async function connectFirstAccount(page: Page) {
   await openConnectors(page);
-  // gmail starts disconnected → Available row → modal → manual token connect
-  // (the managed one-click went with the the hosted relay's removal).
   await page.getByTestId("connector-gmail").getByRole("button", { name: "Connect", exact: true }).click();
-  await page.getByPlaceholder("").first(); // modal open
+  await page.getByTestId("modal-pane-manual").click();
   await page.locator(".conn-field input").first().fill("ya29.token");
   await page.getByRole("button", { name: "Connect", exact: true }).last().click();
   await expect(page.getByTestId("connector-gmail")).toContainText("rohit@gmail.com", {
@@ -23,7 +18,29 @@ async function connectFirstAccount(page) {
   });
 }
 
-test("connect, then add a second account from the page; first stays default", async ({
+test("Google sign-in adds two Gmail accounts without asking for tokens or changing the default", async ({ page }, testInfo) => {
+  await openConnectors(page);
+  const row = page.getByTestId("connector-gmail");
+  await row.getByRole("button", { name: "Connect", exact: true }).click();
+  const modal = page.getByTestId("add-connection-modal");
+  const signIn = modal.getByRole("button", { name: "Sign in with Google" });
+  await expect(modal).toContainText("save drafts and send messages with your approval");
+  await expect(modal.locator("input")).toHaveCount(0);
+  await modal.getByRole("dialog").screenshot({ path: testInfo.outputPath("gmail-sign-in.png") });
+  await signIn.click();
+  await expect(modal.getByRole("status")).toContainText("your browser");
+  await expect(row).toContainText("rohit@gmail.com");
+  await row.click();
+  await page.getByTestId("add-account-btn").click();
+  await expect(modal).toContainText("Add a Gmail account");
+  await expect(modal.locator("input")).toHaveCount(0);
+  await signIn.click();
+  await expect(page.getByTestId("gmail-account-work@dlai.com")).toBeVisible();
+  await expect(page.getByTestId("gmail-account-rohit@gmail.com")).toContainText("Default");
+  await expect(modal).toHaveCount(0);
+});
+
+test("manual setup also keeps the first Gmail account as the default", async ({
   page,
 }) => {
   await connectFirstAccount(page);
@@ -31,6 +48,7 @@ test("connect, then add a second account from the page; first stays default", as
   await expect(page.getByTestId("gmail-detail")).toBeVisible();
 
   await page.getByTestId("add-account-btn").click();
+  await page.getByTestId("modal-pane-manual").click();
   await page.locator(".conn-field input").first().fill("ya29.second");
   await page.getByRole("button", { name: "Connect", exact: true }).last().click();
   const rohit = page.getByTestId("gmail-account-rohit@gmail.com");
@@ -49,6 +67,7 @@ test("Make default moves the badge; disconnecting the default repoints it", asyn
   await connectFirstAccount(page);
   await page.getByTestId("connector-gmail").click();
   await page.getByTestId("add-account-btn").click();
+  await page.getByTestId("modal-pane-manual").click();
   await page.locator(".conn-field input").first().fill("ya29.second");
   await page.getByRole("button", { name: "Connect", exact: true }).last().click();
   await expect(page.getByTestId("gmail-account-work@dlai.com")).toBeVisible({ timeout: 10_000 });

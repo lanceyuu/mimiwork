@@ -4,6 +4,7 @@ import {
   type Connector,
 } from "../../api";
 import { ConnectorBadge } from "../../connectors/ConnectorIcon";
+import { useT } from "../../i18n";
 import { ConnectSetup } from "../ManageTabs";
 import { PILL_LINE } from "./ui";
 import { BrowserSignIn } from "./BrowserSignIn";
@@ -24,6 +25,8 @@ export function AddConnectionModal({
   onClose: () => void;
   onChanged: () => void;
 }) {
+  const t = useT();
+  const heading = title ? t(title) : t("Connect {service}").replace("{service}", c.title);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -39,12 +42,12 @@ export function AddConnectionModal({
         // (owner hit on a laptop, 2026-09-09).
         className="absolute left-1/2 top-[7vh] -translate-x-1/2 w-[480px] max-w-[calc(100vw-2rem)] max-h-[86vh] overflow-y-auto bg-panel rounded-2xl border border-line shadow-2xl"
         role="dialog"
-        aria-label={title || `Connect ${c.title}`}
+        aria-label={heading}
       >
         <div className="flex items-center gap-3 px-5 pt-5">
           <ConnectorBadge connector={c} size={34} title={c.title} />
-          <div className="flex-1 font-semibold text-[16px] tracking-tight">
-            {title || `Connect ${c.title}`}
+          <div className="flex-1 min-w-0 break-words font-semibold text-[16px] tracking-tight">
+            {heading}
           </div>
           <button className="text-faint hover:text-ink text-[18px] leading-none" onClick={onClose} title="Close">
             ×
@@ -59,6 +62,7 @@ export function AddConnectionModal({
 
 // Settings and the conversation's Access panel offer the same sign-in choices.
 export function ConnectionOptions({ c, onConnected }: { c: Connector; onConnected: () => void }) {
+  const t = useT();
   const [pane, setPane] = useState<"one" | "manual">("one");
   const browser = !!c.browser_auth;
   const oneClick = browser || !!c.mcp;
@@ -79,14 +83,14 @@ export function ConnectionOptions({ c, onConnected }: { c: Connector; onConnecte
                 }
                 onClick={() => setPane(p)}
               >
-                {p === "manual" ? "Manual" : browser ? "Browser sign-in" : "One click"}
+                {p === "manual" ? t("Manual") : browser ? t("Browser sign-in") : t("One click")}
               </button>
             ))}
           </div>
         </div>
       )}
       {oneClick && pane === "one" ? (
-        browser ? <BrowserSignIn c={c} onConnected={onConnected} /> : <McpOneClick c={c} onConnected={onConnected} />
+        browser ? <BrowserSignIn c={c} canUseManual={twoModes} onConnected={onConnected} /> : <McpOneClick c={c} onConnected={onConnected} />
       ) : c.name === "slack" ? (
         <SlackManual onConnected={onConnected} />
       ) : (

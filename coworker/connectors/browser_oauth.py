@@ -51,4 +51,8 @@ def provider_for(name: str):
         from . import drive_oauth
 
         return drive_oauth
+    if name == "gmail":
+        from . import gmail_oauth
+
+        return gmail_oauth
     return None

@@ -85,9 +85,7 @@ class ConnectorDescriptor:
     # every connector authenticates locally, with your own token or a vendor's own
     # OAuth. Kept only so old settings files still load.
     managed: bool = False
-    # One-click temporarily unavailable (e.g. Google pending CASA verification):
-    # the GUI shows a disabled button with a "Coming soon" badge, the server
-    # refuses begin_managed_connect, and the manual path is unaffected.
+    # Legacy broker status. Desktop browser sign-in uses browser_auth separately.
     managed_paused: bool = False
     # Multi-account (accounts.py generic layer): the creds field that names an
     # account (e.g. "project_id"), or "@identity" = the validator's identity
@@ -398,6 +396,21 @@ def _validate_figma(creds: dict) -> ValidationResult:
     )
 
 
+def _validate_gmail(creds: dict) -> ValidationResult:
+    import re
+
+    result = _validate_whoami(
+        "GET",
+        "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+        headers={"Authorization": f"Bearer {creds.get('access_token', '')}"},
+        identity=lambda d: d["emailAddress"],
+    )
+    email = (result.identity or "").strip().lower()
+    if not result.ok or not re.fullmatch(r"[^@\s]+@[^@\s]+", email) or "${" in email:
+        return ValidationResult(False, error="Could not verify this Gmail account.")
+    return ValidationResult(True, identity=email)
+
+
 def _validate_google_drive(creds: dict) -> ValidationResult:
     return _validate_whoami(
         "GET",
@@ -583,13 +596,13 @@ DESCRIPTORS: list[ConnectorDescriptor] = [
             ),
         ],
         instructions=[
-            "Use a Google OAuth access token with the gmail.readonly, gmail.send, "
-            "and gmail.compose scopes (gmail.compose lets it save drafts).",
+            "Use a Google OAuth access token with gmail.readonly and gmail.compose "
+            "to read email, save drafts and send messages.",
             "Paste the access token below.",
         ],
         available=True,
         managed=True,
-        # Google OAuth verification (CASA) pending — one-click off until it clears.
+        validate=_validate_gmail,
         managed_paused=True,
     ),
     ConnectorDescriptor(

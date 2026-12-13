@@ -1,7 +1,7 @@
 """One short-lived, loopback-only browser sign-in per native connector.
 
-Slack requires a registered localhost redirect. Drive uses an ephemeral IPv4
-port. Neither browser receives access to the sidecar API or its launch token.
+Slack requires a registered localhost redirect. Google uses an ephemeral IPv4
+port. The browser never receives access to the sidecar API or its launch token.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from aiohttp import web
 
-from ..connectors import accounts
+from ..connectors import accounts, gmail_accounts
 from ..connectors.browser_oauth import SignInError, provider_for
 from ..connectors.descriptors import get_descriptor
 from ..secrets import SecretStore
@@ -159,7 +159,10 @@ class ConnectorSignIns:
                     raise SignInError("Disconnect Slack Socket Mode before signing in.")
                 self.store.put("slack:default", profile)
             else:
-                saved = accounts.add_account(self.store, name, profile["account"], profile)
+                if name == "gmail":
+                    saved = gmail_accounts.managed_connect_account(self.store, profile)
+                else:
+                    saved = accounts.add_account(self.store, name, profile["account"], profile)
                 if not saved.get("ok"):
                     raise SignInError(_FAILED)
             flow.status = "connected"

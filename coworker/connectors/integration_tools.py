@@ -160,12 +160,29 @@ def _draft_scope_hint(result: dict[str, Any], scope: str) -> dict[str, Any]:
     return result
 
 
-def _gmail_profile(
-    secrets: SecretStore, account: str = ""
-) -> tuple[str, Optional[dict[str, Any]], Optional[dict[str, str]]]:
-    """(email, profile, err) for the requested — or default — mailbox, with the
-    managed token refreshed in place. Multi-account: `gmail:account:<email>`."""
-    from . import gmail_accounts
+def _gmail_missing_permission(details: Any) -> bool:
+    # A quota limit and missing permissions both produce a 403. Only the
+    # permissions failure can be resolved by signing in again.
+    error = details.get("error") if isinstance(details, dict) else None
+    if not isinstance(error, dict):
+        return False
+    for group in ("errors", "details"):
+        entries = error.get(group)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("reason") in (
+                "insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"
+            ):
+                return True
+    return False
+
+
+def _gmail_request(
+    secrets: SecretStore, account: str, method: str, path: str, **kwargs
+) -> tuple[str, str, dict[str, Any]]:
+    """Keep the request and its privacy checks on the same mailbox and grant."""
+    from . import gmail_accounts, gmail_oauth
 
     email, key, profile = gmail_accounts.resolve(secrets, account)
     if profile is None:
@@ -174,13 +191,36 @@ def _gmail_profile(
             if account
             else "gmail is not connected"
         )
-        return "", None, {"error": hint}
-    # `managed` profiles came from the removed cloud broker: their stored access
-    # token still works until it expires, but there is no refresh any more — an
-    # expired one surfaces as the provider's own 401 and needs a manual reconnect.
+        return "", "", {"error": hint}
     if not profile.get("access_token"):
-        return "", None, {"error": f"gmail account {email} has no usable token"}
-    return email, profile, None
+        return "", "", {"error": f"gmail account {email} has no usable token"}
+
+    def request(token: str) -> dict[str, Any]:
+        return _request(
+            method,
+            "https://gmail.googleapis.com/gmail/v1/users/me/" + path,
+            headers=_google_headers(token),
+            **kwargs,
+        )
+
+    browser = profile.get("mode") == "browser"
+    try:
+        token = gmail_oauth.access_token(secrets, email, profile)
+        result = request(token)
+        # A stale credential can be retried on reads. Never replay a send or draft.
+        if browser and method == "GET" and result.get("error") == "HTTP 401":
+            token = gmail_oauth.access_token(secrets, email, profile, rejected=token)
+            result = request(token)
+    except gmail_oauth.SignInError as exc:
+        return "", "", {"error": str(exc)}
+    if browser and result.get("error") in ("HTTP 401", "HTTP 403"):
+        if result["error"] == "HTTP 401" or _gmail_missing_permission(result.get("details")):
+            saved = secrets.get(key) or {}
+            if saved.get("mode") == "browser" and saved.get("access_token") == token:
+                secrets.replace_if_unchanged(key, saved, {**saved, "needs_reauth": True})
+            return "", "", {"error": "Reconnect Gmail in Connectors to continue."}
+        return "", "", {"error": "Gmail declined this request. Please try again later."}
+    return email, token, result
 
 
 def _gcal_profile(
@@ -283,7 +323,7 @@ def _gmail_from_address(message: dict[str, Any]) -> str:
     return ""
 
 
-def _gmail_label_map(token: str) -> dict[str, str]:
+def _gmail_label_map(token: str) -> Optional[dict[str, str]]:
     """Label id → name for the mailbox (names are what the user filters on)."""
     resp = _request(
         "GET",
@@ -291,7 +331,7 @@ def _gmail_label_map(token: str) -> dict[str, str]:
         headers=_google_headers(token),
     )
     if not resp.get("ok"):
-        return {}
+        return None
     labels = (resp.get("data") or {}).get("labels") or []
     return {str(l.get("id") or ""): str(l.get("name") or "") for l in labels}
 
@@ -952,14 +992,8 @@ def make_integration_tools(
     def gmail_search_messages(
         query: str, max_results: int = 10, account: str = ""
     ) -> dict[str, Any]:
-        email, profile, err = _gmail_profile(secrets, account)
-        if err:
-            return err
-        token = profile["access_token"]
-        result = _request(
-            "GET",
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages",
-            headers=_google_headers(token),
+        email, token, result = _gmail_request(
+            secrets, account, "GET", "messages",
             params={"q": query, "maxResults": max(1, min(int(max_results or 10), 20))},
         )
         filters = _gmail_filters(secrets)
@@ -969,6 +1003,8 @@ def make_integration_tools(
             # the user's tool card + audit — never the agent-visible content.
             data = dict(result.get("data") or {})
             label_map = _gmail_label_map(token) if filters["labels"] else {}
+            if label_map is None:
+                return {"error": "Could not check your Gmail label filters. Please try again."}
             kept, hidden = [], 0
             for m in data.get("messages") or []:
                 meta = _request(
@@ -1020,20 +1056,16 @@ def make_integration_tools(
     )
 
     def gmail_get_message(message_id: str, account: str = "") -> dict[str, Any]:
-        email, profile, err = _gmail_profile(secrets, account)
-        if err:
-            return err
-        token = profile["access_token"]
-        result = _request(
-            "GET",
-            f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{message_id}",
-            headers=_google_headers(token),
+        email, token, result = _gmail_request(
+            secrets, account, "GET", "messages/" + quote(message_id, safe=""),
             params={"format": "full"},
         )
         filters = _gmail_filters(secrets)
         if result.get("ok") and filters:
             data = result.get("data") or {}
             label_map = _gmail_label_map(token) if filters["labels"] else {}
+            if label_map is None:
+                return {"error": "Could not check your Gmail label filters. Please try again."}
             if isinstance(data, dict) and _gmail_is_hidden(data, filters, label_map):
                 # Indistinguishable from a real miss — the agent must not be able
                 # to tell "filtered" from "gone" (a tombstone invites probing).
@@ -1063,13 +1095,8 @@ def make_integration_tools(
     def gmail_send_email(
         to: str, subject: str, body: str, cc: str = "", account: str = ""
     ) -> dict[str, Any]:
-        email, profile, err = _gmail_profile(secrets, account)
-        if err:
-            return err
-        result = _request(
-            "POST",
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-            headers=_google_headers(profile["access_token"]),
+        email, _, result = _gmail_request(
+            secrets, account, "POST", "messages/send",
             json={"raw": _gmail_raw(to, subject, body, cc)},
         )
         if result.get("ok"):
@@ -1101,18 +1128,11 @@ def make_integration_tools(
     def gmail_create_draft(
         to: str, subject: str, body: str, cc: str = "", account: str = ""
     ) -> dict[str, Any]:
-        email, profile, err = _gmail_profile(secrets, account)
-        if err:
-            return err
-        result = _draft_scope_hint(
-            _request(
-                "POST",
-                "https://gmail.googleapis.com/gmail/v1/users/me/drafts",
-                headers=_google_headers(profile["access_token"]),
-                json={"message": {"raw": _gmail_raw(to, subject, body, cc)}},
-            ),
-            "gmail.compose",
+        email, _, result = _gmail_request(
+            secrets, account, "POST", "drafts",
+            json={"message": {"raw": _gmail_raw(to, subject, body, cc)}},
         )
+        result = _draft_scope_hint(result, "gmail.compose")
         if result.get("ok"):
             result["account"] = email
         return result

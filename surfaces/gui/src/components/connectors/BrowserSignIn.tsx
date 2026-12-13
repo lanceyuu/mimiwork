@@ -5,9 +5,16 @@ import {
   startBrowserConnect,
   type Connector,
 } from "../../api";
+import { useT } from "../../i18n";
 import { PILL_ACCENT } from "./ui";
 
-export function BrowserSignIn({ c, onConnected }: { c: Connector; onConnected: () => void }) {
+export function BrowserSignIn({ c, canUseManual, onConnected }: {
+  c: Connector;
+  canUseManual: boolean;
+  onConnected: () => void;
+}) {
+  const t = useT();
+  const slack = c.name === "slack";
   const [history, setHistory] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState("");
@@ -56,21 +63,25 @@ export function BrowserSignIn({ c, onConnected }: { c: Connector; onConnected: (
 
   if (!c.browser_configured) {
     return (
-      <p className="px-5 py-4 text-[13px] text-muted" role="status">
-        Browser sign-in needs setup in this version of MimiWork. Ask your administrator to enable it or choose Manual.
+      <p className="px-5 py-4 text-[13px] text-muted leading-relaxed" role="status">
+        {t("This copy of MimiWork is missing the settings for {provider} sign-in.")
+          .replace("{provider}", slack ? "Slack" : "Google")}
+        {canUseManual && <> {t("Choose Manual to connect another way.")}</>}
       </p>
     );
   }
   return (
     <div className="px-5 py-4 space-y-3">
       <p className="text-[13px] text-muted leading-relaxed">
-        {c.name === "slack"
-          ? "MimiWork can find channels and send messages and files as you."
-          : "MimiWork can search and read your Google Drive files. Your files stay unchanged."}
+        {slack
+          ? t("MimiWork can find channels and send messages and files as you.")
+          : c.name === "gmail"
+            ? t("MimiWork can search and read your Gmail, save drafts and send messages with your approval.")
+            : t("MimiWork can search and read your Google Drive files. Your files stay unchanged.")}
       </p>
-      {c.name === "slack" && <label className="flex items-start gap-2 text-[12px]">
+      {slack && <label className="flex items-start gap-2 text-[12px]">
         <input type="checkbox" checked={history} disabled={waiting} onChange={(e) => setHistory(e.target.checked)} />
-        Allow reading public and private channel history for Mail. You choose which messages to use.
+        {t("Allow reading public and private channel history for Mail. You choose which messages to use.")}
       </label>}
       <button
         className={PILL_ACCENT + " w-full !py-2"}
@@ -78,17 +89,17 @@ export function BrowserSignIn({ c, onConnected }: { c: Connector; onConnected: (
         disabled={waiting}
         data-testid="browser-sign-in"
       >
-        {waiting ? "Signing in…" : c.name === "slack" ? "Sign in with Slack" : "Sign in with Google"}
+        {waiting ? t("Signing in…") : slack ? t("Sign in with Slack") : t("Sign in with Google")}
       </button>
       {waiting && (
         <p role="status" className="text-[12px] text-muted">
-          Finish signing in in your browser. This page updates when you are done.
+          {t("Finish signing in in your browser. This page updates when you are done.")}
         </p>
       )}
-      {error && <p role="alert" className="text-[12.5px] text-danger">{error}</p>}
-      {c.name === "slack" && !c.connected && (
+      {error && <p role="alert" className="text-[12.5px] text-danger">{t(error)}</p>}
+      {slack && !c.connected && (
         <p className="text-[12px] text-muted">
-          To receive messages or handle approvals in Slack, choose Manual for Socket Mode.
+          {t("To receive messages or handle approvals in Slack, choose Manual for Socket Mode.")}
         </p>
       )}
     </div>

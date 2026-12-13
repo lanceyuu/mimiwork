@@ -13,7 +13,8 @@ from coworker.mail.service import MailService
 
 def test_slack_only_reads_the_chosen_workspace_and_channel_and_keeps_tokens_private(tmp_path, monkeypatch):
     store = connected_secrets(tmp_path)
-    store.put("slack:default", {"enabled": True, "mode": "browser", "team_id": "T111", "access_token": "private"})
+    store.put("slack:default", {"enabled": True, "mode": "browser", "team_id": "T111",
+                                "access_token": "private", "allow_history": True})
     calls = []
 
     def read(url, *, headers, params, timeout):
@@ -44,6 +45,19 @@ def test_slack_only_reads_the_chosen_workspace_and_channel_and_keeps_tokens_priv
     assert calls[1][2] == {"channel": "C123", "limit": 15}
     assert all(c[1] == {"Authorization": "Bearer private"} for c in calls)
     slack_directory.clear_cache("T111")
+
+
+@pytest.mark.parametrize("choice", [{}, {"allow_history": False}, {"allow_history": "false"}])
+def test_slack_history_requires_an_explicit_choice_before_refresh_or_read(tmp_path, monkeypatch, choice):
+    store = connected_secrets(tmp_path)
+    store.put("slack:default", {
+        "enabled": True, "mode": "browser", "team_id": "T111", "access_token": "private",
+        "client_id": "123.456", "refresh_token": "old", "expires": 0, **choice,
+    })
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: pytest.fail("unexpected refresh"))
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: pytest.fail("unexpected channel read"))
+    result = sources.lookup(store, {"action": "history", "team": "T111", "channel": "C123"})
+    assert not result["ok"] and "Reconnect Slack with channel history" in result["error"]
 
 
 def test_a_missing_history_grant_or_disabled_connector_returns_actionable_feedback(tmp_path, monkeypatch):

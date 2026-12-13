@@ -87,7 +87,7 @@ def resolve(
 def managed_connect_account(
     secrets: SecretStore, profile: dict[str, Any]
 ) -> dict[str, Any]:
-    """Store one managed-OAuth mailbox; the first connected account becomes the
+    """Store one Gmail mailbox. The first connected account becomes the
     default. Reconnecting an email replaces its tokens in place."""
     migrate_legacy_default(secrets)
     email = _norm(profile.get("account"))
@@ -96,7 +96,8 @@ def managed_connect_account(
     secrets.put(PREFIX + email, profile)
     pointer = secrets.get(DEFAULT_KEY) or {}
     pointer.setdefault("default_account", email)
-    pointer.update({"type": "oauth", "enabled": True})
+    pointer["type"] = "oauth"
+    pointer.setdefault("enabled", True)
     secrets.put(DEFAULT_KEY, pointer)
     return {"ok": True, "account": email}
 

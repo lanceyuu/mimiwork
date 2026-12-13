@@ -22,12 +22,18 @@ def client_config(store: SecretStore) -> dict[str, str] | None:
     return {"client_id": client_id} if client_id else None
 
 
+def _history_opt_in(config: dict) -> bool:
+    # Slack can retain scopes from earlier installations, even after an unchecked reconnect.
+    return config.get("history") in (True, "1")
+
+
 def authorize_url(config: dict, redirect_uri: str, state: str, challenge: str) -> str:
+    scopes = (*_SCOPES, "channels:history", "groups:history") if _history_opt_in(config) else _SCOPES
     return "https://slack.com/oauth/v2/authorize?" + urlencode(
         {
             "client_id": config["client_id"],
             "scope": "",
-            "user_scope": ",".join((*_SCOPES, "channels:history", "groups:history") if config.get("history") else _SCOPES),
+            "user_scope": ",".join(scopes),
             "redirect_uri": redirect_uri,
             "state": state,
             "code_challenge": challenge,
@@ -117,11 +123,12 @@ def exchange(config: dict, redirect_uri: str, code: str, verifier: str) -> dict:
         "team_id": team_id,
         "slack_user_id": user_id,
         "client_id": config["client_id"],
+        "allow_history": _history_opt_in(config),
         **creds,
     }
 
 
-def user_profile(store: SecretStore) -> dict:
+def user_profile(store: SecretStore, *, require_history: bool = False) -> dict:
     # Each refresh token can be spent once. Concurrent sends must observe the
     # replacement, and an in-flight refresh must never undo a disconnect.
     with _REFRESH_LOCK:
@@ -133,6 +140,9 @@ def user_profile(store: SecretStore) -> dict:
             or not profile.get("access_token")
         ):
             raise SignInError(_RECONNECT)
+        # Older profiles have no recorded choice. Reconnect before reading messages.
+        if require_history and profile.get("allow_history") is not True:
+            raise SignInError("Reconnect Slack with channel history enabled to read messages.")
         expires = profile.get("expires")
         if expires is None or (isinstance(expires, (int, float)) and expires > time.time() + 60):
             return profile

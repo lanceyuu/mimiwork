@@ -1,13 +1,14 @@
-# Browser sign-in for Slack and Google Drive
+# Browser sign-in for Google Drive, Gmail and Slack
 
 Open **Settings → Connectors**, choose **Connect**, then **Sign in with Slack** or **Sign in with Google**. Approve access in the system browser and return to MimiWork. The connection appears automatically. Closing the sign-in dialog cancels the attempt.
 
 - **Google Drive** can search, browse and read files. Choose **Add account** to connect another address or renew access to an existing one. The first account stays the default until you change it.
+- **Gmail** lets agents search and read messages, save drafts and send email with approval. Choose **Add account** for another mailbox. You can connect Gmail and Drive separately, even for the same Google address. The Mail inbox uses the separate **Email (IMAP)** connector.
 - **Slack** looks up channels and sends messages and files as the signed-in person. The optional channel history setting lets you choose recent messages as private references in Mail. Existing users can reconnect to grant this access. Receiving direct messages, responding to mentions and handling Inbox approvals require a Slack bot. To use a bot, disconnect browser Slack and choose **Manual** for Socket Mode.
 
 ## One-time setup for MimiWork maintainers
 
-Each service needs a registered desktop client. Configure these once for the distributed app. Until a registration is available, the connector explains the setup requirement and keeps the manual option available.
+Google Drive and Gmail share one registered Google desktop client. Slack uses its own registration. Configure these once for the distributed app. Until a registration is available, the connector explains the setup requirement and keeps the manual option available.
 
 ### Slack
 
@@ -16,12 +17,12 @@ Create a dedicated app at [Slack apps](https://api.slack.com/apps) using [the Mi
 - Enable [PKCE for public clients](https://docs.slack.dev/authentication/using-pkce/). Slack treats this as a one-way change.
 - Register exactly `http://localhost:43851/slack/oauth/callback`. MimiWork listens on the loopback interface during an active sign-in.
 - Register the user scopes `channels:read`, `groups:read`, `chat:write`, `files:write`, `channels:history` and `groups:history`. MimiWork requests the last two only if the user opts in to reading channel history for Mail. Slack desktop redirects support user scopes only.
-- Record the **Client ID** from **Basic Information**. For additional workspaces, check [Slack distribution requirements](https://docs.slack.dev/distribution/).
+- Record the **Client ID** from **Basic Information**. Test in the app's original workspace. Check **Manage Distribution** before inviting other workspaces. Slack can accept the localhost callback for desktop sign-in while its public distribution checklist still requires HTTPS. See [Slack distribution requirements](https://docs.slack.dev/app-management/distribution/).
 
-### Google Drive
+### Google Drive and Gmail
 
-1. Enable the [Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) in the MimiWork project. Configure the consent screen and add your test accounts if the app is in testing.
-2. Select the [restricted Drive read-only scope](https://developers.google.com/workspace/drive/api/guides/api-specific-auth), `https://www.googleapis.com/auth/drive.readonly`. Check the applicable verification requirements before distributing the app.
+1. Enable the [Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) and [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) in the MimiWork project. Configure the consent screen. Under **Audience**, add each test account while the app is in testing.
+2. Under **Data access**, add [Drive read-only access](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) with `https://www.googleapis.com/auth/drive.readonly` and [Gmail access](https://developers.google.com/workspace/gmail/api/auth/scopes) with `https://www.googleapis.com/auth/gmail.readonly` and `https://www.googleapis.com/auth/gmail.compose`. Each sign-in requests only that connector's scopes. Complete the applicable restricted-scope verification requirements before broad distribution.
 3. Create a [Desktop app OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app) under [Google Auth Platform, Clients](https://console.cloud.google.com/auth/clients). Use the client ID and the accompanying Desktop client secret if issued. The desktop callback uses a temporary port on `127.0.0.1`.
 
 ## Where to configure the clients
@@ -41,6 +42,7 @@ The state folder defaults to `~/.config/coworker` on macOS and Linux and `%APPDA
 - Start each sign-in and decline access. The dialog should offer another attempt and keep existing accounts.
 - Test Slack with and without channel history. In Mail, select a message from a test channel only after granting access. Check the workspace and username, ask Mimi to prepare a message to a test channel and decline the send approval. No message should be posted.
 - Sign in to Drive, search for a known file, then add a second account. Confirm the original default is unchanged. Check a read again after the first access token expires.
-- Disconnect both services and check that their tools disappear on the next message in an existing conversation.
+- Sign in to Gmail, add another mailbox and check the default address and privacy filters. Confirm that a draft or send requires approval. Decline the action. Verify that renewing one mailbox leaves the other signed in.
+- Disconnect each service and check that its tools disappear on the next message in an existing conversation.
 
-For automated checks without a live account, run `pytest tests/test_connector_browser_signin.py tests/test_slack_oauth.py tests/test_drive_oauth.py` and, from `surfaces/gui`, `npx playwright test e2e/connector-browser-sign-in.spec.ts`.
+For automated checks without a live account, run `pytest tests/test_connector_browser_signin.py tests/test_slack_oauth.py tests/test_drive_oauth.py tests/test_gmail_oauth.py` and, from `surfaces/gui`, `npx playwright test e2e/connector-browser-sign-in.spec.ts e2e/gmail-page.spec.ts`.

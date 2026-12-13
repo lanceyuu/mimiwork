@@ -311,7 +311,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
         <div className="mail-welcome" data-testid="mail-not-connected">
           <h2>{t("Mail")}</h2>
           <p>{t("Mail reads the mailbox you connect under Connectors, Email.")}</p>
-          <p>{t("Sign-in for Gmail and Outlook is on its way. A personal Gmail works today with an app password.")}</p>
+          <p>{t("For a personal Gmail inbox here, use an app password. The separate Gmail connector lets agents work with your email.")}</p>
           <button className="btn-primary" data-testid="mail-open-connectors" onClick={onOpenConnectors}>
             {t("Open Connectors")}
           </button>

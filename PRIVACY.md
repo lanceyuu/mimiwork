@@ -1,6 +1,6 @@
 # MimiWork desktop privacy notice
 
-Last updated: 12 December 2026.
+Last updated 13 December 2026.
 
 MimiWork is provided by QUALITATI, 47 rue Vivienne, 75002 Paris, France.
 For privacy questions or requests about data held by QUALITATI, contact
@@ -43,6 +43,26 @@ are not all covered by the website's hosting or EU-processing arrangements.
 Update checks contact the app's GitHub release endpoint. App distribution and
 installation through Microsoft Store are also subject to Microsoft's applicable
 privacy notice.
+
+## Google Drive, Gmail and Slack
+
+You choose each connection separately. MimiWork opens the provider's sign-in
+page in your browser. The desktop app uses a temporary local callback and
+stores the resulting tokens in its local credential file.
+
+- Google Drive allows MimiWork to search and read files.
+- Gmail allows MimiWork to search and read email and, with your approval,
+  save drafts and send messages. You can connect multiple mailboxes. The
+  separate Mail inbox uses the email account you set up through IMAP.
+- Slack allows channel lookup and approved messages and file uploads as you.
+  You can opt in to reading public and private channel history for Mail.
+
+When you ask MimiWork to use connected content, relevant excerpts or tool
+results can go to the model you select. This includes Slack messages and
+Drive excerpts you select for a reply. Disconnect an account in Connectors to
+remove its local credentials. You can also revoke access in the provider's
+account settings. Copies already saved in conversations, drafts or exported
+files remain until you remove them.
 
 ## Browser and computer use
 

@@ -10,12 +10,13 @@ import httpx
 import pytest
 from helpers import CapturingProvider
 
-from coworker.connectors import accounts, browser_oauth, drive_oauth
+from coworker.connectors import accounts, browser_oauth, drive_oauth, gmail_accounts
 from coworker.secrets import SecretStore
 from coworker.server import SessionManager, connector_oauth, create_app
 
 _API = "/v1/connectors"
 _DRIVE = f"{_API}/google_drive/browser-connect"
+_GMAIL = f"{_API}/gmail/browser-connect"
 _SLACK = f"{_API}/slack/browser-connect"
 
 
@@ -58,17 +59,26 @@ async def _start(api, opened, path):
     return f"{path}/{result['flow_id']}", params
 
 
-@pytest.mark.parametrize("path", [_SLACK, _DRIVE])
+@pytest.mark.parametrize("path", [_SLACK, _DRIVE, _GMAIL])
 async def test_real_loopback_redirect_connects_existing_chats_without_exposing_credentials(
     desktop, path, monkeypatch
 ):
     manager, api, opened = desktop
     engine = manager.get_engine("open", agent="cowork")
     slack = path == _SLACK
-    name = "slack" if slack else "google_drive"
-    tool = "slack_send_message" if slack else "drive_search_files"
+    name = path.split("/")[-2]
+    tool = {
+        _SLACK: "slack_send_message",
+        _DRIVE: "drive_search_files",
+        _GMAIL: "gmail_search_messages",
+    }[path]
     assert not engine.registry.get(tool)
-    if not slack:
+    if path == _GMAIL:
+        gmail_accounts.managed_connect_account(
+            manager.secrets, {"account": "first@example.org", "access_token": "old"}
+        )
+        gmail_accounts.set_filters(manager.secrets, senders=["@private.example"])
+    elif not slack:
         accounts.add_account(manager.secrets, name, "first@example.org", {"access_token": "old"})
     status, params = await _start(api, opened, path)
     assert (await api.get(status)).json()["status"] == "authorizing"
@@ -95,11 +105,16 @@ async def test_real_loopback_redirect_connects_existing_chats_without_exposing_c
         return httpx.Response(200, json=creds)
 
     monkeypatch.setattr(httpx, "post", post)
-    monkeypatch.setattr(
-        httpx,
-        "request",
-        lambda *a, **k: httpx.Response(200, json={"user": {"emailAddress": "second@example.org"}}),
-    )
+
+    def whoami(method, url, *, headers, **kwargs):
+        assert method == "GET" and headers == {"Authorization": "Bearer sensitive-access"}
+        email = {"emailAddress": "second@example.org"}
+        if path == _GMAIL:
+            assert url == "https://gmail.googleapis.com/gmail/v1/users/me/profile"
+            return httpx.Response(200, json=email)
+        return httpx.Response(200, json={"user": email})
+
+    monkeypatch.setattr(httpx, "request", whoami)
     async with httpx.AsyncClient(trust_env=False) as browser:
         for bad in ["", "wrong", "é"]:
             response = await browser.get(redirect, params={"state": bad, "code": "sensitive-code"})
@@ -125,6 +140,12 @@ async def test_real_loopback_redirect_connects_existing_chats_without_exposing_c
         assert manager.slack_status()["connected"]
         assert not manager.set_slack_approval_owner("U1", add=True)["ok"]
         assert not manager.connect_connector("slack", {})["ok"]
+    elif path == _GMAIL:
+        assert {a["email"] for a in row["accounts"]} == {"first@example.org", "second@example.org"}
+        assert row["accounts"][1]["mode"] == "browser"
+        assert row["account"] == "first@example.org"
+        assert row["filters"]["senders"] == ["@private.example"]
+        assert not manager.secrets.get("google_drive:default")
     else:
         assert {a["account_id"] for a in row["accounts"]} == {
             "first@example.org",
@@ -133,6 +154,9 @@ async def test_real_loopback_redirect_connects_existing_chats_without_exposing_c
         assert accounts.default_account(manager.secrets, name) == "first@example.org"
     await engine.prepare_turn()
     assert engine.registry.get(tool).metadata.requires_approval == slack
+    if path == _GMAIL:
+        for action in ("gmail_send_email", "gmail_create_draft"):
+            assert engine.registry.get(action).metadata.requires_approval
     manager.session_connections.set("open", name, False)
     await engine.prepare_turn()
     assert not engine.registry.get(tool)
@@ -151,7 +175,7 @@ async def test_denial_cancellation_and_timeout_leave_existing_access_unchanged(
     manager, api, opened = desktop
     manager.secrets.put("slack:default", {"bot_token": "bot", "app_token": "app"})
     assert not (await api.post(_SLACK)).json()["ok"]
-    assert not (await api.post(f"{_API}/gmail/browser-connect")).json()["ok"]
+    assert not (await api.post(f"{_API}/google_calendar/browser-connect")).json()["ok"]
     status, params = await _start(api, opened, _DRIVE)
     async with httpx.AsyncClient(trust_env=False) as browser:
         result = await browser.get(
@@ -213,6 +237,7 @@ async def test_unconfigured_clients_and_browser_launch_errors_fail_without_persi
     manager, api, opened = desktop
     monkeypatch.delenv("MIMIWORK_GOOGLE_CLIENT_ID")
     assert not (await api.post(_DRIVE)).json()["ok"]
+    assert not (await api.post(_GMAIL)).json()["ok"]
     assert opened.empty()
     monkeypatch.setattr(connector_oauth.webbrowser, "open", lambda url: False)
     flow = (await api.post(_SLACK)).json()["flow_id"]

@@ -43,9 +43,10 @@ def _slack(monkeypatch, *replies):
     return calls
 
 
-def _connect(store, monkeypatch, **user_fields):
+def _connect(store, monkeypatch, *, history=False, **user_fields):
     calls = _slack(monkeypatch, {"ok": True, "authed_user": {**USER, **user_fields}}, IDENTITY)
-    profile = slack_oauth.exchange(CONFIG, CALLBACK, "a-code", "verifier")
+    config = {**CONFIG, "history": "1"} if history else CONFIG
+    profile = slack_oauth.exchange(config, CALLBACK, "a-code", "verifier")
     store.put("slack:default", profile)
     return calls
 
@@ -86,6 +87,17 @@ def test_desktop_sign_in_uses_pkce_and_only_user_permissions(store, monkeypatch)
     assert not load_settings(store)["slack"].enabled
 
 
+def test_reconnecting_without_history_overrides_an_earlier_slack_grant(store, monkeypatch):
+    scope = USER["scope"] + ",channels:history,groups:history"
+    _connect(store, monkeypatch, history=True, scope=scope)
+    assert slack_oauth.user_profile(store, require_history=True)["allow_history"] is True
+
+    _connect(store, monkeypatch, scope=scope)
+    assert slack_oauth.user_profile(store)["allow_history"] is False
+    with pytest.raises(SignInError, match="channel history"):
+        slack_oauth.user_profile(store, require_history=True)
+
+
 @pytest.mark.parametrize(
     "reply",
     [
@@ -102,8 +114,10 @@ def test_failed_or_incomplete_grants_are_rejected_without_leaking_details(monkey
     assert "sensitive" not in str(error.value)
 
 
-def test_rotating_tokens_are_replaced_before_sending_and_reused(store, monkeypatch):
-    _connect(store, monkeypatch, expires_in=30, refresh_token="old")
+@pytest.mark.parametrize("history", [False, True])
+def test_rotating_tokens_keep_the_history_choice_and_are_reused(store, monkeypatch, history):
+    scope = USER["scope"] + (",channels:history,groups:history" if history else "")
+    _connect(store, monkeypatch, history=history, scope=scope, expires_in=30, refresh_token="old")
     calls = _slack(
         monkeypatch,
         {
@@ -128,6 +142,7 @@ def test_rotating_tokens_are_replaced_before_sending_and_reused(store, monkeypat
     assert calls[0][1]["data"] == {**CONFIG, "grant_type": "refresh_token", "refresh_token": "old"}
     saved = store.get("slack:default")
     assert saved["refresh_token"] == "next" and saved["expires"] > time.time() + 43000
+    assert saved["allow_history"] is history
 
 
 def test_disconnect_wins_while_slack_is_renewing_access(store, monkeypatch):

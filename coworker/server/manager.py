@@ -1778,7 +1778,7 @@ class SessionManager:
         await self._refresh_mcp_tools(session_id, engine)
         # A browser sign-in may finish after the conversation was opened.
         # Keep its history, permissions and folder grants, including on resume.
-        native = {"google_drive", "slack"}
+        native = {"google_drive", "gmail", "slack"}
         present = {n for n in engine.registry.names() if connector_for_tool(n) in native}
         if not present and not any(self.secrets.get(f"{n}:default") for n in native):
             return

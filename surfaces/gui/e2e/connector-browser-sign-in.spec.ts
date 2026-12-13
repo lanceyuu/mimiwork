@@ -62,6 +62,41 @@ test("channel history is a separate opt-in when signing into Slack", async ({ pa
   await expect(modal.getByRole("alert")).toHaveText("Channel history requested");
 });
 
+test("Gmail lets a mailbox renew access after a denied attempt without changing the default", async ({ page }) => {
+  let expired = true;
+  let attempts = 0;
+  await page.route("**/v1/connectors", (route) => route.fulfill({ json: { connectors: [{
+    ...common, name: "gmail", title: "Gmail", logo: "gmail",
+    connected: true, enabled: true, account: "work@example.org",
+    accounts: [
+      { email: "work@example.org", default: true, needs_reauth: false },
+      { email: "study@example.org", default: false, needs_reauth: expired },
+    ],
+  }] } }));
+  await page.route("**/v1/connectors/gmail/browser-connect", (route) =>
+    route.fulfill({ json: { ok: true, flow_id: String(++attempts) } }));
+  await page.route("**/v1/connectors/gmail/browser-connect/*", (route) => {
+    if (attempts === 1) {
+      return route.fulfill({ json: { ok: false, status: "failed", error: "Google sign-in cancelled." } });
+    }
+    expired = false;
+    return route.fulfill({ json: { ok: true, status: "connected" } });
+  });
+  await openConnectors(page);
+  await page.getByTestId("connector-gmail").click();
+  const reconnect = page.getByTestId("gmail-account-study@example.org").getByRole("button", { name: "Sign in again" });
+  await reconnect.click();
+  const modal = page.getByRole("dialog", { name: "Sign in again as study@example.org" });
+  await modal.getByTestId("browser-sign-in").click();
+  await expect(modal.getByRole("alert")).toHaveText("Google sign-in cancelled.");
+  await expect(page.getByTestId("gmail-account-work@example.org")).toContainText("Default");
+  await modal.getByTestId("browser-sign-in").click();
+  await expect(modal).toHaveCount(0);
+  await expect(reconnect).toHaveCount(0);
+  await expect(page.getByTestId("gmail-account-study@example.org")).toBeVisible();
+  await expect(page.getByTestId("gmail-account-work@example.org")).toContainText("Default");
+});
+
 test("Drive waits for each new browser sign-in even when the first account is connected", async ({ page }) => {
   let count = 0;
   let attempts = 0;

@@ -144,7 +144,7 @@ def _slack(store, body):
         raise SourceError("Enable Slack in Connectors.")
     if profile.get("mode") == "browser":
         # A reconnection during refresh can change both the token and its workspace.
-        profile = slack_oauth.user_profile(store)
+        profile = slack_oauth.user_profile(store, require_history=body["action"] == "history")
         token = profile["access_token"]
     else:
         token = profile.get("bot_token")
