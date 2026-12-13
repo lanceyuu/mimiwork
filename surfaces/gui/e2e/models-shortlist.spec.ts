@@ -13,7 +13,9 @@ test("OpenRouter's free-model catalog folds to a shortlist with Show all", async
   const rows = page.locator(".mlist-row");
   await expect(rows).toHaveCount(6);
   await expect(page.getByTestId("mlist-more")).toHaveText("Show all 13");
-  await expect(page.getByPlaceholder("Add or search a model…")).toBeVisible();
+  await expect(page.getByRole("searchbox", {name: "Filter models"})).toBeVisible();
+  await expect(page.getByPlaceholder("Add another model…")).toBeVisible();
+  await expect(page.locator("#mlist-options-openrouter option")).toHaveCount(13);
   await page.screenshot({ path: "test-results/models-shortlist.png" });
 
   await page.getByTestId("mlist-more").click();

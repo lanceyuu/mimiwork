@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { addModel, getSettings, removeModel, setDefaultModel } from "../api";
+import { useT } from "../i18n";
 
 // Cloud-account providers dispatch by a family segment baked into the model id
 // (`bedrock:claude/…`, `vertex:openweight/…`). The add-model row shows a dropdown so
@@ -38,8 +39,10 @@ export function ModelChecklist({
   labels?: Record<string, string>; // curated display names (full id → label); raw id when absent
   onChanged: (next: { models: string[]; model: string }) => void;
 }) {
+  const t = useT();
   const [draft, setDraft] = useState("");
   const [showAll, setShowAll] = useState(false);
+  const [filter, setFilter] = useState("");
   const families = MODEL_FAMILIES[provider];
   const [family, setFamily] = useState(families?.[0]?.value || "");
 
@@ -54,13 +57,19 @@ export function ModelChecklist({
   // the list shows the first few — they arrive best-first — plus whatever the user has
   // ticked, and the rest sit behind "Show all" and the add box's autocomplete.
   const SHORTLIST = 6;
-  const mine = curated.filter((id) => provOf(id) === provider);
-  const all = [...suggested.map(prefixed), ...mine].filter((id, i, a) => a.indexOf(id) === i);
-  const folded = !showAll && suggested.length > SHORTLIST + 2;
-  const rows = folded ? all.filter((id, i) => i < SHORTLIST || mine.includes(id)) : all;
-  const hidden = all.length - rows.length;
-
-  const checked = (id: string) => curated.includes(id);
+  const mine = new Set(curated.filter((id) => provOf(id) === provider));
+  if (defaultModel && provOf(defaultModel) === provider) mine.add(defaultModel);
+  // Catalogue entries are bare IDs. A local tag can contain a colon (llama:8b)
+  // even when its model name is also the name of another provider.
+  const providerId = (id: string) => provider === "openai" ? id : `${provider}:${id}`;
+  const offered = new Set(suggested.map(providerId));
+  const all = Array.from(new Set([...offered, ...mine]));
+  const longList = all.length > SHORTLIST + 2;
+  const query = filter.trim().toLowerCase();
+  const rows = query
+    ? all.filter((id) => bare(id).toLowerCase().includes(query) || labels?.[id]?.toLowerCase().includes(query))
+    : !showAll && longList ? all.filter((id, i) => i < SHORTLIST || mine.has(id)) : all;
+  const checked = (id: string) => mine.has(id);
   const refresh = async () => {
     const s = await getSettings();
     onChanged({ models: s.models, model: s.model });
@@ -102,9 +111,10 @@ export function ModelChecklist({
       typed = `${family}/${typed}`;
     }
     return save(async () => {
-      const res = await addModel(prefixed(typed));
+      const res = await addModel(offered.has(providerId(typed)) ? providerId(typed) : prefixed(typed));
       if (res.ok) {
         setDraft("");
+        setFilter("");
         onChanged({ models: res.models, model: res.model });
       }
       return res.ok;
@@ -113,32 +123,48 @@ export function ModelChecklist({
 
   return (
     <div className="mlist">
-      {rows.map((id) => {
-        const isDefault = id === defaultModel;
-        return (
-          <div className={"mlist-row" + (checked(id) ? "" : " off")} key={id}>
-            <label className="mlist-main">
-              <input
-                type="checkbox"
-                checked={checked(id)}
-                disabled={isDefault}
-                title={isDefault ? "The default model is always shown — make another model default first" : undefined}
-                onChange={(e) => tick(id, e.target.checked)}
-              />
-              <span className="mlist-name" title={id}>
-                {labels?.[id] || bare(id)}
-              </span>
-            </label>
-            {isDefault ? (
-              <span className="mlist-default">default</span>
-            ) : (
-              <button className="mlist-make" onClick={() => makeDefault(id)}>
-                Make default
-              </button>
-            )}
-          </div>
-        );
-      })}
+      {(longList || filter) && (
+        <input
+          type="search" className="mlist-filter" placeholder={t("Filter models")} aria-label={t("Filter models")}
+          value={filter} spellCheck={false} autoComplete="off" onChange={(e) => setFilter(e.target.value)}
+        />
+      )}
+      {query && rows.length === 0 && <div className="text-muted text-[12px] p-2">{t("No matching models.")}</div>}
+      <div className={longList ? "max-h-[min(42vh,360px)] overflow-y-auto" : undefined}>
+        {rows.map((id) => {
+          const isDefault = id === defaultModel;
+          return (
+            <div className={"mlist-row" + (checked(id) ? "" : " off")} key={id}>
+              <label className="mlist-main">
+                <input
+                  type="checkbox"
+                  checked={checked(id)}
+                  disabled={isDefault}
+                  title={isDefault ? "The default model is always shown — make another model default first" : undefined}
+                  onChange={(e) => tick(id, e.target.checked)}
+                />
+                <span className="mlist-name" title={id}>
+                  {labels?.[id] || bare(id)}
+                </span>
+              </label>
+              {!offered.has(id) && <span className="text-muted text-[12px]">{t("Saved")}</span>}
+              {isDefault ? (
+                <span className="mlist-default">default</span>
+              ) : (
+                <button className="mlist-make" onClick={() => makeDefault(id)}>
+                  Make default
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {!query && longList && (rows.length < all.length || showAll) && (
+        <button className="mlist-more" data-testid="mlist-more" onClick={() => setShowAll((v) => !v)}>
+          {showAll ? t("Show fewer") : all.length > offered.size ? t("Show more")
+            : t("Show all {count}").replace("{count}", String(all.length))}
+        </button>
+      )}
       <div className="mlist-add">
         {families && (
           <select
@@ -155,7 +181,7 @@ export function ModelChecklist({
           </select>
         )}
         <input
-          placeholder={hidden > 0 ? "Add or search a model…" : "Add another model…"}
+          placeholder={t("Add another model…")}
           value={draft}
           spellCheck={false}
           autoComplete="off"
@@ -176,11 +202,6 @@ export function ModelChecklist({
         <div className="mlist-problem" role="alert">
           {problem}
         </div>
-      )}
-      {(hidden > 0 || (showAll && suggested.length > SHORTLIST + 2)) && (
-        <button className="mlist-more" data-testid="mlist-more" onClick={() => setShowAll((v) => !v)}>
-          {hidden > 0 ? `Show all ${all.length}` : "Show fewer"}
-        </button>
       )}
     </div>
   );

@@ -79,7 +79,7 @@ def clean_node(raw: Any, index: int) -> dict[str, Any]:
         "name": _text(raw.get("name"), 60) or f"Agent {index + 1}",
         "instructions": _text(raw.get("instructions"), 8000),
         "model": _text(raw.get("model"), 100),
-        "effort": _text(raw.get("effort"), 10).lower(),
+        "effort": _text(raw.get("effort"), 40) if kind == "coding" else _text(raw.get("effort"), 10).lower(),
         "tools": [_text(t, 40) for t in tools if _text(t, 40)],
         "agent": _text(raw.get("agent"), 30),
         "folder": _text(raw.get("folder"), 500),
@@ -114,7 +114,7 @@ def clean_edge(raw: Any, index: int) -> dict[str, Any]:
 def validate(system: AgentSystem) -> list[dict[str, str]]:
     """Every reason this system cannot run, as {node, message} — node is "" when the
     problem is the whole graph. The GUI pins each message to the node it names."""
-    from ..tools.delegate import AGENTS
+    from ..tools.delegate import AGENTS, valid_effort, valid_model
 
     problems: list[dict[str, str]] = []
 
@@ -136,7 +136,7 @@ def validate(system: AgentSystem) -> list[dict[str, str]]:
     for n in system.nodes:
         if n["kind"] not in KINDS:
             bad(n["id"], f"Unknown kind of agent: {n['kind']}.")
-        if n["effort"] not in EFFORTS:
+        if n["kind"] != "coding" and n["effort"] not in EFFORTS:
             bad(n["id"], "Thinking effort must be low, medium or high.")
         unknown = [t for t in n["tools"] if t not in catalog]
         if unknown:
@@ -144,6 +144,11 @@ def validate(system: AgentSystem) -> list[dict[str, str]]:
         if n["kind"] == "coding":
             if n["agent"] not in AGENTS:
                 bad(n["id"], "Choose which coding agent does this work.")
+            if n["model"] and not valid_model(n["agent"], n["model"]):
+                bad(n["id"], "Choose a valid model for this coding agent.")
+            # Saving a graph must work offline. The runner checks actual per-model support.
+            if n["effort"] and not valid_effort(n["effort"]):
+                bad(n["id"], "Choose a valid effort for this coding agent.")
             if not n["folder"]:
                 bad(n["id"], "Choose the project folder the coding agent works in.")
         elif n["kind"] != "review" and not n["instructions"]:

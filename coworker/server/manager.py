@@ -81,6 +81,7 @@ from ..providers import (
     provider_descriptors,
     verify_provider_key,
 )
+from ..providers.catalog import discover_models, openrouter_free_models, supports_discovery
 from ..recovery import RecoverySession
 from ..roots import RootDir
 from ..secrets import SecretStore, state_dir
@@ -240,6 +241,7 @@ class SessionManager:
         self._autotitle_retitled: set[str] = set()
         self.workspace_trust = WorkspaceTrustStore()
         self.secrets = SecretStore()
+        self._model_catalogs: dict[str, list[str]] = {}
         # No explicit provider injected → route by the model's `provider:` prefix (OpenAI default,
         # Ollama, …). Tests inject a provider directly and bypass the router. The same router is
         # shared by every engine and the `/v1/chat/completions` proxy.
@@ -3445,6 +3447,7 @@ class SessionManager:
                     "configured": configured,
                     "values": values,
                     "suggested_models": self._suggested_models(d.name),
+                    "model_refresh": supports_discovery(d),
                     # Key hygiene for the Settings pane: when the key was saved (date, stamped
                     # by set_provider) and when the provider last served a completion (epoch,
                     # stamped by the router's on_use hook). Absent for env-only config.
@@ -3525,10 +3528,34 @@ class SessionManager:
         "mistral": ["mistral-large-latest", "mistral-small-latest"],
     }
 
+    def refresh_provider_models(self, name: str) -> dict[str, Any]:
+        """Only explicit refreshes use saved credentials. A failure keeps the last list."""
+        descriptor = get_descriptor(name)
+        if not descriptor or not supports_discovery(descriptor):
+            return {"ok": False, "models": [], "error": "This provider uses a fixed model list."}
+        profile = self.secrets.get(f"provider:{name}") or {}
+        if not descriptor_configured(descriptor, profile):
+            return {"ok": False, "models": [], "error": "Connect this provider first."}
+        try:
+            models = discover_models(descriptor, profile)
+        except Exception:
+            # URLs, response bodies and exception messages can contain credentials.
+            return {"ok": False, "models": [], "error": "Could not load models. Check the connection and try again."}
+        if profile != (self.secrets.get(f"provider:{name}") or {}):
+            return {"ok": False, "models": [], "error": "The connection changed. Refresh models again."}
+        if name == "ollama":
+            now = time.monotonic()
+            self._ollama_models_cache = (now, [f"ollama:{model}" for model in models])
+            self._ollama_alive_cache = (now, True)
+        else:
+            self._model_catalogs[name] = models
+        return {"ok": True, "models": models}
+
     def _suggested_models(self, name: str) -> list[str]:
-        """Bare model-name suggestions for the 'add model' form (datalist), per provider.
-        Ollama → live `/api/tags` (best-effort); everyone else → the curated matrix,
-        topped up with the compat-vendor extras the matrix doesn't vouch for."""
+        """Use refreshed model IDs for this session, otherwise the built-in suggestions."""
+        catalogs = getattr(self, "_model_catalogs", {})
+        if name in catalogs:
+            return catalogs[name]
         if name == "ollama":
             return [m.split(":", 1)[-1] for m in self._ollama_models()]
         from ..providers.matrix import models_for_provider
@@ -3558,14 +3585,7 @@ class SessionManager:
             import httpx
 
             data = httpx.get(self.OPENROUTER_CATALOG, timeout=4.0).json().get("data", [])
-            free = [
-                m
-                for m in data
-                if str(m.get("id", "")).endswith(":free")
-                and "tools" in (m.get("supported_parameters") or [])
-            ]
-            free.sort(key=lambda m: -int(m.get("context_length") or 0))
-            ids = [m["id"] for m in free]
+            ids = openrouter_free_models(data)
         except Exception:
             return []  # transient — do not cache a miss
         self._openrouter_cache = (now, ids)
@@ -7165,6 +7185,12 @@ class SessionManager:
     def _refresh_provider(self, name: Optional[str] = None) -> None:
         """Drop the router's cached client(s) so the next turn rebuilds with fresh config.
         No-op for an injected non-router provider (tests)."""
+        if name:
+            self._model_catalogs.pop(name, None)
+        else:
+            self._model_catalogs.clear()
+        if name in (None, "ollama"):
+            self._ollama_models_cache = self._ollama_alive_cache = None
         invalidate = getattr(self.provider, "invalidate", None)
         if callable(invalidate):
             invalidate(name)

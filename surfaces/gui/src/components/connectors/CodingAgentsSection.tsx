@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getCodingAgentRuns,
   getCodingAgents,
@@ -12,6 +12,7 @@ import { useT } from "../../i18n";
 import { openExternal } from "../../tauri";
 import { Toggle } from "../Toggle";
 import { CHIP_OFF, CHIP_OK, CHIP_WARN, FOOT, GRP, PILL_ACCENT, PILL_LINE, ROW } from "./ui";
+import { effortsFor, firstModelOption, modelOption } from "./codingAgentModels";
 import { ReportProblem } from "../ReportProblem";
 
 // Claude Code, Codex, opencode, Cursor and Gemini CLI, connected like any other tool: installed where, signed in as whom,
@@ -30,9 +31,13 @@ export function CodingAgentsSection() {
   // Agents whose browser sign-in is under way: the page polls until they report signed in.
   const [waiting, setWaiting] = useState<Record<string, boolean>>({});
 
-  const refresh = useCallback(() => {
-    getCodingAgents()
+  const [refreshing, setRefreshing] = useState(true);
+  const request = useRef(0);
+  const load = useCallback((force = false) => {
+    const current = ++request.current;
+    getCodingAgents(force)
       .then((a) => {
+        if (request.current !== current) return;
         setAgents(a);
         setFailed(false);
         setWaiting((w) => {
@@ -41,25 +46,34 @@ export function CodingAgentsSection() {
           return next;
         });
       })
-      .catch(() => setFailed(true));
+      .catch(() => {
+        if (request.current === current) setFailed(true);
+      })
+      .finally(() => {
+        if (request.current === current) setRefreshing(false);
+      });
     getCodingAgentRuns()
       .then(setRuns)
       .catch(() => {}); // the list is a convenience; the agents above still work without it
   }, []);
 
-  useEffect(refresh, [refresh]);
+  useEffect(load, [load]);
+  const refresh = useCallback((force = false) => {
+    setRefreshing(true);
+    load(force);
+  }, [load]);
   const pending = Object.keys(waiting).length > 0;
   useEffect(() => {
-    if (!pending) return;
-    const id = setInterval(refresh, 3000);
-    return () => clearInterval(id);
-  }, [pending, refresh]);
+    if (!pending || refreshing) return;
+    const id = setTimeout(refresh, 3000);
+    return () => clearTimeout(id);
+  }, [pending, refresh, refreshing]);
 
   if (failed && !agents) {
     return (
       <div className="text-[13px] text-muted flex items-center gap-3" data-testid="coding-agents-error">
         {t("Could not load the coding agents. Try again.")}
-        <button className={PILL_LINE} onClick={refresh}>
+        <button className={PILL_LINE} onClick={() => refresh(true)} disabled={refreshing}>
           {t("Try again")}
         </button>
       </div>
@@ -72,7 +86,13 @@ export function CodingAgentsSection() {
       {/* What start_agent / wait_for_agents / message_agent do together today; Mimi relays
           between the agents, they never talk to each other directly. */}
       <div className="rounded-xl2 border border-line bg-panel px-4 py-3 text-[12.5px]" data-testid="coding-agents-together">
-        <div className="font-semibold text-[13px] mb-1">{t("Your coding agents can work together")}</div>
+        <div className="flex items-center justify-between flex-wrap gap-2 mb-1">
+          <div className="font-semibold text-[13px]">{t("Your coding agents can work together")}</div>
+          <button className={PILL_LINE} onClick={() => refresh(true)} disabled={refreshing} data-testid="coding-agents-refresh">
+            {refreshing ? t("Refreshing models…") : t("Refresh models")}
+          </button>
+        </div>
+        {failed && <p className="text-danger" role="alert">{t("Could not refresh models.")}</p>}
         <p className="text-muted">
           {t(
             "Ask Mimi to use more than one on a job. Mimi splits the work and gives each agent its own part on its own branch, can have one review another's branch, and passes what one found back to the others as feedback until the work is right. You see each agent's progress while they work.",
@@ -85,15 +105,15 @@ export function CodingAgentsSection() {
           a={a}
           waiting={!!waiting[a.key]}
           onSignInStarted={() => setWaiting((w) => ({ ...w, [a.key]: true }))}
-          onChanged={refresh}
+          onChanged={(next) => {
+            // A sign-in poll that started before this save may still hold the previous pin.
+            request.current++;
+            setRefreshing(false);
+            setAgents((list) => list?.map((row) => row.key === a.key ? { ...row, ...next } : row) ?? null);
+          }}
         />
       ))}
       <RecentRuns runs={runs} />
-      <div className="flex justify-end">
-        <button className={PILL_LINE} onClick={refresh} data-testid="coding-agents-refresh">
-          {t("Check again")}
-        </button>
-      </div>
     </div>
   );
 }
@@ -107,30 +127,15 @@ function modelHint(a: CodingAgent): string {
     return "Gemini CLI cannot list its models. Default lets Gemini choose the model for each request, and each tier follows its newest model as your installed Gemini CLI knows it.";
   if (a.key === "claude_code")
     return "Claude Code cannot list its models. Latest is the model Claude Code recommends for your account, and each family follows its newest model as your installed Claude Code knows it. Updating Claude Code moves them forward.";
+  if (a.key === "opencode" && a.models_listed && !a.latest)
+    return "No free model with tool support was found. Your opencode default may incur charges.";
   if (a.key === "opencode")
     return a.models_listed
       ? "From opencode's own list: its free models and the providers you set up, newest first. Latest free model is the newest of opencode's free models that can use tools, so a hand-off costs nothing unless you pick another."
       : "opencode did not share its model list. Type a model as provider/model, or leave it empty for opencode's own choice.";
-  if (a.models_listed) return "From Codex's own model list, newest first. Latest follows that list as it changes.";
+  if (a.bundled) return "Showing models bundled with Codex. Your account may offer different models.";
+  if (a.models_listed) return "From Codex's own model list. Recommended follows its first choice.";
   return "Codex did not share its model list. Type a model name, or leave it empty for Codex's own default.";
-}
-
-// Codex and opencode say which effort levels each model takes; the chosen (or latest) model decides.
-// Cursor and Gemini CLI take none, so their cards have no Effort row.
-export function effortsFor(a: CodingAgent): string[] {
-  const id = a.model || a.latest;
-  const m = a.models.find((x) => x.id === id);
-  return m?.efforts?.length ? m.efforts : a.efforts;
-}
-
-/** The model dropdown's first option: what a run with no model chosen uses. */
-export function firstModelOption(a: CodingAgent, t: (s: string) => string): string {
-  if (a.key === "opencode")
-    return a.latest ? t("Latest free model (currently {model})").replace("{model}", a.latest) : t("opencode's choice");
-  // Cursor runs on the account's default and Gemini CLI on its own per-request choice.
-  if (a.key === "cursor" || a.key === "gemini")
-    return a.latest ? t("Default: {model}").replace("{model}", a.latest) : t("Default");
-  return a.latest ? t("Latest (currently {model})").replace("{model}", a.latest) : t("Latest");
 }
 
 // What each agent does in a hand-off without asking; Claude Code and Codex use their own
@@ -168,14 +173,14 @@ function AgentCard({
   a: CodingAgent;
   waiting: boolean;
   onSignInStarted: () => void;
-  onChanged: () => void;
+  onChanged: (next: Pick<CodingAgent, "model" | "effort"> & { keep_hooks?: boolean }) => void;
 }) {
   const t = useT();
   const status = statusOf(a);
-  const [model, setModel] = useState(a.model);
-  const known = a.models.some((m) => m.id === a.model);
-  // Shown while the user is typing a name of their own (or one is already saved).
-  const [custom, setCustom] = useState(!!a.model && !known);
+  // A refresh may add or remove a saved model. Never replace a pin with the new first entry.
+  const [draft, setDraft] = useState<string | null>(null);
+  const custom = draft !== null || (!!a.model && !a.models.some((m) => m.id === a.model));
+  const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [saved, setSaved] = useState(false);
   const [signIn, setSignIn] = useState<{ url?: string; error?: string } | null>(null);
@@ -184,15 +189,22 @@ function AgentCard({
 
   const save = (next: { model: string; effort: string; keep_hooks?: boolean }) => {
     setSaved(false);
+    setSaving(true);
     setCodingAgent(a.key, next)
       .then((r) => {
         setSaveError(r.ok ? "" : r.error || "");
         if (r.ok) {
+          setDraft(null);
           setSaved(true);
-          onChanged();
+          onChanged({ ...next, model: r.model ?? next.model, effort: r.effort ?? next.effort });
         }
       })
-      .catch(() => setSaveError(t("Could not save. Try again.")));
+      .catch(() => setSaveError(t("Could not save. Try again.")))
+      .finally(() => setSaving(false));
+  };
+
+  const chooseModel = (model: string) => {
+    save({ model, effort: effortsFor(a, model).includes(a.effort) ? a.effort : "" });
   };
 
   const startSignIn = () => {
@@ -324,24 +336,19 @@ function AgentCard({
               <select
                 id={`model-${a.key}`}
                 className="max-w-full rounded-md border border-line bg-paper px-2 py-1 text-[12.5px]"
+                disabled={saving}
                 value={custom ? CUSTOM : a.model}
                 onChange={(e) => {
                   const v = e.target.value;
-                  if (v === CUSTOM) {
-                    setCustom(true);
-                    setModel("");
-                    return;
-                  }
-                  setCustom(false);
-                  setModel(v);
-                  save({ model: v, effort: a.effort });
+                  if (v === CUSTOM) setDraft("");
+                  else chooseModel(v);
                 }}
                 data-testid="coding-agent-model-select"
               >
                 <option value="">{firstOption}</option>
                 {a.models.map((m) => (
                   <option key={m.id} value={m.id} title={m.description}>
-                    {m.resolved ? `${t(m.label)} (${m.resolved})` : t(m.label)}
+                    {modelOption(m, t)}
                   </option>
                 ))}
                 <option value={CUSTOM}>{t("Custom…")}</option>
@@ -351,10 +358,13 @@ function AgentCard({
               <input
                 id={a.models.length ? undefined : `model-${a.key}`}
                 className="w-full rounded-md border border-line bg-paper px-2 py-1 text-[12.5px]"
-                value={model}
+                disabled={saving}
+                value={draft ?? a.model}
                 placeholder={t("Type a model name, or leave empty for the latest")}
-                onChange={(e) => setModel(e.target.value)}
-                onBlur={() => model !== a.model && save({ model, effort: a.effort })}
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={() => {
+                  if (draft !== null && draft.trim() !== a.model) chooseModel(draft.trim());
+                }}
                 onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
                 data-testid="coding-agent-model"
               />
@@ -371,12 +381,13 @@ function AgentCard({
           <select
             id={`effort-${a.key}`}
             className="rounded-md border border-line bg-paper px-2 py-1 text-[12.5px]"
-            value={a.effort}
-            onChange={(e) => save({ model, effort: e.target.value })}
+            disabled={saving}
+            value={efforts.includes(a.effort) ? a.effort : ""}
+            onChange={(e) => save({ model: a.model, effort: e.target.value })}
             data-testid="coding-agent-effort"
           >
             <option value="">
-              {a.defaults.effort ? t("Default: {model}").replace("{model}", a.defaults.effort) : t("Default")}
+              {efforts.includes(a.defaults.effort) ? t("Default: {model}").replace("{model}", a.defaults.effort) : t("Default")}
             </option>
             {efforts.map((e) => (
               <option key={e} value={e}>
@@ -429,7 +440,7 @@ function AgentCard({
             <div className="flex items-center gap-3">
               <button
                 className={PILL_LINE}
-                disabled={!connected || testing}
+                disabled={!connected || testing || saving}
                 onClick={runTest}
                 data-testid="coding-agent-test"
               >

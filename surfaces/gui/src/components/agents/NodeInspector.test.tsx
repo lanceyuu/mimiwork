@@ -12,7 +12,8 @@ const node = (over: Partial<AgentNode> = {}): AgentNode => ({
 });
 
 const CODEX = {
-  key: "codex", label: "Codex", models: [{ id: "gpt-6-codex", label: "GPT-6 Codex" }],
+  key: "codex", label: "Codex", model: "gpt-6-codex",
+  models: [{ id: "gpt-6-codex", label: "GPT-6 Codex", efforts: ["low", "ultra"] }],
 } as unknown as CodingAgent;
 
 function setup(n: AgentNode, edges: AgentEdge[] = []) {
@@ -25,7 +26,7 @@ function setup(n: AgentNode, edges: AgentEdge[] = []) {
     models: ["qualitati:mimi-hound", "anthropic:claude-sonnet-5-5"],
     modelLabels: { "qualitati:mimi-hound": "Mimi Hound · QualiTaTi" },
     defaultModel: "qualitati:mimi-hound",
-    codingAgents: [CODEX],
+    codingAgents: [CODEX, { key: "cursor", label: "Cursor", models: [], efforts: [] } as unknown as CodingAgent],
     onChange: vi.fn(),
     onEdgeChange: vi.fn(),
     onConnect: vi.fn(),
@@ -67,10 +68,17 @@ describe("NodeInspector", () => {
     expect(p.onChange).toHaveBeenCalledWith({ folder: "~/site" });
   });
 
-  it("changing the coding agent clears a model that belonged to the old one", () => {
-    const p = setup(node({ kind: "coding", agent: "codex", model: "gpt-6-codex" }), []);
-    fireEvent.change(screen.getByTestId("node-agent"), { target: { value: "codex" } });
-    expect(p.onChange).toHaveBeenCalledWith({ agent: "codex", model: "" });
+  it("inherits the CLI model's own effort options and clears both choices when switching agents", () => {
+    const p = setup(node({ kind: "coding", agent: "codex", effort: "ultra" }));
+    const effort = screen.getByTestId("node-effort") as HTMLSelectElement;
+    expect(Array.from(effort.options, (o) => o.value)).toEqual(["", "low", "ultra"]);
+    fireEvent.change(screen.getByTestId("node-agent"), { target: { value: "cursor" } });
+    expect(p.onChange).toHaveBeenCalledWith({ agent: "cursor", model: "", effort: "" });
+  });
+
+  it("does not offer effort levels on a CLI without that setting", () => {
+    setup(node({ kind: "coding", agent: "cursor" }));
+    expect(screen.queryByTestId("node-effort")).toBeNull();
   });
 
   it("a human review has no model or tools to set", () => {

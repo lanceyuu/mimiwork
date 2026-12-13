@@ -262,7 +262,7 @@ def test_the_chosen_model_and_effort_reach_both_command_lines_and_blank_leaves_t
     assert "-m" not in delegate.agent_command("codex", "codex")
 
 
-def test_a_chosen_model_survives_a_restart_and_a_name_that_could_break_the_command_is_refused(tmp_path):
+def test_a_chosen_model_survives_a_restart_and_a_name_that_could_break_the_command_is_refused(home, tmp_path):
     path = tmp_path / "coding-agents.json"
     delegate.load_settings(path)
     assert delegate.save_settings("codex", " gpt-6-astra ", "high") == {
@@ -331,12 +331,16 @@ def test_the_coding_agents_routes_answer_for_every_agent_and_refuse_any_other_na
             return ModelCapabilities()
 
     monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    _install(home, "codex", CODEX, SIGNED_IN=True, CATALOG=CATALOG)
     client = TestClient(create_app(SessionManager(workspace=tmp_path, provider=_Provider())))
 
     agents = client.get("/v1/coding-agents").json()["agents"]
     assert [a["key"] for a in agents] == ["claude_code", "codex", "opencode", "cursor", "gemini"]
     assert client.post("/v1/coding-agents/codex/settings", json={"effort": "high"}).json()["ok"]
     assert client.get("/v1/coding-agents").json()["agents"][1]["effort"] == "high"
+    _install(home, "codex", CODEX, SIGNED_IN=True, CATALOG=CATALOG[:1])
+    assert client.get("/v1/coding-agents").json()["agents"][1]["latest"] == "gpt-new"
+    assert client.get("/v1/coding-agents?refresh=true").json()["agents"][1]["latest"] == "gpt-old"
     assert client.post("/v1/coding-agents/rm -rf/test").status_code == 404
     assert client.post("/v1/coding-agents/antigravity/sign-in").status_code == 404
 
@@ -386,7 +390,52 @@ def test_with_no_model_chosen_codex_runs_on_the_newest_model_in_its_own_catalog(
     assert status["latest"] == "gpt-new" and status["efforts"] == ["low", "high", "ultra"]
     argv = json.loads(log.read_text())
     assert argv[argv.index("-m") + 1] == "gpt-new" and result["model"] == "gpt-new"
-    assert delegate.save_settings("codex", "gpt-old", "ultra")["ok"]  # a level the catalog lists
+    assert not delegate.save_settings("codex", "gpt-old", "ultra")["ok"]
+    assert delegate.save_settings("codex", "gpt-new", "ultra")["ok"]
+    assert delegate.run_settings("codex", {"model": "gpt-old"})["effort"] == ""
+    assert delegate.run_settings("codex")["effort"] == "ultra"
+
+
+def test_a_new_version_or_account_refreshes_the_picker_without_overwriting_a_pin(home):
+    _install(home, "codex", CODEX, SIGNED_IN=True, CATALOG=CATALOG)
+    assert delegate.agent_status("codex")["latest"] == "gpt-new"
+    assert delegate.save_settings("codex", "gpt-new", "ultra")["ok"]
+    upgraded = CODEX.replace("0.162.1", "0.163.0")
+    _install(home, "codex", upgraded, SIGNED_IN=True, CATALOG=CATALOG[:1])
+    status = delegate.agent_status("codex")
+    assert (status["latest"], status["model"]) == ("gpt-old", "gpt-new")
+    assert delegate.run_settings("codex")["model"] == "gpt-new"
+    _install(home, "codex", upgraded.replace("ChatGPT", "an API key"), SIGNED_IN=True, CATALOG=CATALOG)
+    status = delegate.agent_status("codex")
+    assert (status["latest"], status["model"], status["effort"]) == ("gpt-new", "gpt-new", "ultra")
+
+
+def test_codex_offline_models_are_choices_but_do_not_override_the_account_default(home):
+    offline = CODEX.replace('elif args == ["debug", "models"]:', 'elif args == ["debug", "models", "--bundled"]:')
+    _install(home, "codex", offline, SIGNED_IN=True, CATALOG=CATALOG)
+    status = delegate.agent_status("codex")
+    assert status["bundled"] and not status["models_listed"]
+    assert status["models"][0]["id"] == "gpt-new"
+    assert status["latest"] == delegate.run_settings("codex")["model"] == ""
+
+
+def test_one_failed_opencode_probe_per_check_and_manual_refresh_reloads_the_provider_list(home, monkeypatch):
+    _install(home, "opencode", OPENCODE, PROVIDERS=[], CATALOG=[])
+    probes = []
+    probe = delegate._probe
+
+    def record(argv, **kwargs):
+        if argv[1] == "models":
+            probes.append(argv[1:])
+        return probe(argv, **kwargs)
+
+    monkeypatch.setattr(delegate, "_probe", record)
+    assert delegate.agent_status("opencode")["models"] == []
+    assert delegate.agent_status("opencode")["models"] == []
+    refreshed = OPENCODE.replace('["models", "--verbose"]', '["models", "--verbose", "--refresh"]')
+    _install(home, "opencode", refreshed, PROVIDERS=[], CATALOG=OPENCODE_CATALOG)
+    assert delegate.agent_status("opencode", refresh=True)["latest"] == "opencode/beam-free"
+    assert probes == [["models", "--verbose"], ["models", "--verbose", "--refresh"]]
 
 
 def test_when_codex_cannot_list_its_models_the_page_falls_back_to_a_typed_name_and_codex_keeps_its_own_default(home, tmp_path):
@@ -508,6 +557,15 @@ def test_opencode_offers_its_own_model_list_newest_first_with_each_models_effort
     assert delegate.save_settings("opencode", "github-copilot/gpt-6-luna", "none")["ok"]  # a level it lists
 
 
+def test_unknown_opencode_prices_or_incomplete_rows_never_become_the_free_default(home):
+    unknown = {"cost": {"input": None, "output": None}, "capabilities": {"toolcall": True}, "variants": 1}
+    malformed = OPENCODE.replace('print(model_id)', 'print("opencode/incomplete")\n        print(model_id)')
+    _install(home, "opencode", malformed, PROVIDERS=[], CATALOG=[("opencode/unknown", unknown)])
+    status = delegate.agent_status("opencode")
+    assert [m["id"] for m in status["models"]] == ["opencode/unknown"]
+    assert status["latest"] == ""
+
+
 def test_with_no_model_chosen_opencode_runs_on_its_newest_free_model_that_can_use_tools(home, tmp_path):
     log = tmp_path / "argv.json"
     _install(home, "opencode", OPENCODE, PROVIDERS=[["GitHub Copilot", "oauth"]], CATALOG=OPENCODE_CATALOG, LOG=str(log))
@@ -538,13 +596,14 @@ def test_with_no_free_model_listed_opencode_makes_its_own_choice_and_the_test_na
 def test_a_chosen_opencode_model_and_effort_reach_its_command_line(home, tmp_path):
     log = tmp_path / "argv.json"
     _install(home, "opencode", OPENCODE, PROVIDERS=[], CATALOG=OPENCODE_CATALOG, LOG=str(log))
-    delegate.save_settings("opencode", "opencode/big-pickle", "high")
+    assert not delegate.save_settings("opencode", "opencode/big-pickle", "high")["ok"]
+    assert delegate.save_settings("opencode", "opencode/beam-free", "max")["ok"]
 
     delegate.try_agent("opencode")
 
     argv = json.loads(log.read_text())
-    assert argv[argv.index("-m") + 1] == "opencode/big-pickle"
-    assert argv[argv.index("--variant") + 1] == "high"
+    assert argv[argv.index("-m") + 1] == "opencode/beam-free"
+    assert argv[argv.index("--variant") + 1] == "max"
 
 
 def test_opencode_hand_offs_reopen_with_opencode_session_in_their_folder(home, tmp_path):
@@ -576,6 +635,15 @@ def test_a_signed_out_cursor_is_not_ready_even_though_its_status_check_exits_cle
     status = delegate.agent_status("cursor")
     assert (status["signed_in"], status["error"]) == (False, "")
     assert "Cursor is installed but not signed in" in delegate.connection_problem("cursor")
+
+
+def test_cursor_accepts_its_model_options_only_inside_a_bracketed_suffix(home):
+    model = "claude-opus-4-8[context=1m,effort=high,fast=false]"
+    _install(home, "cursor-agent", CURSOR.replace("sonnet-5-thinking", model), SIGNED_IN=True)
+    assert delegate.agent_status("cursor")["models"][-1]["id"] == model
+    assert delegate.save_settings("cursor", model)["ok"]
+    assert not delegate.save_settings("cursor", model + ",other=value")["ok"]
+    assert not delegate.save_settings("codex", model)["ok"]
 
 
 def test_cursor_with_no_model_chosen_runs_on_the_accounts_default_and_the_test_names_it(home, tmp_path):

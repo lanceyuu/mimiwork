@@ -200,7 +200,21 @@ _INSTALL = {
 # A model name goes into argv and, for Codex, into a TOML value: names only, nothing that
 # could close the quote or read as a flag.
 _MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$")
+# Cursor CLI also takes a bracketed list of model settings as part of the id.
+_CURSOR_OPTIONS = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._:/-]*\[[A-Za-z][\w-]*=[\w.-]+(?:,[A-Za-z][\w-]*=[\w.-]+)*\]", re.ASCII
+)
+_EFFORT_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}")
 _PAGE = "Connectors > Coding agents"
+
+
+def valid_model(key: str, model: str) -> bool:
+    return bool(_MODEL_NAME.fullmatch(model) or (key == "cursor" and len(model) <= 100 and _CURSOR_OPTIONS.fullmatch(model)))
+
+
+def valid_effort(effort: str) -> bool:
+    return bool(_EFFORT_NAME.fullmatch(effort))
+
 
 _settings_path: Optional[Path] = None
 # key → {"model", "effort", "resolved": {alias: the model id it last ran as}}
@@ -241,11 +255,13 @@ def keeps_hooks(key: str) -> bool:
 
 def save_settings(key: str, model: str = "", effort: str = "", keep_hooks: Optional[bool] = None) -> dict[str, Any]:
     model, effort = (model or "").strip(), (effort or "").strip()
-    if model and not _MODEL_NAME.match(model):
+    if model and not valid_model(key, model):
         return {"ok": False, "error": "That model name has characters a model name never has."}
-    allowed = _efforts(key)
-    if effort and effort not in allowed:
-        return {"ok": False, "error": f"Effort must be one of: {', '.join(allowed)}."}
+    if effort:
+        models, bundled = _catalog_for(key) if key in ("codex", "opencode") else ([], False)
+        allowed = _efforts(key, models, model or _latest(key, models, bundled))
+        if effort not in allowed:
+            return {"ok": False, "error": "Choose an effort this model supports or use Default."}
     _settings[key] = {**_settings.get(key, {}), "model": model, "effort": effort}
     if keep_hooks is not None:
         _settings[key]["keep_hooks"] = bool(keep_hooks)
@@ -254,98 +270,79 @@ def save_settings(key: str, model: str = "", effort: str = "", keep_hooks: Optio
 
 
 _CATALOG_TTL = 60 * 60
-# ponytail: one cached catalog per agent per process; each CLI refreshes its own list.
+# Serialise probes per CLI. A sign-in poll, the settings page and a hand-off may all need
+# the same list. Retry failures and offline results sooner than a successful listing.
 _catalogs: dict[str, dict[str, Any]] = {k: {"at": 0.0, "models": []} for k in ("codex", "opencode", "cursor")}
+_catalog_locks = {k: threading.Lock() for k in _catalogs}
 
 
-def _cached(key: str, read: Callable[[], list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    cache = _catalogs[key]
-    if cache["models"] and time.monotonic() - cache["at"] < _CATALOG_TTL:
-        return cache["models"]
-    models = read()
-    if models:
-        cache.update(at=time.monotonic(), models=models)
-    return models
-
-
-def codex_models(executable: str) -> list[dict[str, Any]]:
-    """The models Codex offers in its own picker, newest first; [] when it cannot say.
-
-    `codex debug models` (0.162) prints the catalog Codex refreshes from OpenAI, with the
-    effort levels each model takes. It sits under `debug`, so a failure is expected someday
-    and only costs the dropdown: the page falls back to typing a model name."""
-    if not executable:
+def codex_models(executable: str, *, bundled: bool = False) -> list[dict[str, Any]]:
+    """Codex's picker in priority order. Its offline catalog is not proof of account access."""
+    argv = [executable, "debug", "models"]
+    if bundled:
+        argv.append("--bundled")
+    code, out = _probe(argv, timeout=30)
+    try:
+        raw = json.loads(out)["models"] if code == 0 else []
+        return [
+            {
+                "id": str(m["slug"]),
+                "label": str(m.get("display_name") or m["slug"]),
+                "description": str(m.get("description") or ""),
+                "efforts": [
+                    e["effort"] for e in m.get("supported_reasoning_levels") or []
+                    if isinstance(e.get("effort"), str) and valid_effort(e["effort"])
+                ],
+            }
+            for m in sorted(raw, key=lambda m: m.get("priority", 999))
+            if m.get("visibility") == "list" and valid_model("codex", str(m.get("slug") or ""))
+        ]
+    except (ValueError, KeyError, TypeError, AttributeError):
         return []
-
-    def read() -> list[dict[str, Any]]:
-        code, out = _probe([executable, "debug", "models"], timeout=30)
-        try:
-            raw = json.loads(out)["models"] if code == 0 else []
-            return [
-                {
-                    "id": str(m["slug"]),
-                    "label": str(m.get("display_name") or m["slug"]),
-                    "description": str(m.get("description") or ""),
-                    "efforts": [str(e["effort"]) for e in m.get("supported_reasoning_levels") or [] if e.get("effort")],
-                }
-                for m in sorted(raw, key=lambda m: m.get("priority", 999))
-                if m.get("visibility") == "list" and _MODEL_NAME.match(str(m.get("slug") or ""))
-            ]
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return []
-
-    return _cached("codex", read)
 
 
 _MODEL_HEADER = re.compile(r"(?m)^([A-Za-z0-9][^\s{}]*/[^\s{}]+)[ \t]*$")
 
 
-def opencode_models(executable: str) -> list[dict[str, Any]]:
+def opencode_models(executable: str, *, refresh: bool = False) -> list[dict[str, Any]]:
     """Every model opencode can use with the providers set up on this computer (its free
     ones included), newest release first; [] when it cannot say.
 
     `opencode models --verbose` (1.19) prints each `provider/model` line followed by that
     model's JSON, whose `variants` are the effort levels it takes (`--variant`)."""
-    if not executable:
+    argv = [executable, "models", "--verbose"]
+    code, out = _probe([*argv, "--refresh"] if refresh else argv, timeout=60)
+    if refresh and code and "refresh" in out.lower():  # older versions without the flag
+        code, out = _probe(argv, timeout=60)
+    if code != 0:
         return []
-
-    def read() -> list[dict[str, Any]]:
-        code, out = _probe([executable, "models", "--verbose"], timeout=60)
-        if code != 0:
-            return []
-        decoder, found = json.JSONDecoder(), []
-        for head in _MODEL_HEADER.finditer(out):
-            start = out.find("{", head.end())
-            try:
-                data, _ = decoder.raw_decode(out, start) if start >= 0 else ({}, 0)
-            except ValueError:
-                continue
-            model_id = head.group(1)
-            if not isinstance(data, dict) or data.get("status", "active") != "active" or not _MODEL_NAME.match(model_id):
-                continue
-            provider = str(data.get("providerID") or model_id.split("/")[0])
-            found.append({
-                "id": model_id,
-                "label": f"{data.get('name') or model_id} · {provider}",
-                "description": model_id,
-                "efforts": [str(v) for v in data.get("variants") or {}],
-                "released": str(data.get("release_date") or ""),
-                # opencode's own hosted models that cost nothing and can use tools: what a
-                # hand-off runs on when no model is chosen, so it bills nobody.
-                "free": provider == "opencode"
-                and not any((data.get("cost") or {}).get(k, 1) for k in ("input", "output"))
-                and bool((data.get("capabilities") or {}).get("toolcall")),
-            })
-        return sorted(found, key=lambda m: m["released"], reverse=True)
-
-    return _cached("opencode", read)
-
-
-def opencode_latest() -> str:
-    """opencode's Latest: its newest free model (owner's choice, 2026-10-18), so a hand-off
-    costs nothing unless the user picks a model; "" when it lists none."""
-    free = [m for m in opencode_models(find_agent("opencode")) if m.get("free")]
-    return free[0]["id"] if free else ""
+    decoder, found = json.JSONDecoder(), []
+    for head in _MODEL_HEADER.finditer(out):
+        start = head.end()
+        while start < len(out) and out[start].isspace():
+            start += 1
+        try:
+            data, _ = decoder.raw_decode(out, start)
+        except ValueError:
+            continue
+        model_id = head.group(1)
+        if not isinstance(data, dict) or data.get("status", "active") != "active" or not _MODEL_NAME.match(model_id):
+            continue
+        provider = str(data.get("providerID") or model_id.split("/")[0])
+        variants, cost, capabilities = data.get("variants"), data.get("cost"), data.get("capabilities")
+        found.append({
+            "id": model_id,
+            "label": f"{data.get('name') or model_id} · {provider}",
+            "description": model_id,
+            "efforts": [v for v in variants if valid_effort(v)] if isinstance(variants, dict) else [],
+            "released": str(data.get("release_date") or ""),
+            # opencode's own hosted models that cost nothing and can use tools: what a
+            # hand-off runs on when no model is chosen, so it bills nobody.
+            "free": provider == "opencode"
+            and isinstance(cost, dict) and cost.get("input") == cost.get("output") == 0
+            and isinstance(capabilities, dict) and capabilities.get("toolcall") is True,
+        })
+    return sorted(found, key=lambda m: m["released"], reverse=True)
 
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -356,58 +353,84 @@ _CURSOR_MODEL = re.compile(r"^\s*(\S+) - (.+?)\s*(?:\(([a-z, ]+)\))?\s*$")
 def cursor_models(executable: str) -> list[dict[str, Any]]:
     """The models the signed-in Cursor account offers, in Cursor's order; [] when it cannot say.
     The account's default is marked, because that is what a run with no model uses."""
-    if not executable:
+    code, out = _probe([executable, "models"], timeout=60)
+    if code != 0:
         return []
-
-    def read() -> list[dict[str, Any]]:
-        code, out = _probe([executable, "models"], timeout=60)
-        if code != 0:
-            return []
-        found = []
-        for line in _ANSI.sub("", out).splitlines():
-            m = _CURSOR_MODEL.match(line)
-            if m and _MODEL_NAME.match(m.group(1)):
-                found.append({
-                    "id": m.group(1), "label": m.group(2), "description": m.group(1), "efforts": [],
-                    "default": "default" in (m.group(3) or ""),
-                })
-        return found
-
-    return _cached("cursor", read)
+    found = []
+    for line in _ANSI.sub("", out).splitlines():
+        m = _CURSOR_MODEL.match(line)
+        if m and valid_model("cursor", m.group(1)):
+            found.append({
+                "id": m.group(1), "label": m.group(2), "description": m.group(1), "efforts": [],
+                "default": "default" in (m.group(3) or ""),
+            })
+    return found
 
 
-def _catalog_for(key: str) -> list[dict[str, Any]]:
-    if key == "codex":
-        return codex_models(find_agent(key))
-    if key == "opencode":
-        return opencode_models(find_agent(key))
-    if key == "cursor":
-        return cursor_models(find_agent(key))
-    return []
-
-
-def _efforts(key: str) -> list[str]:
-    seen = [e for m in _catalog_for(key) for e in m["efforts"]]
-    return list(dict.fromkeys(seen)) if seen else EFFORTS[key]
-
-
-def run_settings(key: str) -> dict[str, Any]:
-    """What a run actually passes: the chosen model, or Latest made concrete, and whether
-    the user's own hooks stay out of it."""
-    chosen: dict[str, Any] = {**agent_settings(key), "skip_hooks": key == "claude_code" and not keeps_hooks(key)}
-    if not chosen["model"]:
-        if key == "claude_code":
-            chosen["model"] = _CLAUDE_LATEST
-        elif key == "codex":
-            models = codex_models(find_agent(key))
-            chosen["model"] = models[0]["id"] if models else ""  # "" → Codex's own default
+def _catalog_for(
+    key: str, path: str = "", *, refresh: bool = False, identity: Optional[tuple] = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """The CLI's list and whether it is only the bundled offline fallback."""
+    path = path or find_agent(key)
+    if not path or key not in _catalogs:
+        return [], False
+    with _catalog_locks[key]:
+        cache = _catalogs[key]
+        same_cli = cache.get("path") == path and (identity is None or cache.get("identity") == identity)
+        ttl = _CATALOG_TTL if cache["models"] and not cache.get("bundled") else 30
+        if not refresh and same_cli and cache["at"] and time.monotonic() - cache["at"] < ttl:
+            return cache["models"], cache["bundled"]
+        bundled = False
+        if key == "codex":
+            models = codex_models(path)
+            if not models:
+                models = codex_models(path, bundled=True)
+                bundled = bool(models)
         elif key == "opencode":
-            chosen["model"] = opencode_latest()  # "" → opencode's own pick
-    return chosen
+            models = opencode_models(path, refresh=refresh)
+        else:
+            models = cursor_models(path)
+        if identity is None and same_cli:
+            identity = cache.get("identity")
+        cache.update(at=time.monotonic(), path=path, models=models, bundled=bundled, identity=identity)
+        return models, bundled
+
+
+def _latest(key: str, models: list[dict[str, Any]], bundled: bool) -> str:
+    if key == "codex" and models and not bundled:
+        return models[0]["id"]
+    if key == "opencode":
+        return next((m["id"] for m in models if m.get("free")), "")
+    if key == "cursor":
+        return next((m["id"] for m in models if m.get("default")), "")
+    return ""
+
+
+def _efforts(key: str, models: list[dict[str, Any]], model: str = "") -> list[str]:
+    for m in models:
+        if m["id"] == model:
+            # An explicitly empty list means no effort flag, even if other models take one.
+            return m["efforts"]
+    return list(dict.fromkeys(e for m in models for e in m["efforts"])) or EFFORTS[key]
+
+
+def run_settings(key: str, overrides: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """Resolve the saved choice and any node override together, including after a refresh."""
+    chosen = agent_settings(key)
+    chosen.update({k: v for k, v in (overrides or {}).items() if v and k in chosen})
+    if key == "claude_code" and not chosen["model"]:
+        chosen["model"] = _CLAUDE_LATEST
+    models: list[dict[str, Any]] = []
+    if key in ("codex", "opencode") and (not chosen["model"] or chosen["effort"]):
+        models, bundled = _catalog_for(key)
+        chosen["model"] = chosen["model"] or _latest(key, models, bundled)
+    if chosen["effort"] and chosen["effort"] not in _efforts(key, models, chosen["model"]):
+        chosen["effort"] = ""
+    return {**chosen, "skip_hooks": key == "claude_code" and not keeps_hooks(key)}
 
 
 def note_resolved(key: str, requested: str, resolved: str) -> None:
-    """Remember which model an alias ran as, so the page can say "currently …"."""
+    """Remember which model an alias ran as, for the last-used label."""
     if not requested or not resolved or requested == resolved:
         return
     entry = _settings.setdefault(key, {})
@@ -527,7 +550,7 @@ def _gemini_sign_in() -> tuple[Optional[bool], str]:
     return True, {"gemini-api-key": "API key", "vertex-ai": "Vertex AI"}.get(auth, str(auth))
 
 
-def agent_status(key: str) -> dict[str, Any]:
+def agent_status(key: str, *, refresh: bool = False) -> dict[str, Any]:
     """Everything the Coding agents page shows for one agent. Never raises."""
     label, exe_name, billing = AGENTS[key]
     path = find_agent(key)
@@ -558,20 +581,15 @@ def agent_status(key: str) -> dict[str, Any]:
     if signed_in is None:
         out["error"] = f"Could not check whether {label} is signed in: {_short(detail, 300)}"
     out["signed_in"], out["account"] = bool(signed_in), detail if signed_in else ""
-    if key == "codex":
-        models = codex_models(path)
-        out["models"], out["models_listed"] = models, bool(models)
-        out["latest"] = models[0]["id"] if models else ""
-        out["efforts"] = _efforts(key)
-    if key == "opencode":
-        models = opencode_models(path)
-        out["models"], out["models_listed"] = models, bool(models)
-        out["latest"] = opencode_latest()
-        out["efforts"] = _efforts(key)
-    if key == "cursor" and out["signed_in"]:
-        models = cursor_models(path)
-        out["models"], out["models_listed"] = models, bool(models)
-        out["latest"] = next((m["id"] for m in models if m["default"]), "")
+    if key in _catalogs and (key != "cursor" or signed_in):
+        models, bundled = _catalog_for(
+            key, path, refresh=refresh, identity=(out["version"], signed_in, out["account"]),
+        )
+        out["models"], out["models_listed"], out["bundled"] = models, bool(models) and not bundled, bundled
+        out["latest"] = _latest(key, models, bundled)
+        out["efforts"] = _efforts(key, models)
+        if out["effort"] not in _efforts(key, models, out["model"] or out["latest"]):
+            out["effort"] = ""
     return out
 
 
@@ -1011,7 +1029,8 @@ def run_agent(
         # picked minimax-m3.1-flash-free and two hand-offs died with 410 "Use deepseek-v4.1-
         # flash-free instead" (2026-10-24). Take the service's word, forget the stale list so
         # Latest moves on, and run the round again on the replacement, once.
-        _catalogs["opencode"].update(at=0.0, models=[])
+        with _catalog_locks["opencode"]:
+            _catalogs["opencode"].update(at=0.0, models=[])
         replacement = f"{model.split('/')[0] if '/' in model else 'opencode'}/{retired.group(2)}"
         try:
             report(f"{retired.group(1)} has been retired; using {replacement} instead")
@@ -1194,7 +1213,7 @@ class Job:
         def work() -> None:
             # Read at every round, so a model changed on the Coding agents page applies to
             # the next round without restarting anything.
-            chosen = {**run_settings(self.key), **{k: v for k, v in self.overrides.items() if v}}
+            chosen = run_settings(self.key, self.overrides)
             result = run_agent(
                 self.key, self.executable, message, self.workdir,
                 report=note, stop=self.stop, resume_id=self.resume_id, **chosen,

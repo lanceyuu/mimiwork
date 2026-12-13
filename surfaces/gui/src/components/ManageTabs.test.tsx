@@ -50,6 +50,60 @@ describe("ModelsTab load failure", () => {
   });
 });
 
+describe("ModelsTab provider refresh", () => {
+  const provider = {
+    name: "ollama", title: "Ollama", fields: [], values: {}, needs_key: false,
+    configured: true, model_refresh: true, suggested_models: ["first:8b"],
+  };
+  const settings = { model: "ollama:default", models: ["ollama:default", "ollama:personal"] };
+  async function visit(refresh: () => Promise<unknown>) {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url).pathname;
+      const value = path === "/v1/providers" ? [provider]
+        : path === "/v1/settings" ? settings
+        : path === "/v1/providers/ollama/models/refresh" ? await refresh()
+        : {};
+      return { ok: true, json: async () => value } as Response;
+    }));
+    render(<ModelsTab />);
+    fireEvent.click(await screen.findByTestId("set-provider-ollama"));
+    fireEvent.click(screen.getByTestId("refresh-provider-models"));
+  }
+
+  it("keeps checked and custom models even when a provider returns an empty catalogue", async () => {
+    await visit(async () => ({ ok: true, models: [] }));
+    expect(await screen.findByText("This provider returned no models.")).toBeTruthy();
+    expect(screen.queryByTitle("ollama:first:8b")).toBeNull();
+    expect((screen.getByLabelText("default") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("personal") as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("keeps the previous choices on network failure, including unsaved input", async () => {
+    await visit(async () => { throw new Error("untrusted network details"); });
+    const draft = screen.getByPlaceholderText("Add another model…") as HTMLInputElement;
+    fireEvent.change(draft, { target: { value: "my-custom-model" } });
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not refresh models. Keeping the previous list.");
+    expect(screen.getByTitle("ollama:first:8b")).toBeTruthy();
+    expect(draft.value).toBe("my-custom-model");
+  });
+
+  it("keeps one refresh in progress while moving between the gallery and the provider", async () => {
+    let finish!: (models: unknown) => void;
+    const refresh = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
+    await visit(refresh);
+    fireEvent.click(screen.getByTestId("set-back"));
+    fireEvent.click(screen.getByTestId("set-provider-ollama"));
+    const button = screen.getByTestId("refresh-provider-models") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    finish({ ok: true, models: ["new:8b", "new:8b"] });
+    expect(await screen.findByText("Found one model.")).toBeTruthy();
+    expect(screen.getByTitle("ollama:new:8b")).toBeTruthy();
+    expect(button.disabled).toBe(false);
+  });
+});
+
 // The QualiTaTi card is the app's only sign-in form, so it must survive a dead sidecar:
 // hiding it behind the settings fetch left a signed-out user with no way to sign in at
 // all (user report 2026-10-16 - "I don't see anywhere to log in").

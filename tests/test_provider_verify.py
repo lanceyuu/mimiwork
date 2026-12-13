@@ -76,11 +76,12 @@ def test_verify_anthropic_headers(monkeypatch):
     assert "anthropic-version" in cap["headers"]
 
 
-def test_verify_gemini_key_param(monkeypatch):
+def test_verify_gemini_keeps_the_key_out_of_the_url(monkeypatch):
     cap: dict = {}
     _patch_get(monkeypatch, status=200, capture=cap)
     verify_provider_key("gemini", api_key="AIza-x")
-    assert cap["params"]["key"] == "AIza-x"
+    assert cap["headers"]["x-goog-api-key"] == "AIza-x"
+    assert not cap["params"]
 
 
 def test_verify_ollama_uses_v1_models_no_key(monkeypatch):

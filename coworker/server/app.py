@@ -1584,6 +1584,10 @@ def create_app(manager: SessionManager) -> FastAPI:
     def providers_remove(name: str) -> dict[str, Any]:
         return manager.remove_provider(name)
 
+    @app.post("/v1/providers/{name}/models/refresh")
+    def refresh_provider_models(name: str) -> dict[str, Any]:
+        return manager.refresh_provider_models(name)
+
     @app.post("/v1/providers/verify")
     async def providers_verify(body: dict) -> dict[str, Any]:
         # Live read-only credential check (sync httpx) — run off the event loop.
@@ -1698,10 +1702,12 @@ def create_app(manager: SessionManager) -> FastAPI:
         return key
 
     @app.get("/v1/coding-agents")
-    def coding_agents_list() -> dict[str, Any]:
+    async def coding_agents_list(refresh: bool = False) -> dict[str, Any]:
         from ..tools.delegate import AGENTS, agent_status
 
-        return {"agents": [agent_status(k) for k in AGENTS]}
+        # A slow provider should not postpone every other CLI's model check.
+        agents = await asyncio.gather(*(asyncio.to_thread(agent_status, k, refresh=refresh) for k in AGENTS))
+        return {"agents": agents}
 
     @app.get("/v1/coding-agents/runs")
     def coding_agent_runs() -> dict[str, Any]:

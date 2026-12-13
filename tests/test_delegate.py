@@ -429,7 +429,7 @@ def _team(tmp_path, monkeypatch, folder, session="s1"):
     monkeypatch.setattr(delegate, "available_agents", lambda: {"codex": "codex", "claude_code": "claude", "opencode": "opencode"})
     monkeypatch.setattr(delegate, "connection_problem", lambda key: "")
     monkeypatch.setattr(delegate, "find_agent", lambda key: delegate.AGENTS[key][1])
-    monkeypatch.setattr(delegate, "codex_models", lambda exe: [])  # never the real catalog
+    monkeypatch.setattr(delegate, "_catalog_for", lambda key: ([], False))  # never the real catalogs
     monkeypatch.setattr(delegate, "_opencode_model", lambda exe, sid: "")  # nor the real opencode
     monkeypatch.setattr(
         delegate, "agent_command",

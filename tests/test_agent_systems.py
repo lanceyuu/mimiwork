@@ -68,6 +68,14 @@ def test_unknown_keys_in_a_saved_node_are_dropped():
     assert "approver" not in system.nodes[0] and "mode" not in system.nodes[0]
 
 
+def test_coding_nodes_accept_cli_efforts_without_expanding_mimi_efforts():
+    coding = {"kind": "coding", "agent": "codex", "folder": "~/app", "effort": "ultra"}
+    assert validate(from_dict({"nodes": [coding]})) == []
+    assert validate(from_dict({"nodes": [{**coding, "effort": 'bad"argument'}]}))
+    assert validate(from_dict({"nodes": [{**coding, "model": "--flag"}]}))
+    assert validate(from_dict({"nodes": [{"kind": "agent", "instructions": "Write", "effort": "ultra"}]}))
+
+
 def test_a_circle_without_a_round_limit_is_refused_but_a_limited_loop_is_fine():
     circle = _system(edges=[{"from": "a", "to": "b"}, {"from": "b", "to": "a"}])
     assert any("circle" in m for m in _messages(circle))

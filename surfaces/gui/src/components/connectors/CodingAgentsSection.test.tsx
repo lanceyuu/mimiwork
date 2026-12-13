@@ -145,7 +145,7 @@ describe("Coding agents", () => {
     expect(claude.getByText("/Users/me/.local/bin/claude")).toBeTruthy();
     expect(claude.getByText("me@example.com")).toBeTruthy();
     expect((claude.getByTestId("coding-agent-model-select") as HTMLSelectElement).selectedOptions[0].textContent).toBe(
-      "Latest (currently claude-opus-5-5)",
+      "Latest (last used claude-opus-5-5)",
     );
     expect(card("codex").getByTestId("coding-agent-status").textContent).toBe("Not signed in");
     expect(card("codex").getByText("Runs on your own OpenAI account, not QualiTaTi credits.")).toBeTruthy();
@@ -191,7 +191,7 @@ describe("Coding agents", () => {
     await waitFor(() => expect(card("codex").getByText("Codex's sign-in did not start: port in use")).toBeTruthy());
   });
 
-  it("the model list offers Latest first, then the agent's own models, then a custom name", async () => {
+  it("the model list offers the recommendation first, then the agent's own models, then a custom name", async () => {
     stubFetch([{ match: "/v1/coding-agents", json: { agents: [CLAUDE, CODEX] } }]);
     render(<CodingAgentsSection />);
 
@@ -199,12 +199,12 @@ describe("Coding agents", () => {
       Array.from((card(key).getByTestId("coding-agent-model-select") as HTMLSelectElement).options).map((o) => o.textContent);
     await waitFor(() => card("codex"));
     expect(options("claude_code")).toEqual([
-      "Latest (currently claude-opus-5-5)",
+      "Latest (last used claude-opus-5-5)",
       "Latest Fable",
-      "Latest Opus (claude-opus-5)",
+      "Latest Opus (last used claude-opus-5)",
       "Custom…",
     ]);
-    expect(options("codex")).toEqual(["Latest (currently gpt-6.1-sol)", "GPT-6.1-Sol", "GPT-6-Luna", "Custom…"]);
+    expect(options("codex")).toEqual(["Recommended (gpt-6.1-sol)", "GPT-6.1-Sol", "GPT-6-Luna", "Custom…"]);
     expect(card("claude_code").getByText(/Claude Code cannot list its models/)).toBeTruthy();
     expect(card("codex").getByText(/From Codex's own model list/)).toBeTruthy();
   });
@@ -218,7 +218,9 @@ describe("Coding agents", () => {
 
     const claude = await waitFor(() => card("claude_code"));
     fireEvent.change(claude.getByTestId("coding-agent-model-select"), { target: { value: "fable" } });
+    await waitFor(() => expect((claude.getByTestId("coding-agent-model-select") as HTMLSelectElement).value).toBe("fable"));
     fireEvent.change(claude.getByTestId("coding-agent-effort"), { target: { value: "low" } });
+    await waitFor(() => expect((claude.getByTestId("coding-agent-effort") as HTMLSelectElement).value).toBe("low"));
     fireEvent.change(claude.getByTestId("coding-agent-model-select"), { target: { value: "__custom" } });
     const typed = claude.getByTestId("coding-agent-model");
     fireEvent.change(typed, { target: { value: "claude-sonnet-5" } });
@@ -227,8 +229,45 @@ describe("Coding agents", () => {
     await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/claude_code/settings")).length).toBe(3));
     const saved = calls.filter((c) => c.url.endsWith("/claude_code/settings")).map((c) => c.body);
     expect(saved[0]).toEqual({ model: "fable", effort: "" });
-    expect(saved[1].effort).toBe("low");
-    expect(saved[2].model).toBe("claude-sonnet-5");
+    expect(saved[1]).toEqual({ model: "fable", effort: "low" });
+    expect(saved[2]).toEqual({ model: "claude-sonnet-5", effort: "low" });
+  });
+
+  it("refreshes the CLI list while preserving a saved pin that disappeared", async () => {
+    const pinned = { ...CODEX, model: "gpt-6-luna" };
+    const fresh = { ...pinned, latest: "new", models: [{ id: "new", label: "New model", efforts: [] }] };
+    const calls = stubFetch([
+      { match: "/v1/coding-agents?refresh=true", json: { agents: [fresh] } },
+      { match: "/v1/coding-agents", json: { agents: [pinned] } },
+    ]);
+    render(<CodingAgentsSection />);
+    const codex = await waitFor(() => card("codex"));
+    fireEvent.click(screen.getByTestId("coding-agents-refresh"));
+    await waitFor(() => expect(codex.getByText("New model")).toBeTruthy());
+    expect((codex.getByTestId("coding-agent-model") as HTMLInputElement).value).toBe("gpt-6-luna");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("distinguishes an offline Codex list from the account's own choices", async () => {
+    const offline = { ...CODEX, bundled: true, models_listed: false, latest: "" };
+    stubFetch([{ match: "/v1/coding-agents", json: { agents: [offline] } }]);
+    render(<CodingAgentsSection />);
+    const codex = await waitFor(() => card("codex"));
+    expect(codex.getByText(/bundled with Codex/)).toBeTruthy();
+    expect((codex.getByTestId("coding-agent-model-select") as HTMLSelectElement).selectedOptions[0].text).toBe("Default");
+  });
+
+  it("drops an incompatible effort and hides the effort control when a model has no levels", async () => {
+    const agent = { ...OPENCODE, model: "github-copilot/gpt-6-luna", effort: "high" };
+    const calls = stubFetch([
+      { match: "/settings", method: "POST", json: { ok: true } },
+      { match: "/v1/coding-agents", json: { agents: [agent] } },
+    ]);
+    render(<CodingAgentsSection />);
+    const opencode = await waitFor(() => card("opencode"));
+    fireEvent.change(opencode.getByTestId("coding-agent-model-select"), { target: { value: "opencode/big-pickle" } });
+    await waitFor(() => expect(opencode.queryByTestId("coding-agent-effort")).toBeNull());
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({ model: "opencode/big-pickle", effort: "" });
   });
 
   it("when Codex cannot list its models, a text box takes a model name and says why", async () => {
@@ -415,6 +454,6 @@ describe("Coding agents", () => {
     expect(gemini.getByTestId("coding-agent-first-run").textContent).toContain("choose Use Gemini API Key");
     expect(gemini.queryByTestId("coding-agent-sign-in")).toBeNull();
     const options = Array.from((gemini.getByTestId("coding-agent-model-select") as HTMLSelectElement).options);
-    expect(options.map((o) => o.textContent)).toEqual(["Default", "Latest Pro (gemini-3-pro)", "Latest Flash", "Custom…"]);
+    expect(options.map((o) => o.textContent)).toEqual(["Default", "Latest Pro (last used gemini-3-pro)", "Latest Flash", "Custom…"]);
   });
 });

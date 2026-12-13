@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { getCodingAgents, setCodingAgent, type CodingAgent } from "../../api";
 import { useT } from "../../i18n";
-import { effortsFor, firstModelOption } from "./CodingAgentsSection";
+import { effortsFor, firstModelOption, modelOption } from "./codingAgentModels";
 
 // The model and effort of each connected coding agent, set from the conversation that is
 // coordinating them (owner ask 2026-10-24) instead of a trip to Connectors. The same
@@ -43,7 +43,7 @@ function AgentRow({ a }: { a: CodingAgent }) {
   const [model, setModel] = useState(a.model);
   const [effort, setEffort] = useState(a.effort);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
-  const efforts = effortsFor({ ...a, model });
+  const efforts = effortsFor(a, model);
 
   const save = (next: { model: string; effort: string }) => {
     setNote(null);
@@ -66,7 +66,7 @@ function AgentRow({ a }: { a: CodingAgent }) {
           onChange={(e) => {
             // A model the new pick does not take an effort level for falls back to the default.
             const m = e.target.value;
-            const keep = effortsFor({ ...a, model: m }).includes(effort) ? effort : "";
+            const keep = effortsFor(a, m).includes(effort) ? effort : "";
             setModel(m);
             setEffort(keep);
             save({ model: m, effort: keep });
@@ -76,7 +76,7 @@ function AgentRow({ a }: { a: CodingAgent }) {
           <option value="">{firstModelOption(a, t)}</option>
           {a.models.map((m) => (
             <option key={m.id} value={m.id} title={m.description}>
-              {m.resolved ? `${t(m.label)} (${m.resolved})` : t(m.label)}
+              {modelOption(m, t)}
             </option>
           ))}
           {/* A name typed on the Coding agents page stays selectable here. */}

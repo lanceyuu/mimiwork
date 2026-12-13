@@ -819,6 +819,30 @@ def _verify_vertex(fields: dict[str, Any], timeout: float) -> dict[str, Any]:
     return {"ok": False, "error": f"Vertex AI returned HTTP {resp.status_code}."}
 
 
+def model_page(
+    provider: ProviderDescriptor, key: str, base_url: Optional[str], *,
+    timeout: float, params: Optional[dict[str, Any]] = None,
+):
+    """Use the same read-only endpoint for credential checks and model discovery."""
+    import httpx
+
+    headers = {}
+    if provider.name == "anthropic":
+        url = "https://api.anthropic.com/v1/models"
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    elif provider.name == "gemini":
+        url = "https://generativelanguage.googleapis.com/v1beta/models"
+        headers = {"x-goog-api-key": key}
+    elif provider.name == "ollama":
+        url = _normalize_ollama_url(base_url) + "/models"
+    else:
+        default = next((f.default for f in provider.fields if f.key == "base_url" and f.default), "")
+        base = (base_url or "").strip() or default or "https://api.openai.com/v1"
+        url = base.rstrip("/") + "/models"
+        headers = {"Authorization": f"Bearer {key}"}
+    return httpx.get(url, timeout=timeout, params=params, **({"headers": headers} if headers else {}))
+
+
 def verify_provider_key(
     name: str,
     *,
@@ -832,8 +856,6 @@ def verify_provider_key(
     can Test before saving. Never raises; returns {ok, error?}. Multi-field cloud providers
     (Bedrock, Vertex) take their whole form via `fields`; everyone else uses api_key/base_url.
     """
-    import httpx
-
     d = _BY_NAME.get(name) or _BY_NAME["openai"]
     key = (api_key or "").strip()
     if name == "bedrock":
@@ -841,35 +863,7 @@ def verify_provider_key(
     if name == "vertex":
         return _verify_vertex(fields or {}, timeout)
     try:
-        if name == "anthropic":
-            resp = httpx.get(
-                "https://api.anthropic.com/v1/models",
-                headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-                timeout=timeout,
-            )
-        elif name == "gemini":
-            resp = httpx.get(
-                "https://generativelanguage.googleapis.com/v1beta/models",
-                params={"key": key},
-                timeout=timeout,
-            )
-        elif name == "ollama":
-            base = _normalize_ollama_url(base_url)
-            resp = httpx.get(base.rstrip("/") + "/models", timeout=timeout)
-        else:  # openai + any OpenAI-compatible endpoint (Azure, OpenRouter, vendors, vLLM…)
-            default_base = next(
-                (f.default for f in d.fields if f.key == "base_url" and f.default), ""
-            )
-            base = (
-                (base_url or "").strip().rstrip("/")
-                or default_base.rstrip("/")
-                or "https://api.openai.com/v1"
-            )
-            resp = httpx.get(
-                base + "/models",
-                headers={"Authorization": f"Bearer {key}"},
-                timeout=timeout,
-            )
+        resp = model_page(d, key, base_url, timeout=timeout)
     except Exception as exc:  # DNS/connection/timeout — never let it bubble to a 500
         return {
             "ok": False,

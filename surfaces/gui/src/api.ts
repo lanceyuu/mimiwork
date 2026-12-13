@@ -760,7 +760,7 @@ export interface CodingAgent {
   sign_in_command: string;
   efforts: string[];
   defaults: { model: string; effort: string };
-  /** Codex and opencode: their own lists, newest first. Cursor: the account's list, its default
+  /** Codex and opencode: in priority and release order respectively. Cursor: the account's list, its default
    *  marked. Claude Code and Gemini CLI: their aliases. */
   models: {
     id: string;
@@ -773,6 +773,8 @@ export interface CodingAgent {
   }[];
   /** True when the CLI listed its models itself (Codex, opencode, Cursor); false for aliases or a failed list. */
   models_listed: boolean;
+  /** Offline Codex choices supplied with the installed CLI. Account access may differ. */
+  bundled?: boolean;
   /** The model "Latest" runs as, when known ("" until Claude Code has run once; opencode's newest
    *  free model; Cursor's account default). */
   latest: string;
@@ -782,8 +784,8 @@ export interface CodingAgent {
   keep_hooks: boolean;
 }
 
-export async function getCodingAgents(): Promise<CodingAgent[]> {
-  const res = await fetch(`${httpBase()}/v1/coding-agents`);
+export async function getCodingAgents(refresh = false): Promise<CodingAgent[]> {
+  const res = await fetch(`${httpBase()}/v1/coding-agents${refresh ? "?refresh=true" : ""}`);
   if (!res.ok) throw new Error(`coding agents: ${res.status}`);
   return (await res.json()).agents ?? [];
 }
@@ -2010,6 +2012,7 @@ export interface ProviderInfo {
   configured: boolean;
   values: Record<string, string>; // non-secret stored values (e.g. base_url), for prefilling
   suggested_models: string[]; // bare model-name suggestions for the "add model" datalist
+  model_refresh?: boolean; // The sidecar can fetch a live catalogue with the saved connection.
   recommended_model: string | null; // pre-filled default for this provider (e.g. qwen3-coder:30b)
   blurb?: string; // one-line note under the title ("Uses X's OpenAI-compatible API…")
   key_set_at?: string | null; // ISO date the key was last (re)saved — absent for env-only config
@@ -2018,6 +2021,13 @@ export interface ProviderInfo {
 
 export async function getProviders(): Promise<ProviderInfo[]> {
   const res = await fetch(`${httpBase()}/v1/providers`);
+  return res.json();
+}
+
+export async function refreshProviderModels(name: string): Promise<{ ok: boolean; models: string[]; error?: string }> {
+  const res = await fetch(`${httpBase()}/v1/providers/${encodeURIComponent(name)}/models/refresh`, {
+    method: "POST",
+  });
   return res.json();
 }
 
@@ -3347,7 +3357,8 @@ export async function exportApp(id: string): Promise<{ ok: boolean; path?: strin
 // -- agent systems (the Agents section; backend coworker/agent_systems) ---------
 // Called "agent systems" here because "agent" already means a persona in this codebase.
 export type AgentNodeKind = "agent" | "coding" | "router" | "orchestrator" | "review";
-export type AgentEffort = "" | "low" | "medium" | "high";
+/** Mimi agents use low, medium and high. Coding agents list their own levels per model. */
+export type AgentEffort = string;
 
 export interface AgentNode {
   id: string;

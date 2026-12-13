@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { useT } from "../i18n";
+import { Icon } from "./Icon";
 import { QualitatiAccountCard } from "./QualitatiAccountCard";
 import {
   addMcpServer,
@@ -12,6 +14,7 @@ import {
   signoutMcp,
   getSettings,
   getSubscriptions,
+  refreshProviderModels,
   removeModel,
   resolveUnauthorized,
   unsubscribeChannel,
@@ -74,9 +77,18 @@ const EXAMPLE = `{
 // surfaces can't drift. Settings-only extras: per-card "used Nh ago", a "Remove
 // key…" affordance, the global composer-picker card (gallery view), and the
 // per-provider ModelChecklist / read-only model preview (form view).
+type ProviderCatalog = {
+  provider: ProviderInfo;
+  models?: string[];
+  busy?: boolean;
+  error?: string;
+};
+
 export function ModelsTab() {
+  const t = useT();
   const [settings, setSettings] = useState<ModelSettings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [catalogs, setCatalogs] = useState<Record<string, ProviderCatalog>>({});
   const refreshSettings = () =>
     getSettings()
       .then((s) => {
@@ -118,6 +130,20 @@ export function ModelsTab() {
 
   const info = ps.info;
   const knownNames = ps.providers.map((p) => p.name);
+  // Keep the list when switching cards. Saving a new connection replaces the
+  // provider descriptor, so results from a previous key can never appear on it.
+  const catalog = info && catalogs[info.name]?.provider === info ? catalogs[info.name] : undefined;
+  const refreshModels = async () => {
+    if (!info?.configured || !info.model_refresh || catalog?.busy) return;
+    const pending = { provider: info, models: catalog?.models, busy: true };
+    setCatalogs((prev) => ({ ...prev, [info.name]: pending }));
+    const result = await refreshProviderModels(info.name).catch(() => null);
+    const next: ProviderCatalog = result?.ok && Array.isArray(result.models) &&
+      result.models.every((model) => typeof model === "string" && model.trim())
+      ? { provider: info, models: [...new Set(result.models)] }
+      : { provider: info, models: catalog?.models, error: result?.error || t("Could not refresh models.") };
+    setCatalogs((prev) => prev[info.name] === pending ? { ...prev, [info.name]: next } : prev);
+  };
 
   if (ps.sel === null) {
     return (
@@ -158,16 +184,39 @@ export function ModelsTab() {
       )}
 
       {info?.configured ? (
-        <div className="mt-6">
-          <div className={SEC_H + " mb-1.5"}>Models</div>
+        <div className="mt-6" data-testid="provider-models">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <div className={SEC_H}>{t("Models")}</div>
+            {info.model_refresh && (
+              <button
+                type="button" className={BTN_BORDERED + " inline-flex items-center gap-1.5 disabled:opacity-60"}
+                disabled={catalog?.busy} onClick={refreshModels} data-testid="refresh-provider-models"
+              >
+                <Icon name="refresh" size={13} className={catalog?.busy ? "motion-safe:animate-spin" : ""} />
+                {catalog?.busy ? t("Refreshing models…") : t("Refresh models")}
+              </button>
+            )}
+          </div>
           <p className="text-[12px] text-muted mb-2.5 leading-relaxed">
-            Ticked models show in the composer's picker; the black badge marks the default for new
-            sessions.
+            {t("Select the models you want in the model picker.")}
+            {info.model_refresh && " " + t("Refresh uses your saved connection.")}
           </p>
+          {catalog?.error ? (
+            <div className="text-[12px] text-danger mb-2" role="alert">
+              {catalog.error} {t("Keeping the previous list.")}
+            </div>
+          ) : !catalog?.busy && catalog?.models && (
+            <div className="text-[12px] text-tealInk mb-2" role="status">
+              {catalog.models.length === 0 ? t("This provider returned no models.")
+                : catalog.models.length === 1 ? t("Found one model.")
+                : t("Found {count} models.").replace("{count}", String(catalog.models.length))}
+            </div>
+          )}
           <ModelChecklist
+            key={ps.sel}
             provider={ps.sel}
             knownProviders={knownNames}
-            suggested={info?.suggested_models || []}
+            suggested={catalog?.models ?? info.suggested_models ?? []}
             curated={settings.models}
             defaultModel={settings.chat_model ?? settings.model}
             labels={settings.model_labels}

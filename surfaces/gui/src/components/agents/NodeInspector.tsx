@@ -5,6 +5,8 @@
  *  quick way to connect; this list is the way that also works from the keyboard. */
 import { AGENT_TOOLS, type AgentEdge, type AgentEffort, type AgentNode, type CodingAgent } from "../../api";
 import { chooseFolder } from "../../tauri";
+import { effortsFor, modelOption } from "../connectors/codingAgentModels";
+import { useT } from "../../i18n";
 import { Icon } from "../Icon";
 import { CODING_LABELS, KIND_LABELS, modelShort } from "./AgentCanvas";
 import { FieldTip, KIND_HELP } from "./HelpTip";
@@ -53,6 +55,7 @@ export function NodeInspector({
   onDelete,
   onClose,
 }: Props) {
+  const t = useT();
   const name = (id: string) => nodes.find((n) => n.id === id)?.name || id;
   const out = edges.filter((e) => e.from === node.id);
   const into = edges.filter((e) => e.to === node.id);
@@ -60,6 +63,7 @@ export function NodeInspector({
   const coding = node.kind === "coding";
   const thinks = node.kind !== "review" && !coding;
   const cli = codingAgents.find((a) => a.key === node.agent);
+  const cliEfforts = cli ? effortsFor(cli, node.model || cli.model) : [];
   const cliOptions = codingAgents.length
     ? codingAgents.map((a) => ({ key: a.key, label: a.label }))
     : Object.entries(CODING_LABELS).map(([key, label]) => ({ key, label }));
@@ -176,8 +180,7 @@ export function NodeInspector({
               className="tmpl-input tmpl-select"
               data-testid="node-agent"
               value={node.agent}
-              // A model id belongs to one CLI, so changing the CLI clears it.
-              onChange={(e) => onChange({ agent: e.target.value, model: "" })}
+              onChange={(e) => onChange({ agent: e.target.value, model: "", effort: "" })}
             >
               {!node.agent && <option value="">Choose one</option>}
               {cliOptions.map((a) => (
@@ -195,18 +198,28 @@ export function NodeInspector({
               className="tmpl-input tmpl-select"
               data-testid="node-coding-model"
               value={node.model}
-              onChange={(e) => onChange({ model: e.target.value })}
+              onChange={(e) => {
+                const model = e.target.value;
+                const levels = cli ? effortsFor(cli, model || cli.model) : [];
+                onChange({ model, effort: levels.includes(node.effort) ? node.effort : "" });
+              }}
             >
               <option value="">{cli ? `${cli.label}'s own setting` : "The agent's own setting"}</option>
               {node.model && !cli?.models.some((m) => m.id === node.model) && <option value={node.model}>{node.model}</option>}
               {(cli?.models || []).map((m) => (
                 <option key={m.id} value={m.id}>
-                  {m.label}
+                  {modelOption(m, t)}
                 </option>
               ))}
             </select>
           </label>
-          <EffortField value={node.effort} onChange={(effort) => onChange({ effort })} />
+          {cliEfforts.length > 0 && (
+            <EffortField
+              value={cliEfforts.includes(node.effort) ? node.effort : ""}
+              onChange={(effort) => onChange({ effort })}
+              options={[EFFORTS[0], ...cliEfforts.map((value) => ({ value, label: value }))]}
+            />
+          )}
           <div className="ag-field">
             <span className="ag-field-head">
               Project folder <FieldTip field="folder" />
@@ -313,7 +326,11 @@ export function NodeInspector({
   );
 }
 
-function EffortField({ value, onChange }: { value: AgentEffort; onChange: (v: AgentEffort) => void }) {
+function EffortField({ value, onChange, options = EFFORTS }: {
+  value: AgentEffort;
+  onChange: (v: AgentEffort) => void;
+  options?: typeof EFFORTS;
+}) {
   return (
     <label className="ag-field">
       <span className="ag-field-head">
@@ -325,7 +342,7 @@ function EffortField({ value, onChange }: { value: AgentEffort; onChange: (v: Ag
         value={value}
         onChange={(e) => onChange(e.target.value as AgentEffort)}
       >
-        {EFFORTS.map((o) => (
+        {options.map((o) => (
           <option key={o.value} value={o.value}>
             {o.label}
           </option>

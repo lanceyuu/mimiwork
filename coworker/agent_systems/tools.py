@@ -33,7 +33,8 @@ _SYSTEM_SCHEMA = {
     "type": "object",
     "description": (
         "The design. nodes: [{id, kind: agent|coding|router|orchestrator|review, name, "
-        "instructions, model (empty = this chat's model), effort: low|medium|high or empty, "
+        "instructions, model (empty = this chat's model), effort: low|medium|high or empty "
+        "(coding nodes inherit their coding agent's settings and can use its model's own effort levels), "
         "tools: capability ids, agent (coding only: claude_code|codex|opencode|cursor|gemini), "
         "folder (coding only), position: {x, y}}]. edges: [{from, to, kind: flow|assign, "
         "label, max_rounds}]. assign = a lead agent's helper. An edge pointing back upstream "
