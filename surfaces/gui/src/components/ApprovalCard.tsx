@@ -325,6 +325,7 @@ export function ApprovalCard({
   const [peek, setPeek] = useState(false);
   const title = humanizeApprovalTitle(item.name, item.args);
   const control = item.name.startsWith("computer_") || item.name.startsWith("browser_");
+  const email = item.name === "email_send" || item.name === "email_save_draft";
   const officeEdit = item.name === "edit_workbook" || item.name === "edit_presentation";
   const scope = scopeNote(item.name, item.args, item.category);
   const grants = item.name === "create_scheduled_task" ? permissionLines(item.args) : [];
@@ -369,6 +370,21 @@ export function ApprovalCard({
 
       {/* Tool-shaped previews — the proposal, not an args dump. */}
       {control && <ControlPreview args={item.args} />}
+      {email && (
+        <div className="mail-review" data-testid="email-approval" tabIndex={0}>
+          <dl>
+            <dt>{tr("From")}</dt><dd data-no-translate>{String(item.args?.account || "—")}</dd>
+            <dt>{tr("To")}</dt><dd data-no-translate>{String(item.args?.to || "")}</dd>
+            {item.args?.cc && <><dt>{tr("Cc")}</dt><dd data-no-translate>{String(item.args.cc)}</dd></>}
+            {item.args?.bcc && <><dt>{tr("Bcc")}</dt><dd data-no-translate>{String(item.args.bcc)}</dd></>}
+            <dt>{tr("Subject")}</dt><dd data-no-translate>{String(item.args?.subject || tr("No subject"))}</dd>
+            {item.args?.reply_to_uid && <><dt>{tr("In reply to")}</dt><dd data-no-translate>{String(item.args.reply_to_folder || "INBOX")} #{String(item.args.reply_to_uid)}</dd></>}
+          </dl>
+          <p data-no-translate>{Array.isArray(item.args?.attachments) && item.args.attachments.length
+            ? item.args.attachments.join(", ") : tr("No attachments")}</p>
+          <div className="mail-review-text" data-no-translate>{String(item.args?.body || "")}</div>
+        </div>
+      )}
       {officeEdit && <OfficeEditPreview item={item} />}
       {item.name === "run_shell" && item.args?.command && (
         <PreviewBlock text={String(item.args.command)} />
@@ -433,7 +449,7 @@ export function ApprovalCard({
         </div>
       )}
       {/* Long-tail tools: no bespoke preview — fall back to the compact args line. */}
-      {!control && !officeEdit && !FILE_WRITES.has(item.name) &&
+      {!control && !officeEdit && !email && !FILE_WRITES.has(item.name) &&
         !["run_shell", "send_message", "send_file", "save_skill", "generate_image", "start_agent"].includes(item.name) &&
         !grants.length &&
         shortArgs(item.args) && <div className="approval-rest">{shortArgs(item.args)}</div>}

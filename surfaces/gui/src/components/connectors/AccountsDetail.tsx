@@ -4,6 +4,8 @@ import {
   setDefaultAccount,
   type AccountRow,
 } from "../../api";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { useT } from "../../i18n";
 import { ConnectorBadge } from "../../connectors/ConnectorIcon";
 import { ConnectSetup } from "../ManageTabs";
 import { AddConnectionModal } from "./AddConnectionModal";
@@ -97,6 +99,18 @@ function Row({
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const t = useT();
+  const disconnect = async () => {
+    setConfirm(false);
+    setBusy(true);
+    try {
+      await disconnectAccount(connector, a.account_id);
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className={ROW} data-testid={`account-${a.account_id}`}>
       <span className="min-w-0 flex-1 flex items-center gap-2">
@@ -125,15 +139,19 @@ function Row({
         title="Disconnect this account"
         data-testid={`account-disconnect-${a.account_id}`}
         disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          await disconnectAccount(connector, a.account_id);
-          setBusy(false);
-          onChanged();
-        }}
+        onClick={() => connector === "email" ? setConfirm(true) : void disconnect()}
       >
         ×
       </button>
+      {confirm && (
+        <ConfirmDialog
+          title={t("Disconnect {address}?").replace("{address}", a.account_id)}
+          body={t("This removes this mailbox’s local messages, comments and unsent drafts from MimiWork. Mail on the server stays in place.")}
+          confirmLabel={t("Disconnect")}
+          onCancel={() => setConfirm(false)}
+          onConfirm={() => void disconnect()}
+        />
+      )}
     </div>
   );
 }

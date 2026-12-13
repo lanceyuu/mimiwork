@@ -35,6 +35,7 @@ export interface DetailProps {
 const DETAIL_PAGES: Partial<Record<string, (p: DetailProps) => JSX.Element>> = {
   slack: (p) => <SlackDetail {...p} />,
   gmail: (p) => <GmailDetail {...p} />,
+  email: (p) => <AccountsDetail {...p} />,
   google_calendar: (p) => <CalendarDetail {...p} />,
   google_drive: (p) => <AccountsDetail {...p} />,
   hubspot: (p) => <HubSpotDetail {...p} />,
@@ -49,8 +50,8 @@ const DETAIL_PAGES: Partial<Record<string, (p: DetailProps) => JSX.Element>> = {
   hunter: (p) => <AccountsDetail {...p} />,
 };
 
-export function ConnectorsSection() {
-  const [detail, setDetail] = useState<string | null>(null);
+export function ConnectorsSection({ initialDetail }: { initialDetail?: string | null }) {
+  const [detail, setDetail] = useState<string | null>(initialDetail ?? null);
   const [connectors, setConnectors] = useState<Connector[]>([]);
   const [slack, setSlack] = useState<SlackStatus | null>(null);
 

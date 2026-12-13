@@ -379,6 +379,9 @@ def _meta(name: str, *, approval: bool, capabilities: list[str]):
     )
 
 
+_MAIL_WRITES = {"email_send", "email_save_draft", "email_download_attachment"}
+
+
 def _schema(
     name: str, description: str, properties: dict[str, Any], required: list[str]
 ) -> dict[str, Any]:
@@ -389,8 +392,18 @@ def _schema(
             "description": description,
             "parameters": {
                 "type": "object",
-                "properties": properties,
-                "required": required,
+                "properties": {
+                    **properties,
+                    "account": {
+                        "type": "string",
+                        "description": (
+                            "Mailbox address for approval. Get the default address from email_list_folders if needed."
+                            if name in _MAIL_WRITES else
+                            "Mailbox address. Use the same account for every step. Omit for the default mailbox."
+                        ),
+                    },
+                },
+                "required": required + (["account"] if name in _MAIL_WRITES else []),
             },
         },
     }
@@ -419,11 +432,28 @@ def _attach(
 _NOT_CONNECTED = "email is not connected; connect it in Connectors (the account row at the bottom left, then Connectors, then Email (IMAP))"
 
 
+def email_profile(secrets: SecretStore, account: str = "") -> dict[str, Any]:
+    """An explicit mailbox must never fall back to another one after a disconnect."""
+    key = str(account or "").strip().lower()
+    if key:
+        profile = secrets.get("email:account:" + key)
+        if profile is not None:
+            return profile if profile.get("address", "").strip().lower() == key else {}
+    default = secrets.get("email:default") or {}
+    if default.get("address"):
+        # A single-account installation before its first migration.
+        return default if not key or default["address"].strip().lower() == key else {}
+    if key:
+        return {}
+    key = default.get("default_account", "")
+    return email_profile(secrets, key) if key else {}
+
+
 def load_profile(
-    secrets: SecretStore,
+    secrets: SecretStore, account: str = "",
 ) -> tuple[Optional[dict[str, Any]], Optional[EmailServers], Optional[dict[str, Any]]]:
     """(profile, servers, error) — error is a tool-result dict."""
-    profile = secrets.get("email:default") or {}
+    profile = email_profile(secrets, account)
     if not profile.get("address") or not profile.get("app_password"):
         return None, None, {"error": _NOT_CONNECTED}
     servers, err = resolve_servers(profile)
@@ -648,9 +678,16 @@ def make_email_tools(
     imap_factory: Callable[[str, int], imaplib.IMAP4] = _default_imap_factory,
     smtp_factory: Callable[[str, int], smtplib.SMTP] = _default_smtp_factory,
 ) -> list[Callable[..., Any]]:
-    def _connect_imap():
+    def _write_profile(account: str):
+        # The approval must name the exact sender. A pending call from an older
+        # client may omit it, so never re-resolve a mutable default at execution.
+        if not str(account or "").strip() and not (secrets.get("email:default") or {}).get("address"):
+            return None, None, {"error": "Choose the mailbox address for this action."}
+        return load_profile(secrets, account)
+
+    def _connect_imap(account: str, *, write: bool = False):
         """(imap, profile, servers, error) — error is a tool-result dict."""
-        profile, servers, err = load_profile(secrets)
+        profile, servers, err = _write_profile(account) if write else load_profile(secrets, account)
         if err:
             return None, None, None, err
         imap, err = open_imap(profile, servers, imap_factory)
@@ -658,8 +695,8 @@ def make_email_tools(
             return None, None, None, err
         return imap, profile, servers, None
 
-    def email_list_folders() -> dict[str, Any]:
-        imap, _, _, err = _connect_imap()
+    def email_list_folders(account: str = "") -> dict[str, Any]:
+        imap, profile, _, err = _connect_imap(account)
         if err:
             return err
         try:
@@ -681,7 +718,7 @@ def make_email_tools(
                 except Exception:
                     pass
                 folders.append(entry)
-            return {"ok": True, "folders": folders}
+            return {"ok": True, "account": profile["address"], "folders": folders}
         except Exception as exc:
             return {"error": str(exc)}
         finally:
@@ -697,6 +734,7 @@ def make_email_tools(
         before: str = "",
         unread_only: bool = False,
         max_results: int = 10,
+        account: str = "",
     ) -> dict[str, Any]:
         criteria, crit_err = build_search_criteria(
             from_address=from_address,
@@ -709,7 +747,7 @@ def make_email_tools(
         )
         if criteria is None:
             return {"error": crit_err}
-        imap, _, _, err = _connect_imap()
+        imap, profile, _, err = _connect_imap(account)
         if err:
             return err
         try:
@@ -753,6 +791,7 @@ def make_email_tools(
                 )
             return {
                 "ok": True,
+                "account": profile["address"],
                 "folder": folder,
                 "total_matches": len(uids),
                 "messages": messages,
@@ -762,8 +801,8 @@ def make_email_tools(
         finally:
             _logout(imap)
 
-    def email_read(uid: str, folder: str = "INBOX") -> dict[str, Any]:
-        imap, _, _, err = _connect_imap()
+    def email_read(uid: str, folder: str = "INBOX", account: str = "") -> dict[str, Any]:
+        imap, profile, _, err = _connect_imap(account)
         if err:
             return err
         try:
@@ -783,6 +822,7 @@ def make_email_tools(
             ]
             return {
                 "ok": True,
+                "account": profile["address"],
                 "uid": str(uid),
                 "folder": folder,
                 "from": decode_mime_header(msg.get("From", "")),
@@ -799,14 +839,14 @@ def make_email_tools(
             _logout(imap)
 
     def email_download_attachment(
-        uid: str, filename: str, folder: str = "INBOX"
+        uid: str, filename: str, folder: str = "INBOX", account: str = ""
     ) -> dict[str, Any]:
         scratch = roots[0] if roots else None
         if scratch is None or not scratch.writable:
             return {
                 "error": "no writable session directory to save the attachment into"
             }
-        imap, _, _, err = _connect_imap()
+        imap, profile, _, err = _connect_imap(account, write=True)
         if err:
             return err
         try:
@@ -830,7 +870,7 @@ def make_email_tools(
                         )
                         counter += 1
                     target.write_bytes(payload)
-                    return {"ok": True, "path": str(target), "size": len(payload), "name": name}
+                    return {"ok": True, "account": profile["address"], "path": str(target), "size": len(payload), "name": name}
             available = [n for n, _ in parts]
             return {
                 "error": f"no attachment named {filename!r}; message has {available}"
@@ -849,8 +889,9 @@ def make_email_tools(
         reply_to_uid: str = "",
         reply_to_folder: str = "INBOX",
         attachments: Optional[list[str]] = None,
+        account: str = "",
     ) -> dict[str, Any]:
-        profile, servers, err = load_profile(secrets)
+        profile, servers, err = _write_profile(account)
         if err:
             return err
         msg = compose_message(
@@ -869,9 +910,10 @@ def make_email_tools(
         )
         if isinstance(msg, dict):
             return msg
-        return send_message(
+        result = send_message(
             profile, servers, msg, imap_factory=imap_factory, smtp_factory=smtp_factory
         )
+        return {"account": profile["address"], **result} if result.get("ok") else result
 
     def email_save_draft(
         to: str,
@@ -882,8 +924,9 @@ def make_email_tools(
         reply_to_uid: str = "",
         reply_to_folder: str = "INBOX",
         attachments: Optional[list[str]] = None,
+        account: str = "",
     ) -> dict[str, Any]:
-        profile, servers, err = load_profile(secrets)
+        profile, servers, err = _write_profile(account)
         if err:
             return err
         msg = compose_message(
@@ -902,7 +945,8 @@ def make_email_tools(
         )
         if isinstance(msg, dict):
             return msg
-        return save_draft(profile, servers, msg, imap_factory=imap_factory)
+        result = save_draft(profile, servers, msg, imap_factory=imap_factory)
+        return {"account": profile["address"], **result} if result.get("ok") else result
 
     return [
         _attach(

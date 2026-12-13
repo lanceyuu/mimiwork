@@ -1012,6 +1012,7 @@ export interface ModelSettings {
   model_labels?: Record<string, string>;
   // Conversation-only routing choices and their eligible tiers, per account.
   auto_models?: Record<string, string[]>;
+  chat_model?: string; // New conversations may use Auto while background work needs a concrete model.
   // {full id → context window in tokens}, verified matrix entries only — drives the
   // composer's context-fill meter (absent id → the meter hides). Optional for older backends.
   model_context_windows?: Record<string, number>;
@@ -2832,13 +2833,14 @@ export class Session {
    * exactly what the user sees — immune to set_model races across reconnects (a new cowork
    * session always reconnects once to adopt its scratch dir, which could drop a queued
    * set_model and leave the engine on a stale/resumed model; found 2026-07-04). */
-  userMessage(text: string, attachments?: unknown[], model?: string, skill?: string, autoCredits = false, weeklyWeek?: string) {
+  userMessage(text: string, attachments?: unknown[], model?: string, skill?: string, autoCredits = false, weeklyWeek?: string, weeklyModels?: string[], steerOnly = false) {
     this.send({
       type: "user_message",
       text,
       ...(model ? { model } : {}),
       ...(autoCredits ? { auto_credits: true } : {}),
-      ...(weeklyWeek ? { weekly_week: weeklyWeek } : {}),
+      ...(weeklyWeek ? { weekly_week: weeklyWeek, weekly_models: weeklyModels } : {}),
+      ...(steerOnly ? { steer_only: true } : {}),
       ...(attachments?.length ? { attachments } : {}),
       // Force-run (SKILLS-SPEC §4.1): the composer's /skill pick rides as its own field;
       // the server validates it against the session's effective menu and frames the turn.
@@ -2884,8 +2886,8 @@ export class Session {
 
   // Re-run a turn that ended in a provider error — no new user message; the server
   // guards on the history tail so a stray frame is a no-op.
-  retry() {
-    this.send({ type: "retry" });
+  retry(model?: string, weeklyWeek?: string) {
+    this.send({ type: "retry", model, ...(weeklyWeek ? { weekly_week: weeklyWeek } : {}) });
   }
 
   setMode(mode: string) {
@@ -2927,6 +2929,12 @@ export function siteOfModel(model: string | null | undefined): QualitatiSite | n
   return provider === "qualitati" ? "global" : provider === "qualitati_cn" ? "cn" : null;
 }
 
+export type WeeklyAllowance = {
+  week: string; remaining: number; resets_at: string;
+  limit?: number; // The first Werewolf-only catalogue omitted the limit (one task).
+  max_calls: number; max_minutes: number; budget_usd: number;
+};
+
 export type QualitatiStatus = {
   ok: boolean;
   signed_in: boolean;
@@ -2936,13 +2944,11 @@ export type QualitatiStatus = {
   username?: string;
   error?: string;
   profile?: { username?: string; email?: string; credits?: number; plan?: string };
-  // Mimi Puppy's free requests today, so the app can warn before the gateway refuses.
+  // Puppy and Hound share daily requests. Each higher tier has its own weekly tasks.
   free_tier?: {
     model?: string; cap: number; remaining: number; resets_at: string;
-    werewolf_weekly?: {
-      week: string; remaining: number; resets_at: string;
-      max_calls: number; max_minutes: number; budget_usd: number;
-    };
+    wolf_weekly?: WeeklyAllowance;
+    werewolf_weekly?: WeeklyAllowance;
   } | null;
 };
 
@@ -3506,6 +3512,9 @@ export async function exportAgentSystem(id: string): Promise<{ ok: boolean; path
 // was asked, so the screen shows the reason as it is.
 
 export interface MailStatus {
+  /** Stable addresses used to bind each request to the selected mailbox. */
+  account_id?: string;
+  accounts?: string[];
   ok: boolean;
   connected: boolean;
   address: string;
@@ -3592,83 +3601,6 @@ export interface MailReply {
   error?: string;
 }
 
-const mailUrl = (path: string) => `${httpBase()}/v1/mail${path}`;
-const mailThreadUrl = (key: string, action = "") =>
-  mailUrl(`/threads/${encodeURIComponent(key)}${action}`);
-
-async function mailPost<T = MailReply>(url: string, body: unknown = {}, method = "POST"): Promise<T> {
-  const res = await fetch(url, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  return res.json();
-}
-
-export async function getMailStatus(): Promise<MailStatus> {
-  return (await fetch(mailUrl("/status"))).json();
-}
-
-/** Start a sync pass. Returns at once; `getMailStatus().syncing` says when it has ended. */
-export function syncMail(): Promise<MailReply> {
-  return mailPost(mailUrl("/sync"));
-}
-
-/** The inbox, or with "sent" the conversations the user wrote in. */
-export async function getMailThreads(tab?: "sent"): Promise<MailThreadRow[]> {
-  return (await (await fetch(mailUrl(tab ? `/threads?tab=${tab}` : "/threads"))).json()).threads ?? [];
-}
-
-/** What is in the mailbox's bin, newest first, one row for each message. */
-export async function getMailBin(): Promise<MailEnvelope[]> {
-  return (await (await fetch(mailUrl("/bin"))).json()).messages ?? [];
-}
-
-/** Put one message from the bin back in the inbox. */
-export function restoreMailMessage(folder: string, uid: number): Promise<MailReply> {
-  return mailPost(mailUrl("/message/restore"), { folder, uid });
-}
-
-export async function getMailThread(key: string): Promise<MailThread> {
-  return (await fetch(mailThreadUrl(key))).json();
-}
-
-/** One message with its body. Also how a search result is opened. */
-export async function getMailMessage(folder: string, uid: number): Promise<MailMessage> {
-  const query = `folder=${encodeURIComponent(folder)}&uid=${uid}`;
-  return (await fetch(mailUrl(`/message?${query}`))).json();
-}
-
-export function markMailThread(key: string, read: boolean): Promise<MailReply> {
-  return mailPost(mailThreadUrl(key, "/read"), { read });
-}
-
-export function markMailMessageRead(folder: string, uid: number): Promise<MailReply> {
-  return mailPost(mailUrl("/message/read"), { folder, uid });
-}
-
-export function archiveMailThread(key: string): Promise<MailReply> {
-  return mailPost(mailThreadUrl(key, "/archive"));
-}
-
-export function binMailThread(key: string): Promise<MailReply> {
-  return mailPost(mailThreadUrl(key, "/bin"));
-}
-
-export async function searchMail(q: string): Promise<MailReply & { results?: MailEnvelope[] }> {
-  return (await fetch(mailUrl(`/search?q=${encodeURIComponent(q)}`))).json();
-}
-
-/** Save the attachment at `index` in the message's list into Downloads. By place, not by
- *  name, because two attachments can share a name. The reply carries the saved path. */
-export function saveMailAttachment(
-  folder: string,
-  uid: number,
-  index: number,
-): Promise<MailReply & { path?: string }> {
-  return mailPost(mailUrl("/attachments/save"), { folder, uid, index });
-}
-
 /** A passage of an email the user wants answered, and what the reply should say about it. */
 export interface MailComment {
   /** The Message-ID of the message the passage is in. */
@@ -3707,51 +3639,6 @@ export interface MailDraft {
 export type MailDraftFields = Partial<Pick<MailDraft, "to" | "cc" | "subject" | "body">>;
 type MailDraftReply = MailReply & { draft?: MailDraft };
 
-const mailDraftUrl = (id: string, action = "") => mailUrl(`/drafts/${encodeURIComponent(id)}${action}`);
-
-export async function getMailComments(key: string): Promise<MailComments> {
-  return (await fetch(mailThreadUrl(key, "/comments"))).json();
-}
-
-/** Save the whole list. Comments are saved as they are typed, so this is called often. */
-export function putMailComments(key: string, comments: MailComment[], note: string): Promise<MailReply> {
-  return mailPost(mailThreadUrl(key, "/comments"), { comments, note }, "PUT");
-}
-
-export async function getMailDrafts(): Promise<MailDraft[]> {
-  return (await (await fetch(mailUrl("/drafts"))).json()).drafts ?? [];
-}
-
-/** Start a draft: a reply to the message named, or with nothing named a new message. A
- *  conversation has one reply draft, so asking again gives the same one back. */
-export function createMailDraft(
-  reply?: { folder: string; uid: number; reply_all?: boolean },
-): Promise<MailDraftReply> {
-  return mailPost(mailUrl("/drafts"), reply ?? {});
-}
-
-export async function getMailDraft(id: string): Promise<MailDraftReply> {
-  return (await fetch(mailDraftUrl(id))).json();
-}
-
-export function updateMailDraft(id: string, fields: MailDraftFields): Promise<MailReply> {
-  return mailPost(mailDraftUrl(id), fields, "PUT");
-}
-
-export function deleteMailDraft(id: string): Promise<MailReply> {
-  return mailPost(mailDraftUrl(id), {}, "DELETE");
-}
-
-/** Ask Mimi for the text of a reply, from the conversation's comments. Sends nothing. */
-export function writeMailReply(id: string, guidance = ""): Promise<MailReply & { text?: string }> {
-  return mailPost(mailUrl("/reply"), { id, guidance });
-}
-
-/** Send the draft. `note` says so when it went but no copy could be filed in Sent. */
-export function sendMailDraft(id: string, reviewed: Required<MailDraftFields>): Promise<MailReply & { note?: string }> {
-  return mailPost(mailDraftUrl(id, "/send"), reviewed);
-}
-
 export interface MailSettings extends MailReply {
   sorting: boolean;
   /** Addresses (`ana@example.com`) and domains (`@example.com`) whose mail is never sent to be sorted. */
@@ -3764,12 +3651,159 @@ export interface MailSettings extends MailReply {
   draft_error?: string;
 }
 
-export async function getMailSettings(): Promise<MailSettings> {
-  return (await fetch(mailUrl("/settings"))).json();
+/** Capture the mailbox once. A slow reply or pending autosave still targets the
+ *  original address after the user switches accounts, even in a second window. */
+export function mailFor(account: string) {
+  const mailUrl = (path: string) => {
+    const url = `${httpBase()}/v1/mail${path}`;
+    if (!account) return url;
+    return `${url}${path.includes("?") ? "&" : "?"}account=${encodeURIComponent(account)}`;
+  };
+  const mailThreadUrl = (key: string, action = "") =>
+    mailUrl(`/threads/${encodeURIComponent(key)}${action}`);
+
+  async function mailPost<T = MailReply>(url: string, body: unknown = {}, method = "POST"): Promise<T> {
+    const res = await fetch(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return res.json();
+  }
+
+  async function getMailStatus(): Promise<MailStatus> {
+    return (await fetch(mailUrl("/status"))).json();
+  }
+
+  /** Start a sync pass. Returns at once; `getMailStatus().syncing` says when it has ended. */
+  function syncMail(): Promise<MailReply> {
+    return mailPost(mailUrl("/sync"));
+  }
+
+  /** The inbox, or with "sent" the conversations the user wrote in. */
+  async function getMailThreads(tab?: "sent"): Promise<MailThreadRow[]> {
+    return (await (await fetch(mailUrl(tab ? `/threads?tab=${tab}` : "/threads"))).json()).threads ?? [];
+  }
+
+  /** What is in the mailbox's bin, newest first, one row for each message. */
+  async function getMailBin(): Promise<MailEnvelope[]> {
+    return (await (await fetch(mailUrl("/bin"))).json()).messages ?? [];
+  }
+
+  /** Put one message from the bin back in the inbox. */
+  function restoreMailMessage(folder: string, uid: number): Promise<MailReply> {
+    return mailPost(mailUrl("/message/restore"), { folder, uid });
+  }
+
+  async function getMailThread(key: string): Promise<MailThread> {
+    return (await fetch(mailThreadUrl(key))).json();
+  }
+
+  /** One message with its body. Also how a search result is opened. */
+  async function getMailMessage(folder: string, uid: number): Promise<MailMessage> {
+    const query = `folder=${encodeURIComponent(folder)}&uid=${uid}`;
+    return (await fetch(mailUrl(`/message?${query}`))).json();
+  }
+
+  function markMailThread(key: string, read: boolean): Promise<MailReply> {
+    return mailPost(mailThreadUrl(key, "/read"), { read });
+  }
+
+  function markMailMessageRead(folder: string, uid: number): Promise<MailReply> {
+    return mailPost(mailUrl("/message/read"), { folder, uid });
+  }
+
+  function archiveMailThread(key: string): Promise<MailReply> {
+    return mailPost(mailThreadUrl(key, "/archive"));
+  }
+
+  function binMailThread(key: string): Promise<MailReply> {
+    return mailPost(mailThreadUrl(key, "/bin"));
+  }
+
+  async function searchMail(q: string): Promise<MailReply & { results?: MailEnvelope[] }> {
+    return (await fetch(mailUrl(`/search?q=${encodeURIComponent(q)}`))).json();
+  }
+
+  /** Save the attachment at `index` in the message's list into Downloads. By place, not by
+   *  name, because two attachments can share a name. The reply carries the saved path. */
+  function saveMailAttachment(
+    folder: string,
+    uid: number,
+    index: number,
+  ): Promise<MailReply & { path?: string }> {
+    return mailPost(mailUrl("/attachments/save"), { folder, uid, index });
+  }
+
+  const mailDraftUrl = (id: string, action = "") => mailUrl(`/drafts/${encodeURIComponent(id)}${action}`);
+
+  async function getMailComments(key: string): Promise<MailComments> {
+    return (await fetch(mailThreadUrl(key, "/comments"))).json();
+  }
+
+  /** Save the whole list. Comments are saved as they are typed, so this is called often. */
+  function putMailComments(key: string, comments: MailComment[], note: string): Promise<MailReply> {
+    return mailPost(mailThreadUrl(key, "/comments"), { comments, note }, "PUT");
+  }
+
+  async function getMailDrafts(): Promise<MailDraft[]> {
+    return (await (await fetch(mailUrl("/drafts"))).json()).drafts ?? [];
+  }
+
+  /** Start a draft: a reply to the message named, or with nothing named a new message. A
+   *  conversation has one reply draft, so asking again gives the same one back. */
+  function createMailDraft(
+    reply?: { folder: string; uid: number; reply_all?: boolean },
+  ): Promise<MailDraftReply> {
+    return mailPost(mailUrl("/drafts"), reply ?? {});
+  }
+
+  async function getMailDraft(id: string): Promise<MailDraftReply> {
+    return (await fetch(mailDraftUrl(id))).json();
+  }
+
+  function updateMailDraft(id: string, fields: MailDraftFields): Promise<MailReply> {
+    return mailPost(mailDraftUrl(id), fields, "PUT");
+  }
+
+  function deleteMailDraft(id: string): Promise<MailReply> {
+    return mailPost(mailDraftUrl(id), {}, "DELETE");
+  }
+
+  /** Ask Mimi for the text of a reply, from the conversation's comments. Sends nothing. */
+  function writeMailReply(id: string, guidance = ""): Promise<MailReply & { text?: string }> {
+    return mailPost(mailUrl("/reply"), { id, guidance });
+  }
+
+  /** Send the draft. `note` says so when it went but no copy could be filed in Sent. */
+  function sendMailDraft(id: string, reviewed: Required<MailDraftFields>): Promise<MailReply & { note?: string }> {
+    return mailPost(mailDraftUrl(id, "/send"), reviewed);
+  }
+
+  async function getMailSettings(): Promise<MailSettings> {
+    return (await fetch(mailUrl("/settings"))).json();
+  }
+
+  /** Turn sorting on or off, or change whose mail is never sorted. Answers the settings as they now are. */
+  function putMailSettings(changes: { sorting?: boolean; drafting?: boolean; excluded?: string[] }): Promise<MailSettings> {
+    return mailPost(mailUrl("/settings"), changes, "PUT");
+  }
+
+  return {
+    getMailStatus, syncMail, getMailThreads, getMailBin,
+    restoreMailMessage, getMailThread, getMailMessage, markMailThread,
+    markMailMessageRead, archiveMailThread, binMailThread, searchMail,
+    saveMailAttachment, getMailComments, putMailComments, getMailDrafts,
+    createMailDraft, getMailDraft, updateMailDraft, deleteMailDraft,
+    writeMailReply, sendMailDraft, getMailSettings, putMailSettings,
+  };
 }
 
-/** Turn sorting on or off, or change whose mail is never sorted. Answers the settings as they now are. */
-export function putMailSettings(changes: { sorting?: boolean; drafting?: boolean; excluded?: string[] }): Promise<MailSettings> {
-  return mailPost(mailUrl("/settings"), changes, "PUT");
-}
-
+export const {
+  getMailStatus, syncMail, getMailThreads, getMailBin,
+  restoreMailMessage, getMailThread, getMailMessage, markMailThread,
+  markMailMessageRead, archiveMailThread, binMailThread, searchMail,
+  saveMailAttachment, getMailComments, putMailComments, getMailDrafts,
+  createMailDraft, getMailDraft, updateMailDraft, deleteMailDraft,
+  writeMailReply, sendMailDraft, getMailSettings, putMailSettings,
+} = mailFor("");

@@ -67,11 +67,11 @@ def migrate_legacy_default(secrets: SecretStore, connector: str) -> None:
     if not any(default.get(k) for k in cred_keys):
         return
     account_id = derive_account_id(d, default)
-    account = {k: v for k, v in default.items() if k != "default_account"}
-    account.setdefault("account", account_id)
-    secrets.put(prefix(connector) + account_id, account)
-    secrets.put(
+    secrets.migrate_account(
         default_key(connector),
+        default,
+        prefix(connector) + account_id,
+        account_id,
         {
             "type": default.get("type") or "token",
             "enabled": bool(default.get("enabled", True)),

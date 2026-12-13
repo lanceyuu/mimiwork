@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMailbox } from "./mailbox";
 import {
-  getMailMessage,
-  getMailThread,
-  markMailMessageRead,
-  markMailThread,
-  saveMailAttachment,
   type MailComment,
   type MailEnvelope,
   type MailMessage,
@@ -67,6 +63,7 @@ function MessageCard({
   onLoaded?: (message: MailMessage) => void;
 }) {
   const t = useT();
+  const { client: { getMailMessage, markMailMessageRead, saveMailAttachment } } = useMailbox();
   const [message, setMessage] = useState<MailMessage | null>(null);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<Record<number, string>>({});
@@ -86,7 +83,7 @@ function MessageCard({
     return () => {
       alive = false;
     };
-  }, [open, message, error, folder, uid, alone, onLoaded]);
+  }, [open, message, error, folder, uid, alone, onLoaded, getMailMessage, markMailMessageRead]);
 
   const save = async (index: number) => {
     const reply = await saveMailAttachment(folder, uid, index).catch(() => ({ ok: false, error: OFFLINE, path: "" }));
@@ -180,6 +177,7 @@ export function MailReader({
   onSendFailed: (reason: string) => void;
 }) {
   const t = useT();
+  const { client: { getMailThread, markMailThread } } = useMailbox();
   const [thread, setThread] = useState<MailThread | null>(null);
   const [alone, setAlone] = useState<MailMessage | null>(null);
   const [error, setError] = useState("");
@@ -207,7 +205,7 @@ export function MailReader({
     return () => {
       alive = false;
     };
-  }, [key, onChanged]);
+  }, [key, onChanged, getMailThread, markMailThread]);
 
   // A search result is one message; its conversation, and the reply to it, are known
   // once it has loaded.

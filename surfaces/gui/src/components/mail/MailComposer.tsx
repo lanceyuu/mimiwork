@@ -3,6 +3,7 @@ import type { MailDraft, MailDraftFields } from "../../api";
 import { useT } from "../../i18n";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { ReportProblem } from "../ReportProblem";
+import { useMailbox } from "./mailbox";
 import { senderName } from "./MailList";
 import { useMailDraft, type MailBusy } from "./mailWork";
 
@@ -47,6 +48,7 @@ export function MailComposer({
   onRestore?: () => void;
 }) {
   const t = useT();
+  const { account } = useMailbox();
   const [guidance, setGuidance] = useState("");
   const [asking, setAsking] = useState(false);
   const [review, setReview] = useState<MailDraft | null>(null);
@@ -85,6 +87,7 @@ export function MailComposer({
           {t("This reply answers an earlier message in the conversation. To answer the newest one, discard it and start again.")}
         </div>
       )}
+      {account && <div className="mail-field"><span>{t("From")}</span><bdi data-no-translate>{account}</bdi></div>}
       {field("to", t("To"))}
       {field("cc", t("Cc"))}
       {field("subject", t("Subject"))}
@@ -153,6 +156,7 @@ export function MailComposer({
             {draft.interrupted && <p className="mail-error">{t("A send was interrupted. Check Sent before sending again.")}</p>}
             {older && <p className="mail-error">{t("This reply answers an earlier message in the conversation. To answer the newest one, discard it and start again.")}</p>}
             <dl>
+              {account && <><dt>{t("From")}</dt><dd data-no-translate>{account}</dd></>}
               <dt>{t("To")}</dt><dd data-no-translate>{draft.to}</dd>
               {draft.cc.trim() && <><dt>{t("Cc")}</dt><dd data-no-translate>{draft.cc}</dd></>}
               <dt>{t("Subject")}</dt><dd data-no-translate>{draft.subject.trim() || t("No subject")}</dd>

@@ -400,11 +400,35 @@ class QualitatiClient:
     def _free_tier(self, headers: dict[str, str]) -> Optional[dict[str, Any]]:
         """{cap, remaining, resets_at} from the gateway's model list, or None."""
         try:
-            r = httpx.get(f"{self.base}/api/llm/v1/models", headers=headers, timeout=_TIMEOUT)
+            # Legacy desktops only recognise exactly one remaining Werewolf task.
+            r = httpx.get(
+                f"{self.base}/api/llm/v1/models",
+                headers={**headers, "X-Mimi-Weekly-Counts": "1"}, timeout=_TIMEOUT,
+            )
             if r.status_code != 200:
                 return None
             catalogue = r.json() or {}
-            weekly = catalogue.get("werewolf_weekly")
+            from datetime import date, datetime, timedelta, timezone
+
+            weekly = {}
+            for name in ("wolf_weekly", "werewolf_weekly"):
+                if name not in catalogue:
+                    continue  # Older gateways do not offer both tiers.
+                pool = catalogue[name]
+                # Never turn a broken free offer into an ordinary paid request.
+                if not isinstance(pool, dict):
+                    return None
+                week = date.fromisoformat(pool["week"])
+                count = pool.get("remaining")
+                limit = pool.get("limit", 1 if name == "werewolf_weekly" else 5)
+                if (week.weekday() or week.isoformat() != pool["week"]
+                        or type(count) is not int or type(limit) is not int or not 0 <= count <= limit):
+                    return None
+                weekly[name] = pool
+            if len({pool["week"] for pool in weekly.values()}) > 1:
+                return None
+            if len(weekly) == 1 and ("wolf_weekly" in weekly or weekly["werewolf_weekly"].get("limit", 1) != 1):
+                return None  # The only single-tier catalogue is the original one-task Werewolf offer.
             for m in catalogue.get("data") or []:
                 if (
                     isinstance(m, dict)
@@ -412,8 +436,6 @@ class QualitatiClient:
                     and m.get("free_daily_cap") is not None
                     and m.get("free_daily_remaining") is not None
                 ):
-                    from datetime import datetime, timedelta, timezone
-
                     reset = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
                         hour=0, minute=0, second=0, microsecond=0
                     )
@@ -422,7 +444,7 @@ class QualitatiClient:
                         "cap": int(m.get("free_daily_cap") or 0),
                         "remaining": int(m.get("free_daily_remaining") or 0),
                         "resets_at": reset.isoformat(),
-                        **({"werewolf_weekly": weekly} if isinstance(weekly, dict) else {}),
+                        **weekly,
                     }
         except Exception:
             return None

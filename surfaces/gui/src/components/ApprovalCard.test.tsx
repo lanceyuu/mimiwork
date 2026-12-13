@@ -539,3 +539,18 @@ describe("InboxItemCard — closing a question", () => {
     expect(onResolve).toHaveBeenCalledWith("q1", QUESTION_SKIPPED);
   });
 });
+
+it("shows the sending account and complete email before approval", () => {
+  const body = "Here are the changes we discussed. ".repeat(9).trim();
+  render(<ApprovalCard onApprove={vi.fn()} item={sendApproval({
+    name: "email_send", category: "connector",
+    args: { account: "work@example.com", to: "colleague@example.com", cc: "ana@example.com",
+      bcc: "archive@example.com", subject: "Revisions", body, attachments: ["report.docx"] },
+  })} />);
+  const preview = screen.getByTestId("email-approval");
+  for (const value of ["work@example.com", "colleague@example.com", "ana@example.com", "archive@example.com",
+    "Revisions", body, "report.docx"]) {
+    expect(preview.textContent).toContain(value);
+  }
+  expect(screen.queryByText("Yes, always")).toBeNull();
+});

@@ -244,3 +244,89 @@ test("a long inbox scrolls in its own pane, and the window itself has nowhere to
   expect(await windowHeight()).toBe(900);
   await page.screenshot({ path: testInfo.outputPath("mail-long-inbox.png") });
 });
+
+test("switching mailboxes clears the open thread and binds draft edits and review to the sender", async ({ page }, testInfo) => {
+  const home = "me@example.com", work = "work+research@example.com";
+  const writes: string[] = [];
+  await page.route(/\/v1\/mail\/status(\?.*)?$/, (route) => {
+    const id = new URL(route.request().url()).searchParams.get("account") || home;
+    return route.fulfill({ json: {
+      ok: true, connected: true, address: id, accounts: [home, work], account_id: id,
+      syncing: false, revision: 1, last_sync: 0, last_error: "", can_archive: true,
+      can_bin: true, sorting: false, sorting_asked: true,
+    } });
+  });
+  page.on("request", (req) => {
+    const url = new URL(req.url());
+    if (url.pathname.includes("/v1/mail/drafts") && req.method() !== "GET") {
+      writes.push(url.searchParams.get("account") || "");
+    }
+  });
+  await openMail(page);
+  await page.getByTestId("mail-row").first().click();
+  await expect(page.getByTestId("mail-reader")).toBeVisible();
+  await page.getByTestId("mail-account").selectOption(work);
+  await expect(page.getByTestId("mail-account")).toHaveValue(work);
+  await expect(page.getByTestId("mail-reader")).toHaveCount(0);
+  await page.getByTestId("mail-new").click();
+  await page.getByTestId("mail-draft-to").fill("ana@example.com");
+  await page.getByTestId("mail-draft-body").fill("This belongs to my work mailbox.");
+  await page.getByTestId("mail-send").click();
+  await expect(page.getByTestId("mail-review")).toContainText(work);
+  await page.screenshot({ path: testInfo.outputPath("mail-account.png") });
+  await page.getByTestId("confirm-cancel").click();
+  await page.getByTestId("mail-account").selectOption(home);
+  await expect(page.getByTestId("mail-account")).toHaveValue(home);
+  await expect(page.getByTestId("mail-composer")).toHaveCount(0);
+  await expect.poll(() => writes.length).toBeGreaterThan(1);
+  expect(new Set(writes)).toEqual(new Set([work]));
+});
+
+test("Mail opens the email connector to add a second account and reviews local removal", async ({ page }) => {
+  const personal = "me@example.com", work = "work@example.com";
+  const addresses = [personal];
+  let selected = personal;
+  await page.route(/\/v1\/mail\/status(\?.*)?$/, (route) => route.fulfill({ json: {
+    ok: true, connected: true, address: personal, accounts: addresses, account_id: personal,
+    syncing: false, revision: 1, last_sync: 0, last_error: "", can_archive: true,
+    can_bin: true, sorting: false, sorting_asked: true,
+  } }));
+  await page.route("**/v1/connectors", (route) => route.fulfill({ json: { connectors: [{
+    name: "email", title: "Email (IMAP)", logo: "email", auth: "app_password", available: true,
+    connected: true, enabled: true, account: selected, instructions: [], tools: [],
+    fields: [
+      { key: "address", label: "Email address", required: true, placeholder: "you@example.com" },
+      { key: "app_password", label: "App password", required: true, secret: true },
+    ],
+    accounts: addresses.map((id) => ({ account_id: id, name: id, default: id === selected })),
+  }] } }));
+  await page.route("**/v1/connectors/email/connect", (route) => {
+    addresses.push(route.request().postDataJSON().fields.address);
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/v1/connectors/email/accounts/*/*", (route) => {
+    const [id, action] = new URL(route.request().url()).pathname.split("/").slice(-2);
+    if (action === "default") selected = decodeURIComponent(id);
+    else {
+      addresses.splice(addresses.indexOf(decodeURIComponent(id)), 1);
+      selected = addresses[0];
+    }
+    return route.fulfill({ json: { ok: true } });
+  });
+  await openMail(page);
+  await page.getByTestId("mail-account").selectOption("");
+  await expect(page.getByTestId("accounts-detail")).toContainText("Email (IMAP)");
+  await page.getByTestId("add-account-btn").click();
+  await page.getByPlaceholder("you@example.com").fill(work);
+  await page.getByLabel("App password").fill("test-only");
+  await page.getByTestId("accounts-manual-add").getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByTestId("account-" + personal)).toContainText("Default");
+  await page.getByTestId("account-make-default-" + work).click();
+  await expect(page.getByTestId("account-" + work)).toContainText("Default");
+  await page.getByTestId("account-disconnect-" + work).click();
+  await expect(page.getByTestId("confirm-dialog")).toContainText(work);
+  expect(addresses).toEqual([personal, work]);
+  await page.getByTestId("confirm-accept").click();
+  await expect(page.getByTestId("account-" + work)).toHaveCount(0);
+  await expect(page.getByTestId("account-" + personal)).toContainText("Default");
+});

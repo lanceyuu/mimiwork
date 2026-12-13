@@ -281,9 +281,14 @@ describe("QualitatiAccountCard — create account", () => {
     expect(screen.queryByTestId("qualitati-models-missing")).toBeNull();
   });
 
-  it("shows the three Mimi tiers as soon as you are signed in", async () => {
+  it("shows the weekly chat balances for both models as soon as you are signed in", async () => {
+    const free_tier = {
+      cap: 200, remaining: 100,
+      wolf_weekly: { remaining: 4, limit: 5 },
+      werewolf_weekly: { remaining: 0, limit: 3 },
+    };
     stubFetch([
-      { match: "/v1/qualitati/status", json: SIGNED_IN },
+      { match: "/v1/qualitati/status", json: { ...SIGNED_IN, free_tier } },
       { match: "/v1/settings", json: { models: ["qualitati:mimi-puppy"] } },
     ]);
     render(<QualitatiAccountCard />);
@@ -291,6 +296,8 @@ describe("QualitatiAccountCard — create account", () => {
     expect(strip.textContent).toContain("Mimi Puppy");
     expect(strip.textContent).toContain("Mimi Hound");
     expect(strip.textContent).toContain("Mimi Wolf");
+    expect(strip.textContent).toContain("4/5 free this week");
+    expect(strip.textContent).toContain("0/3 free, uses credits");
     // The one already curated says so; the others offer to join the picker.
     await waitFor(() =>
       expect(screen.getByTestId("qualitati-model-qualitati:mimi-puppy").textContent).toContain(

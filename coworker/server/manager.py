@@ -319,9 +319,9 @@ class SessionManager:
         # The scheduler also resumes self-wake'd sessions each tick (extra_tick).
         self.task_store = TaskStore(base / "automation.db")
         # Mail: the connection and cache behind the Mail section (coworker/mail/).
-        from ..mail.service import MailService
+        from ..mail.accounts import Mailboxes
 
-        self.mail = MailService(
+        self.mail = Mailboxes(
             self.secrets,
             base / "mail.db",
             complete=self._mail_complete,
@@ -1243,6 +1243,8 @@ class SessionManager:
             if owner is not None:
                 model = owner.model or model
                 mode = Mode(owner.mode)
+            else:
+                model = self.chat_default_model()
             # An automation's own run is not "a new conversation the user just opened":
             # unattended runs get exactly the folders their task was given, never a
             # default picked up from the desktop.
@@ -2185,6 +2187,8 @@ class SessionManager:
         server = configured_mcp_server(name, self.secrets) if name == "notion" else None
         result = connect_connector(self.secrets, name, fields, acknowledged=acknowledged)
         if result.get("ok"):
+            if name == "email":
+                self.mail.get(result["account_id"])
             self._mcp_errors.pop(name, None)
             if server is not None:
                 self._mcp_errors.pop(server.name, None)
@@ -3129,7 +3133,7 @@ class SessionManager:
             except Exception:
                 pass
         if not self._provider_configured(self._model_provider(self.model)):
-            self.set_default_model(f"{provider}:mimi-puppy")
+            self.set_default_model(f"{provider}:mimi-auto")
 
     def _qualitati_key_changed(self, site: str = "global") -> None:
         """Drop the cached gateway client so the next turn reads the key we just wrote.
@@ -3383,7 +3387,9 @@ class SessionManager:
             if cost is None:
                 cost = -int(entry.get("delta_credits") or 0)
             cost = max(0, int(cost or 0))
-            free = str(entry.get("source") or "").endswith("_free")
+            source = str(entry.get("source") or "")
+            weekly = source == "mimiwork_weekly"
+            free = weekly or source.endswith("_free")
             spent += cost
             free_calls += 1 if free else 0
             rows.append(
@@ -3392,7 +3398,8 @@ class SessionManager:
                     "at": entry.get("created_at"),
                     "credits": cost,
                     "free": free,
-                    "model": meta.get("model") or "",
+                    "model": (str(meta.get("alias") or "").removesuffix("-weekly") if weekly else "")
+                    or meta.get("model") or "",
                     "route": meta.get("route") or "",
                     "tokens_in": int(meta.get("tokens_in") or 0),
                     "tokens_out": int(meta.get("tokens_out") or 0),
@@ -3698,7 +3705,9 @@ class SessionManager:
         ignored "shorter"; a reply is one short call the user reads before sending, so the
         next tier is worth it (the owner's decision, 2026-11-11)."""
         provider, _, name = (self.model or "").partition(":")
-        return f"{provider}:mimi-hound" if name == "mimi-puppy" else self.model
+        if name == "mimi-puppy" or self.chat_default_model() in AUTO_LABELS:
+            return f"{provider}:mimi-hound"
+        return self.model
 
     def _mail_sort_model(self) -> str:
         """The model that sorts mail: the cheapest that fits. Sorting asks about every new
@@ -3847,6 +3856,17 @@ class SessionManager:
             return []
         return available_models(self._curated_models()).get(selection, [])
 
+    def chat_default_model(self) -> str:
+        """Use Auto for new Mimi chats, keeping explicit overrides and other providers intact."""
+        from ..qualitati import MIMI_TIERS
+
+        provider, _, tier = self.model.partition(":")
+        if tier in MIMI_TIERS and self._prefs.get("chat_default_model") != self.model:
+            auto = f"{provider}:mimi-auto"
+            if self.auto_models(auto):
+                return auto
+        return self.model
+
     def add_model(self, model: str) -> dict[str, Any]:
         """Add a model id (e.g. `gpt-4o`, `ollama:qwen2.5-coder:32b`) to the picker.
         Custom ids persist in prefs; a previously removed matrix model is just unhidden
@@ -3935,6 +3955,7 @@ class SessionManager:
             "models": selectable,
             # Keep chat-only routing out of automation, mail and provider test pickers.
             "auto_models": available_models(selectable),
+            "chat_model": self.chat_default_model(),
             # Curated-matrix display names ({full id → "GLM-5.2 · via Together"}) so every
             # picker shows human labels; custom models absent here render their raw id.
             "model_labels": {**model_labels(), **AUTO_LABELS},
@@ -4143,12 +4164,17 @@ class SessionManager:
     def set_default_model(self, model: str) -> dict[str, Any]:
         """Set + persist the default model for new sessions (the UI pre-selects it)."""
         model = (model or "").strip()
-        if model in AUTO_LABELS:
-            return {"ok": False, "error": "Choose Mimi Auto in the conversation’s model menu."}
         if not model:
             return {"ok": False, "error": "empty model"}
-        self.model = model
-        self._prefs["default_model"] = model
+        if model in AUTO_LABELS:
+            if not self.auto_models(model):
+                return {"ok": False, "error": "Mimi Auto needs Puppy and Hound on this account."}
+            # Mail, scheduled work and provider checks require a concrete model.
+            self.model = model.partition(":")[0] + ":mimi-puppy"
+        else:
+            self.model = model
+        self._prefs["default_model"] = self.model
+        self._prefs["chat_default_model"] = model
         self._save_prefs()
         return {"ok": True, **self.get_settings()}
 

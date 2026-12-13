@@ -226,3 +226,12 @@ def test_signing_in_again_makes_the_new_key_take_effect_now(tmp_path, monkeypatc
     dropped.clear()
     mgr.qualitati_logout()
     assert dropped == ["qualitati"], "a signed-out app must stop spending on the old key"
+
+
+def test_migrating_an_email_account_keeps_environment_passwords_out_of_the_file(secrets, monkeypatch):
+    monkeypatch.setenv("IMAP_PASS", "do-not-store")
+    secrets.put("email:default", {"address": "me@gmail.com", "app_password": "${IMAP_PASS}"})
+    assert accounts.default_account(secrets, "email") == "me@gmail.com"
+    assert "do-not-store" not in secrets.path.read_text()
+    monkeypatch.setenv("IMAP_PASS", "replacement")
+    assert accounts.resolve(secrets, "email")[2]["app_password"] == "replacement"

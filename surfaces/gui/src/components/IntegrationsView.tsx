@@ -22,7 +22,7 @@ const INT_TABS: { key: IntTab; label: string; icon: "plug" | "code" | "branch" }
   { key: "mcp", label: "MCP servers", icon: "code" },
 ];
 
-export function IntegrationsView() {
+export function IntegrationsView({ initialConnector }: { initialConnector?: string | null }) {
   const [tab, setTab] = useState<IntTab>("connectors");
   // Sub-nav count: how many connectors exist. Polled so the badge stays live.
   const [connCount, setConnCount] = useState<number | null>(null);
@@ -77,7 +77,7 @@ export function IntegrationsView() {
                 title="Connectors"
                 sub="Apps and tools your coworkers can use. Connected ones come first."
               />
-              <ConnectorsSection />
+              <ConnectorsSection initialDetail={initialConnector} />
             </section>
           ) : tab === "agents" ? (
             <section>

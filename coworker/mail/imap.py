@@ -187,9 +187,11 @@ class MailConnection:
         self,
         secrets: SecretStore,
         *,
+        account: str = "",
         imap_factory: Callable[[str, int], imaplib.IMAP4] = _default_imap_factory,
     ) -> None:
         self._secrets = secrets
+        self._account_id = account
         self._factory = imap_factory
         # ponytail: one connection behind one lock, so Mail does one thing at a time.
         # Add a second connection, or IMAP IDLE, if sync is seen to delay clicks.
@@ -221,7 +223,7 @@ class MailConnection:
             pass
 
     def _ensure(self):
-        profile, servers, err = load_profile(self._secrets)
+        profile, servers, err = load_profile(self._secrets, self._account_id)
         if err:
             self._drop()
             raise MailError(err["error"])

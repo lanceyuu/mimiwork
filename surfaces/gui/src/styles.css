@@ -2247,6 +2247,11 @@ button.credits-name:hover { color: var(--accent); text-decoration: underline; }
 .composer-controls .dd { min-width: 0; }
 .composer-controls .pill { min-width: 0; max-width: min(240px, 100%); }
 .composer-controls .pill-label { min-width: 0; }
+.composer-controls .pill:has(.dd-badge) { max-width: 100%; gap: 6px; }
+.composer-controls .dd-with-badges { min-width: min(355px, 100cqi - 104px); }
+.dd-with-badges .dd-label { justify-content: flex-start; gap: 6px; }
+.dd-with-badges .dd-badge { margin-inline-start: auto; text-align: end; }
+.dd-badge { line-height: 1.35; }
 
 /* ── Agents (agent systems): the diagram editor and the pattern gallery ── */
 .ag-gallery { margin-bottom: 18px; }
@@ -2365,6 +2370,7 @@ ul.help-tip-list { list-style: disc; }
 /* ── Mail ─────────────────────────────────────────────────────────────────────────────
    List on the left, the email in the middle. Plan B adds a comments column on the right. */
 .mail-page { overflow: hidden; }
+.mail-account { max-width: min(230px, 100%); background: var(--paper); color: var(--ink); cursor: pointer; font: inherit; }
 .mail-search { flex: 0 1 280px; }
 .mail-search .tmpl-input { width: 100%; }
 .mail-page .app-head-actions .btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }

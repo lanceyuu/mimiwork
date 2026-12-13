@@ -9,14 +9,12 @@ from fastapi.testclient import TestClient
 from helpers import CapturingProvider
 from mail_fakes import ADDRESS, PASSWORD, FakeMailServer, FakeSMTP, mail
 
-from coworker.mail.service import MailService
+from coworker.mail.accounts import Mailboxes
 from coworker.server import SessionManager, create_app
 
 
 def _client(tmp_path, server, smtp=None):
     manager = SessionManager(workspace=tmp_path, provider=CapturingProvider())
-    # The Mail the manager builds for itself is handed the manager's model call.
-    assert manager.mail._complete == manager._mail_complete
     manager.secrets.put(
         "email:default",
         {
@@ -26,8 +24,9 @@ def _client(tmp_path, server, smtp=None):
             "smtp_host": "mail.example.com",
         },
     )
+    assert manager.mail.get()._complete == manager._mail_complete
     manager.mail.close()
-    manager.mail = MailService(
+    manager.mail = Mailboxes(
         manager.secrets,
         tmp_path / "mail-test.db",
         imap_factory=server.connect,
@@ -294,3 +293,95 @@ def test_sorting_is_turned_on_over_rest_and_the_inbox_is_then_asked_for_by_tab(t
     assert len(client.get("/v1/mail/threads").json()["threads"]) == 2
     assert client.put("/v1/mail/settings", json={"excluded": ["nonsense"]}).json()["ok"] is False
 
+
+
+def test_two_inboxes_can_share_uids_without_sharing_mail_drafts_or_senders(tmp_path):
+    from coworker.connectors.setup import connect_connector
+
+    personal, work, smtp = FakeMailServer(), FakeMailServer(), FakeSMTP()
+    personal.add("INBOX", mail("Private plans", message_id="<1@x>"))
+    work.add("INBOX", mail("Work plans", message_id="<1@x>"))
+    client = _client(tmp_path, personal, smtp)
+    manager = client.app.state.manager
+    manager.mail.close()
+    servers = {"mail.example.com": personal, "work.example.com": work}
+    manager.mail = Mailboxes(
+        manager.secrets,
+        tmp_path / "mail-test.db",
+        imap_factory=lambda host, port: servers[host].connect(host, port),
+        smtp_factory=smtp.connect,
+    )
+    address = "work+research@example.com"
+    result = connect_connector(manager.secrets, "email", {
+        "address": address, "app_password": PASSWORD, "imap_host": "work.example.com",
+        "smtp_host": "work.example.com",
+    }, validate=False)
+    assert result["ok"]
+    info = client.get("/v1/mail/status").json()
+    assert info["account_id"] == ADDRESS
+    assert info["accounts"] == [ADDRESS, address]
+    assert PASSWORD not in str(info)
+    one, two = {"account": ADDRESS}, {"account": address}
+    for params, subject in ((one, "Private plans"), (two, "Work plans")):
+        assert client.post("/v1/mail/sync", params=params).json()["ok"]
+        deadline = time.time() + 5
+        while client.get("/v1/mail/status", params=params).json()["syncing"] and time.time() < deadline:
+            time.sleep(0.01)
+        (row,) = client.get("/v1/mail/threads", params=params).json()["threads"]
+        assert row["subject"] == subject
+        assert client.get("/v1/mail/message", params={**params, "folder": "INBOX", "uid": 1}).json()["subject"] == subject
+
+    key = row["key"]
+    comments = f"/v1/mail/threads/{key}/comments"
+    assert client.put(comments, params=two, json={"note": "Work only", "comments": []}).json()["ok"]
+    assert client.get(comments, params=one).json().get("note") != "Work only"
+    assert client.put("/v1/mail/settings", params=two, json={"excluded": ["@work.example"]}).json()["ok"]
+    assert client.get("/v1/mail/settings", params=one).json()["excluded"] == []
+    draft = client.post("/v1/mail/drafts", params=two, json={}).json()["draft"]
+    path = "/v1/mail/drafts/" + draft["id"]
+    fields = {"to": "ana@example.com", "cc": "", "subject": "For work", "body": "See you tomorrow."}
+    assert client.put(path, params=two, json=fields).json()["ok"]
+    assert client.get("/v1/mail/drafts", params=one).json()["drafts"] == []
+    assert not client.post(path + "/send", params=one, json=fields).json()["ok"]
+    assert not client.post(path + "/send", params={"account": "gone@example.com"}, json=fields).json()["ok"]
+    assert not smtp.sent
+    assert client.post(path + "/send", params=two, json=fields).json()["ok"]
+    assert smtp.sent[0]["From"] == address
+
+    account_url = "/v1/connectors/email/accounts/" + address
+    assert client.post(account_url + "/default").json()["ok"]
+    assert client.get("/v1/mail/status").json()["account_id"] == address
+    assert client.get("/v1/mail/threads", params=one).json()["threads"][0]["subject"] == "Private plans"
+    assert client.post(account_url + "/disconnect").json()["ok"]
+    assert manager.secrets.get("email:account:" + address) is None
+    assert client.get("/v1/mail/status").json()["account_id"] == ADDRESS
+    assert not client.get("/v1/mail/threads", params=two).json()["ok"]
+    assert client.get("/v1/mail/threads", params=one).json()["threads"][0]["subject"] == "Private plans"
+    assert len(list(tmp_path.glob("mail-test-*.db"))) == 1
+    assert client.post("/v1/connectors/email/disconnect").json()["ok"]
+    assert not list(tmp_path.glob("mail-test-*.db"))
+    manager.mail.close()
+
+
+def test_upgrading_a_single_mailbox_preserves_local_drafts_across_default_changes(tmp_path):
+    from mail_fakes import connected_secrets
+
+    from coworker.connectors import accounts
+    from coworker.mail.service import MailService
+
+    secrets = connected_secrets(tmp_path)
+    path = tmp_path / "mail.db"
+    previous = MailService(secrets, path)
+    draft_id = previous.create_draft()["draft"]["id"]
+    assert previous.update_draft(draft_id, {"body": "Keep these edits."})["ok"]
+    previous.close()
+    boxes = Mailboxes(secrets, path)
+    assert boxes.status()["account_id"] == ADDRESS
+    assert "app_password" not in secrets.get("email:default")
+    accounts.add_account(secrets, "email", "new@example.com", {"address": "new@example.com", "app_password": PASSWORD})
+    assert accounts.set_default(secrets, "email", "new@example.com")["ok"]
+    boxes.close()
+    boxes = Mailboxes(secrets, path)
+    assert not boxes.get().draft(draft_id)["ok"]
+    assert boxes.get(ADDRESS).draft(draft_id)["draft"]["body"] == "Keep these edits."
+    boxes.close()

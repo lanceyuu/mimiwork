@@ -167,3 +167,13 @@ def test_the_route_serves_the_shaped_payload(tmp_path, monkeypatch):
     body = client.get("/v1/qualitati/credits?limit=5").json()
     assert body["ok"] is True and body["spent"] == 6
     assert body["balance"]["available"] == 524
+
+
+def test_activity_counts_weekly_calls_as_free_and_names_the_mimi_tier(tmp_path, monkeypatch):
+    _urlopen(monkeypatch, {"entries": [{
+        "source": "mimiwork_weekly", "delta_credits": 0,
+        "metadata": {"model": "provider-model", "alias": "mimi-wolf-weekly"},
+    }]})
+    history = _manager(tmp_path).qualitati_credits()
+    assert history["free_calls"] == 1 and history["spent"] == 0
+    assert history["entries"][0]["model"] == "mimi-wolf"

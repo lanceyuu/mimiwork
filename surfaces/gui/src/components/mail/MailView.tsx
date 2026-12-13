@@ -1,17 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { MailboxContext, useMailbox } from "./mailbox";
+import * as api from "../../api";
 import {
-  archiveMailThread,
-  binMailThread,
-  createMailDraft,
-  getMailBin,
-  getMailDrafts,
-  getMailStatus,
-  getMailThreads,
-  markMailThread,
-  putMailSettings,
-  restoreMailMessage,
-  searchMail,
-  syncMail,
   type MailDraft,
   type MailEnvelope,
   type MailReply,
@@ -52,15 +42,33 @@ const openedId = (opened: Opened | null): string =>
         ? draftRow(opened.id)
         : `${opened.folder}/${opened.uid}`;
 
-/** The Mail section: the connected mailbox's inbox, a reader, and search. */
-export function MailView({
-  onOpenConnectors,
-  onAsk,
-}: {
+interface MailViewProps {
   onOpenConnectors: () => void;
   /** Open a new chat with this question, and the open conversation when there is one. */
   onAsk?: (text: string, attachments?: Attachment[]) => void;
-}) {
+}
+
+export function MailView(props: MailViewProps) {
+  const [account, setAccount] = useState("");
+  const switchAccount = useCallback((next: string) => {
+    // A status response from an unmounted mailbox cannot switch us back.
+    setAccount((current) => current === account ? next : current);
+  }, [account]);
+  const mailbox = useMemo(() => ({ account, client: account ? api.mailFor(account) : api }), [account]);
+  // The key drops the previous mailbox's reader, search and review dialog in
+  // one render. Unmount flushes pending edits through the old client.
+  return (
+    <MailboxContext.Provider value={mailbox}>
+      <Mailbox key={account} {...props} onSwitch={switchAccount} />
+    </MailboxContext.Provider>
+  );
+}
+
+function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwitch: (address: string) => void }) {
+  const { account, client: {
+    archiveMailThread, binMailThread, createMailDraft, getMailBin, getMailDrafts, getMailStatus,
+    getMailThreads, markMailThread, putMailSettings, restoreMailMessage, searchMail, syncMail,
+  } } = useMailbox();
   const t = useT();
   const [status, setStatus] = useState<MailStatus | null>(null);
   const [offline, setOffline] = useState(false);
@@ -92,6 +100,10 @@ export function MailView({
     const next = await getMailStatus().catch(() => null);
     setOffline(!next);
     if (!next) return null;
+    if (next.account_id !== undefined && next.account_id !== account) {
+      onSwitch(next.account_id);
+      return null;
+    }
     setStatus(next);
     if (next.connected && (force || next.revision !== revision.current)) {
       const rows = await getMailThreads().catch(() => null);
@@ -100,14 +112,14 @@ export function MailView({
       if (rows) setThreads(rows);
     }
     return next;
-  }, []);
+  }, [getMailStatus, getMailThreads, account, onSwitch]);
 
   const startSync = useCallback(() => {
     lastSync.current = Date.now();
     void syncMail()
       .then(() => refresh())
       .catch(() => undefined);
-  }, [refresh]);
+  }, [refresh, syncMail]);
 
   useEffect(() => {
     let alive = true;
@@ -137,8 +149,10 @@ export function MailView({
       // would come back into the list.
       .then((rows) => run === draftsRun.current && setDrafts(rows))
       .catch(() => undefined);
-  }, []);
-  useEffect(loadDrafts, [loadDrafts]);
+  }, [getMailDrafts]);
+  useEffect(() => {
+    if (status?.connected) loadDrafts();
+  }, [status?.connected, loadDrafts]);
   // While the Drafts tab is open its rows follow what is being typed in the editor.
   // ponytail: asked for again every two seconds. Have the editor say when it has saved
   // if this is ever seen to cost anything.
@@ -161,7 +175,7 @@ export function MailView({
     return () => {
       alive = false;
     };
-  }, [picked, hasSent, mailRevision]);
+  }, [picked, hasSent, mailRevision, getMailThreads]);
 
   // The bin is asked for the same way: what is moved there turns up after the next sync.
   useEffect(() => {
@@ -173,7 +187,7 @@ export function MailView({
     return () => {
       alive = false;
     };
-  }, [picked, mailRevision]);
+  }, [picked, mailRevision, getMailBin]);
 
   // `from` names the reader that sent. If the user has moved on to something else by the
   // time the answer comes, what they are reading now is left open.
@@ -381,7 +395,19 @@ export function MailView({
         <div className="app-head-text">
           <span className="app-title">{t("Mail")}</span>
           <span className="app-desc" data-testid="mail-sync-line">
-            {[status.address, offline ? t(OFFLINE) : syncLine].filter(Boolean).join(", ")}
+            {status.accounts?.length ? (
+              <select
+                className="mail-account"
+                aria-label={t("Email account")}
+                data-testid="mail-account"
+                value={account}
+                onChange={(event) => event.target.value ? onSwitch(event.target.value) : onOpenConnectors()}
+              >
+                {status.accounts.map((id) => <option value={id} key={id}>{id}</option>)}
+                <option value="">{t("Manage email accounts…")}</option>
+              </select>
+            ) : status.address}
+            {offline || syncLine ? `, ${offline ? t(OFFLINE) : syncLine}` : ""}
           </span>
         </div>
         <form className="mail-search" role="search" onSubmit={search}>

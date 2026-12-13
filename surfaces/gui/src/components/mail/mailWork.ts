@@ -1,15 +1,8 @@
 // What the reader keeps for a conversation besides its mail: the comments, and the draft
 // of the reply. Both are saved as they are typed.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useMailbox } from "./mailbox";
 import {
-  createMailDraft,
-  deleteMailDraft,
-  getMailComments,
-  getMailDraft,
-  putMailComments,
-  sendMailDraft,
-  updateMailDraft,
-  writeMailReply,
   type MailComment,
   type MailDraft,
   type MailDraftFields,
@@ -108,9 +101,10 @@ export interface MailNotes {
 /** A conversation's comments and free note. Until they have loaded nothing can be added,
  *  because saving is always the whole list and would replace what is stored. */
 export function useMailComments(key: string) {
+  const { client: { getMailComments, putMailComments } } = useMailbox();
   const [notes, setNotes] = useState<MailNotes | null>(null);
   const [loadError, setLoadError] = useState("");
-  const save = useCallback((value: MailNotes) => putMailComments(key, value.comments, value.note), [key]);
+  const save = useCallback((value: MailNotes) => putMailComments(key, value.comments, value.note), [key, putMailComments]);
   const { queue, flush, error } = useAutosave(save);
 
   useEffect(() => {
@@ -126,7 +120,7 @@ export function useMailComments(key: string) {
     return () => {
       alive = false;
     };
-  }, [key]);
+  }, [key, getMailComments]);
 
   const change = useCallback(
     (next: MailNotes) => {
@@ -166,6 +160,9 @@ export function useMailDraft(
   onSent: (note: string) => void,
   onSendFailed: (reason: string) => void,
 ) {
+  const { client: {
+    createMailDraft, deleteMailDraft, getMailDraft, sendMailDraft, updateMailDraft, writeMailReply,
+  } } = useMailbox();
   const [draft, setDraft] = useState<MailDraft | null>(null);
   const [busy, setBusy] = useState<MailBusy>("");
   const [error, setError] = useState("");
@@ -177,7 +174,7 @@ export function useMailDraft(
   // A new reply can be created and written in a single action. Carry its id
   // with the edit so retries target the draft that was actually written.
   const save = useCallback((value: { id: string; fields: MailDraftFields }) =>
-    updateMailDraft(value.id, value.fields), []);
+    updateMailDraft(value.id, value.fields), [updateMailDraft]);
   const saver = useAutosave(save);
 
   useEffect(() => {
@@ -200,7 +197,7 @@ export function useMailDraft(
     return () => {
       alive = false;
     };
-  }, [id]);
+  }, [id, getMailDraft]);
 
   const fail = (reason: string | undefined, model = false) => {
     setBusy("");

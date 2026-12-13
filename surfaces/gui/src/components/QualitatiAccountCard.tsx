@@ -2,7 +2,7 @@
  *
  * Sign in with a QualiTaTi account and model calls can spend its credit balance:
  * the sidecar mints a personal API key and configures the `qualitati` provider,
- * so "Mimi Hound · QualiTaTi credits" appears in the model picker with no key-pasting.
+ * so the Mimi models appear in the model picker with no key-pasting.
  * Signed in, the card shows the live balance; signed out, a two-field form
  * (+ an MFA code step when the account has it enabled).
  *
@@ -40,6 +40,8 @@ import mimiMark from "../assets/mimi/mimi-line.png";
 import { openExternal } from "../tauri";
 import { ReportProblem } from "./ReportProblem";
 import { Icon } from "./Icon";
+import { useT } from "../i18n";
+import { weeklyLabel } from "../mimiAllowance";
 
 // Password policy mirrors QualiTaTi's server rule (auth.validate_password_complexity) so the
 // form can say no BEFORE a round trip; the server's own message is still shown if it disagrees.
@@ -52,12 +54,11 @@ export function passwordPolicyProblem(pw: string): string | null {
   return null;
 }
 
-// The gateway's three tiers, in the order a user meets them: free first, then by price.
 const MIMI_TIER_DEFS = [
-  { id: "mimi-puppy", label: "Mimi Puppy", blurb: "fastest · free every day" },
-  { id: "mimi-hound", label: "Mimi Hound", blurb: "robust · free every day" },
-  { id: "mimi-wolf", label: "Mimi Wolf", blurb: "powerful · spends credits" },
-  { id: "mimi-werewolf", label: "Mimi Werewolf", blurb: "frontier · the strongest tier" },
+  { id: "mimi-puppy", label: "Mimi Puppy" },
+  { id: "mimi-hound", label: "Mimi Hound" },
+  { id: "mimi-wolf", label: "Mimi Wolf" },
+  { id: "mimi-werewolf", label: "Mimi Werewolf" },
 ] as const;
 
 const SOCIAL_LABEL: Record<QualitatiSocialProvider, string> = { google: "Google", microsoft: "Microsoft" };
@@ -84,6 +85,7 @@ const fmtCarbon = (g: number) => (g < 1 ? `${(g * 1000).toFixed(0)} mg` : g < 10
 const fmtWater = (l: number) => (l < 1 ? `${(l * 1000).toFixed(1)} mL` : `${l.toFixed(2)} L`);
 
 export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged?: () => void; site?: QualitatiSite }) {
+  const t = useT();
   // One card per site: QualiTaTi (global) and 质见中国 are separate accounts, providers
   // and credits, so each card signs in, shows a balance and lists its own tier ids.
   const cn = site === "cn";
@@ -251,14 +253,11 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
         <img src={mimiMark} alt="" className="w-[26px] h-[26px] shrink-0" draggable={false} />
         <div className="min-w-0 flex-1">
           <div className="text-[13.5px] font-semibold">{cn ? "质见中国账户" : "QualiTaTi account"}</div>
-          <div className="text-[12px] text-muted truncate">
-            {cn
-              ? state.signed_in
-                ? state.free_tier?.werewolf_weekly ? "Puppy 和 Hound 共享每日免费额度。Werewolf 每周可免费完成一项限额任务，之后和 Wolf 一样使用积分。" : "Puppy 和 Hound 每日免费，Wolf 和 Werewolf 消耗积分。"
-                : "登录质见中国账户：Mimi Puppy 和 Mimi Hound 每日免费，Wolf 和 Werewolf 使用账户积分。无需 API key。"
-              : state.signed_in
-                ? state.free_tier?.werewolf_weekly ? "Puppy and Hound share a daily allowance. Werewolf includes one limited free task a week, then uses credits like Wolf." : "Puppy and Hound share a daily allowance. Wolf and Werewolf use credits."
-                : "Sign in for free Mimi Puppy and Mimi Hound every day — plus your QualiTaTi credits for Wolf and Werewolf. No API key needed."}
+          <div className="text-[12px] text-muted">
+            {state.signed_in
+              ? t("Puppy and Hound share a daily allowance. Weekly tasks are for chat.")
+              : cn ? "登录质见中国账户即可使用 Mimi 模型，无需 API key。"
+              : "Sign in to use Mimi models and see your free allowances. No API key needed."}
           </div>
         </div>
         {state.signed_in && (
@@ -358,7 +357,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
           </span>
         </div>
       ) : null}
-      {/* The three tiers, with a Test that really asks the model to answer. */}
+      {/* Tests send direct requests outside chat. Do not promise that they spend a free task. */}
       {state.signed_in ? (
         <div className="mt-2.5" data-testid={tid("qualitati-models")}>
           <div className="text-[11px] text-faint font-semibold mb-1.5">
@@ -368,6 +367,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
             {tiers.map((tier, i) => {
               const inPicker = (settings?.models ?? []).includes(tier.id);
               const result = tested[tier.id];
+              const weekly = /:mimi-(wolf|werewolf)$/.test(tier.id);
               return (
                 <div
                   key={tier.id}
@@ -380,7 +380,10 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] text-ink font-medium">
                       {tier.label}{" "}
-                      <span className="text-[11.5px] font-normal text-muted">{tier.blurb}</span>
+                      <span className="text-[11.5px] font-normal text-muted tabular-nums">
+                        {weekly ? weeklyLabel(tier.id, state.free_tier, t) :
+                          state.free_tier?.remaining === 0 ? t("Daily limit reached") : t("Daily free allowance")}
+                      </span>
                     </div>
                     {result ? (
                       <div
@@ -413,6 +416,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                   <button
                     className="text-[12px] px-2.5 py-1 rounded-lg border border-line hover:border-lineStrong shrink-0 disabled:opacity-40"
                     data-testid={`qualitati-model-test-${tier.id}`}
+                    title={weekly ? t("Testing this model may use credits.") : undefined}
                     disabled={testing === tier.id}
                     onClick={async () => {
                       setTesting(tier.id);

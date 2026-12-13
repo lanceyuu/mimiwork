@@ -1,5 +1,5 @@
-import { useState, type KeyboardEvent } from "react";
-import { getMailMessage, getMailThread } from "../../api";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useMailbox, type MailClient } from "./mailbox";
 import { useT } from "../../i18n";
 import type { Attachment } from "../../types";
 import type { Opened } from "./MailReader";
@@ -18,7 +18,7 @@ const RULE = "\n\n----------\n\n";
 /** The open conversation as one text file for the chat: each message with who wrote it, to
  *  whom and when, oldest first. Read through the same calls the reader makes, so nothing
  *  reaches the chat that is not already on screen. Throws with a reason fit to show. */
-async function conversation(about: MailAbout): Promise<Attachment> {
+async function conversation(about: MailAbout, { getMailMessage, getMailThread }: MailClient): Promise<Attachment> {
   let subject = "";
   let places: { folder: string; uid: number }[] = [about as { folder: string; uid: number }];
   if (about.kind === "thread") {
@@ -65,18 +65,26 @@ export function MailAsk({
   onClose: () => void;
 }) {
   const t = useT();
+  const { account, client } = useMailbox();
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const ask = async () => {
     const words = question.trim();
     if (!words || busy) return;
-    if (!about) return onAsk(`${words}\n\n${t("Look in my mailbox to answer this.")}`);
+    const scope = account ? `\n\n${t("Email account")}: ${account}` : "";
+    if (!about) return onAsk(`${words}\n\n${t("Look in my mailbox to answer this.")}${scope}`);
     setBusy(true);
     setError("");
     try {
-      onAsk(words, [await conversation(about)]);
+      const attachment = await conversation(about, client);
+      if (active.current) onAsk(words + scope, [attachment]);
     } catch (reason) {
       setError(reason instanceof Error && reason.message ? reason.message : OFFLINE);
     } finally {

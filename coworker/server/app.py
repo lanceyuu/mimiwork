@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -165,7 +165,7 @@ from ..attachments import (
     build_user_content,
     fresh_target,
 )
-from ..auto_model import AUTO_LABELS, WEREWOLVES
+from ..auto_model import AUTO_LABELS, PAID, WEEKLY_MODELS
 from ..engine import ApprovalOutcome
 from ..events import TurnOutcome
 from ..inbox import VIS_INBOX, VIS_INLINE, args_preview
@@ -264,7 +264,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         return {
             "status": "ok",
             "default_workspace": manager.default_workspace,
-            "model": manager.model,
+            "model": manager.chat_default_model(),
         }
 
     @app.get("/v1/activity")
@@ -1298,7 +1298,10 @@ def create_app(manager: SessionManager) -> FastAPI:
         if not accounts.is_account_connector(name):
             return {"ok": False, "error": "not a multi-account connector"}
         await sign_ins.cancel(name)
-        return accounts.disconnect_account(manager.secrets, name, account_id)
+        result = accounts.disconnect_account(manager.secrets, name, account_id)
+        if name == "email" and result.get("ok"):
+            await asyncio.to_thread(manager.mail.forget, account_id)
+        return result
 
     @app.post("/v1/connectors/{name}/accounts/{account_id}/default")
     def account_default(name: str, account_id: str) -> dict[str, Any]:
@@ -1854,113 +1857,124 @@ def create_app(manager: SessionManager) -> FastAPI:
         return manager.get_agent_system_run(system_id, run_id)
 
     # -- mail (the Mail section) -----------------------------------------------------
-    # Plain REST: nothing here goes over the websocket. Each route is one call into
-    # manager.mail, which answers a failure as {ok: False, error} in plain language.
+    class MailboxDisconnected(Exception):
+        pass
+
+    def mailbox(account: str = ""):
+        with manager.mail.request(account) as box:
+            if box is None:
+                raise MailboxDisconnected
+            yield box
+
+    @app.exception_handler(MailboxDisconnected)
+    async def mail_not_connected(request: Request, error: Exception):
+        return JSONResponse({"ok": False, "error": "Email is not connected.", "threads": []})
+
     @app.get("/v1/mail/status")
-    def mail_status() -> dict[str, Any]:
-        return manager.mail.status()
+    def mail_status(account: str = "") -> dict[str, Any]:
+        return manager.mail.status(account)
 
     @app.post("/v1/mail/sync")
-    def mail_sync() -> dict[str, Any]:
-        return manager.mail.sync()
+    def mail_sync(box=Depends(mailbox)) -> dict[str, Any]:
+        return box.sync()
 
     @app.get("/v1/mail/threads")
-    def mail_threads(tab: str = "all") -> dict[str, Any]:
-        return manager.mail.threads(tab)
+    def mail_threads(tab: str = "all", box=Depends(mailbox)) -> dict[str, Any]:
+        return box.threads(tab)
 
     @app.get("/v1/mail/settings")
-    def mail_settings() -> dict[str, Any]:
-        return manager.mail.settings()
+    def mail_settings(box=Depends(mailbox)) -> dict[str, Any]:
+        return box.settings()
 
     @app.put("/v1/mail/settings")
-    def mail_settings_put(body: dict) -> dict[str, Any]:
-        return manager.mail.put_settings(body)
+    def mail_settings_put(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.put_settings(body)
 
     @app.get("/v1/mail/threads/{key}")
-    def mail_thread(key: str) -> dict[str, Any]:
-        return manager.mail.thread(key)
+    def mail_thread(key: str, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.thread(key)
 
     @app.post("/v1/mail/threads/{key}/read")
-    def mail_thread_read(key: str, body: dict) -> dict[str, Any]:
-        return manager.mail.mark_thread(key, bool((body or {}).get("read", True)))
+    def mail_thread_read(key: str, body: dict, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.mark_thread(key, bool((body or {}).get("read", True)))
 
     @app.post("/v1/mail/threads/{key}/archive")
-    def mail_thread_archive(key: str) -> dict[str, Any]:
-        return manager.mail.archive(key)
+    def mail_thread_archive(key: str, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.archive(key)
 
     @app.post("/v1/mail/threads/{key}/bin")
-    def mail_thread_bin(key: str) -> dict[str, Any]:
-        return manager.mail.bin(key)
+    def mail_thread_bin(key: str, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.bin(key)
 
     @app.get("/v1/mail/bin")
-    def mail_binned() -> dict[str, Any]:
-        return manager.mail.binned()
+    def mail_binned(box=Depends(mailbox)) -> dict[str, Any]:
+        return box.binned()
 
     @app.post("/v1/mail/message/restore")
-    def mail_message_restore(body: dict) -> dict[str, Any]:
+    def mail_message_restore(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
         body = body if isinstance(body, dict) else {}
-        return manager.mail.restore(str(body.get("folder") or ""), body.get("uid") or 0)
+        return box.restore(str(body.get("folder") or ""), body.get("uid") or 0)
 
     @app.get("/v1/mail/message")
-    def mail_message(folder: str = "", uid: int = 0) -> dict[str, Any]:
-        return manager.mail.message(folder, uid)
+    def mail_message(folder: str = "", uid: int = 0, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.message(folder, uid)
 
     @app.post("/v1/mail/message/read")
-    def mail_message_read(body: dict) -> dict[str, Any]:
+    def mail_message_read(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
         body = body or {}
-        return manager.mail.mark_message_read(str(body.get("folder") or ""), body.get("uid") or 0)
+        return box.mark_message_read(str(body.get("folder") or ""), body.get("uid") or 0)
 
     @app.get("/v1/mail/search")
-    def mail_search(q: str = "") -> dict[str, Any]:
-        return manager.mail.search(q)
+    def mail_search(q: str = "", box=Depends(mailbox)) -> dict[str, Any]:
+        return box.search(q)
 
     @app.post("/v1/mail/attachments/save")
-    def mail_attachment_save(body: dict) -> dict[str, Any]:
+    def mail_attachment_save(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
         body = body or {}
-        return manager.mail.save_attachment(
+        return box.save_attachment(
             str(body.get("folder") or ""), body.get("uid") or 0, body.get("index", -1)
         )
 
     @app.get("/v1/mail/threads/{key}/comments")
-    def mail_comments(key: str) -> dict[str, Any]:
-        return manager.mail.comments(key)
+    def mail_comments(key: str, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.comments(key)
 
     @app.put("/v1/mail/threads/{key}/comments")
-    def mail_comments_put(key: str, body: dict) -> dict[str, Any]:
+    def mail_comments_put(key: str, body: dict, box=Depends(mailbox)) -> dict[str, Any]:
         body = body or {}
-        return manager.mail.put_comments(key, body.get("comments"), body.get("note"))
+        return box.put_comments(key, body.get("comments"), body.get("note"))
 
     @app.post("/v1/mail/reply")
-    def mail_reply(body: dict) -> dict[str, Any]:
+    def mail_reply(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
         body = body or {}
-        return manager.mail.write_reply(str(body.get("id") or ""), str(body.get("guidance") or ""))
+        return box.write_reply(str(body.get("id") or ""), str(body.get("guidance") or ""))
 
     @app.get("/v1/mail/drafts")
-    def mail_drafts() -> dict[str, Any]:
-        return manager.mail.drafts()
+    def mail_drafts(box=Depends(mailbox)) -> dict[str, Any]:
+        return box.drafts()
 
     @app.post("/v1/mail/drafts")
-    def mail_draft_create(body: dict) -> dict[str, Any]:
+    def mail_draft_create(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
         body = body or {}
-        return manager.mail.create_draft(
+        return box.create_draft(
             str(body.get("folder") or ""), body.get("uid") or 0, bool(body.get("reply_all"))
         )
 
     @app.get("/v1/mail/drafts/{draft_id}")
-    def mail_draft(draft_id: str) -> dict[str, Any]:
-        return manager.mail.draft(draft_id)
+    def mail_draft(draft_id: str, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.draft(draft_id)
 
     @app.put("/v1/mail/drafts/{draft_id}")
-    def mail_draft_put(draft_id: str, body: dict) -> dict[str, Any]:
-        return manager.mail.update_draft(draft_id, body)
+    def mail_draft_put(draft_id: str, body: dict, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.update_draft(draft_id, body)
 
     @app.delete("/v1/mail/drafts/{draft_id}")
-    def mail_draft_delete(draft_id: str) -> dict[str, Any]:
-        return manager.mail.delete_draft(draft_id)
+    def mail_draft_delete(draft_id: str, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.delete_draft(draft_id)
 
     @app.post("/v1/mail/drafts/{draft_id}/send")
-    def mail_draft_send(draft_id: str, body: dict) -> dict[str, Any]:
-        return manager.mail.send_draft(draft_id, reviewed=body)
+    def mail_draft_send(draft_id: str, body: dict, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.send_draft(draft_id, reviewed=body)
 
     # -- apps (Mimi-written HTML tools) -------------------------------------------
     @app.get("/v1/apps")
@@ -2322,15 +2336,21 @@ def create_app(manager: SessionManager) -> FastAPI:
             "iteration_end",
         }
 
-        async def run_turn(content, *, retry: bool = False, display=None, auto_credits=False, weekly_week="") -> None:
+        async def run_turn(
+            content, *, retry: bool = False, display=None, auto_credits=False, weekly_week="", weekly_models=(),
+            paid_model="",
+        ) -> None:
             # The receive loop atomically claims this session before scheduling the task.
             # Keeping the claim outside prevents two back-to-back frames from both starting.
             outcome = TurnOutcome()
             try:
                 events = (
-                    engine.retry()
+                    engine.retry(weekly_week=weekly_week, paid_model=paid_model)
                     if retry
-                    else engine.run(content, display=display, auto_credits=auto_credits, weekly_week=weekly_week)
+                    else engine.run(
+                        content, display=display, auto_credits=auto_credits,
+                        weekly_week=weekly_week, weekly_models=weekly_models,
+                    )
                 )
                 async for event in events:
                     outcome.observe(event)
@@ -2393,7 +2413,14 @@ def create_app(manager: SessionManager) -> FastAPI:
                 # but never injected — without this it would silently ride into some
                 # future turn (or nowhere). Run it now as its own follow-up turn.
                 leftover = engine.drain_pending_steering()
-                if leftover:
+                if leftover and engine.selected_model in WEEKLY_MODELS:
+                    # The composer submitted a continuation without a new allowance
+                    # or billing decision. Never promote it to a paid message.
+                    await manager.broadcast_session(session_id, {
+                        "type": "input_rejected",
+                        "data": {"error": "The task ended before your follow-up arrived. Check the model and send it again."},
+                    })
+                elif leftover:
                     await claim_turn(content="\n\n".join(leftover))
 
         # This socket is now a live view of the session; background turns (channel delivery,
@@ -2408,7 +2435,8 @@ def create_app(manager: SessionManager) -> FastAPI:
 
         async def claim_turn(
             *, retry: bool = False, content=None, display=None, steer_text: str = "",
-            auto_credits: bool = False, weekly_week: str = "",
+            auto_credits: bool = False, weekly_week: str = "", weekly_models: tuple[str, ...] = (),
+            paid_model: str = "",
         ) -> None:
             if not manager.try_mark_running(session_id):
                 # Busy is not a dead end any more: a plain typed message steers the
@@ -2429,7 +2457,10 @@ def create_app(manager: SessionManager) -> FastAPI:
                     "This session is already running a turn. Wait for it to finish or stop it."
                 )
                 return
-            asyncio.create_task(run_turn(content, retry=retry, display=display, auto_credits=auto_credits, weekly_week=weekly_week))
+            asyncio.create_task(run_turn(
+                content, retry=retry, display=display, auto_credits=auto_credits,
+                weekly_week=weekly_week, weekly_models=weekly_models, paid_model=paid_model,
+            ))
             # Start the engine's fresh cancellation scope before accepting another
             # frame, so an immediate Stop cannot be erased by run() initialization.
             await asyncio.sleep(0)
@@ -2502,7 +2533,16 @@ def create_app(manager: SessionManager) -> FastAPI:
                 elif kind == "retry":
                     # Re-run after a provider error (engine guards on the error-notice
                     # tail, so a stray frame is a no-op that still ends with turn_done).
-                    await claim_turn(retry=True)
+                    model = message.get("model", "")
+                    week = message.get("weekly_week", "")
+                    if (not isinstance(model, str) or (model and model != engine.selected_model)
+                            or not isinstance(week, str) or (week and (
+                                model not in WEEKLY_MODELS or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", week)
+                            ))):
+                        await reject_input("Check the selected model and retry.")
+                        await ws.send_json({"type": "session_status", "data": manager.session_status(session_id)})
+                        continue
+                    await claim_turn(retry=True, weekly_week=week, paid_model=model if not week else "")
                 elif kind == "set_mode":
                     try:
                         engine.permissions.mode = Mode(message.get("mode"))
@@ -2620,10 +2660,20 @@ def create_app(manager: SessionManager) -> FastAPI:
                     # message. A queued steer cannot change a running task's budget.
                     weekly_week = message.get("weekly_week", "")
                     if not isinstance(weekly_week, str) or (weekly_week and (
-                        model not in AUTO_LABELS and model not in WEREWOLVES
+                        model not in AUTO_LABELS and model not in WEEKLY_MODELS
                         or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", weekly_week)
                     )):
-                        await reject_input("Choose Mimi Auto or Werewolf for a weekly task.")
+                        await reject_input("Choose Mimi Auto, Wolf or Werewolf for a weekly task.")
+                        continue
+                    weekly_models = message.get("weekly_models", [])
+                    if "weekly_models" in message and (
+                        not weekly_week or not isinstance(weekly_models, list)
+                        or not 1 <= len(weekly_models) <= len(PAID)
+                        or any(tier not in PAID for tier in weekly_models)
+                        or len(set(weekly_models)) != len(weekly_models)
+                        or (model not in AUTO_LABELS and weekly_models != [model.partition(":")[2]])
+                    ):
+                        await reject_input("Check the weekly allowance for the selected model and try again.")
                         continue
                     auto_credits = message.get("auto_credits", False)
                     if not isinstance(auto_credits, bool) or (auto_credits and model not in AUTO_LABELS):
@@ -2659,6 +2709,12 @@ def create_app(manager: SessionManager) -> FastAPI:
                     await _apply_model(model)
                     # A second window can switch accounts while the first
                     # window's model change is being broadcast.
+                    if "steer_only" in message and (
+                        message["steer_only"] is not True or not manager.is_running(session_id)
+                        or model != engine.selected_model
+                    ):
+                        await reject_input("The task ended before your follow-up arrived. Check the model and send it again.")
+                        continue
                     if (model in AUTO_LABELS or weekly_week) and (
                         model != engine.selected_model or ((weekly_week or auto_credits) and manager.is_running(session_id))
                     ):
@@ -2689,6 +2745,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                             display=display,
                             auto_credits=auto_credits,
                             weekly_week=weekly_week,
+                            weekly_models=tuple(weekly_models),
                             # Only a plain typed message may steer a running turn:
                             # attachments and /skill runs need a fresh turn's framing.
                             steer_text=(

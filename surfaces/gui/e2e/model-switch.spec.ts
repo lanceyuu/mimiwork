@@ -51,12 +51,13 @@ test("Mimi Auto sends one credit opt-in and returns to a fixed tier on request",
   const picker = page.locator(".composer .dd").filter({ hasText: "Claude Opus 4.8" });
   await picker.locator(".pill").click();
   const option = page.locator(".dd-item").filter({ hasText: "Mimi Auto" });
-  await expect(option).toContainText("Puppy or Hound by default and when paid credits run out");
+  await expect(option).toContainText("Free by default");
   await page.screenshot({ path: testInfo.outputPath("auto-menu.png") });
   await option.click();
   const credits = page.getByRole("checkbox", { name: "Allow paid models for this message" });
   await expect(credits).not.toBeChecked();
   await credits.check();
+  await expect(page.locator(".composer .dd .pill")).toContainText("May use credits");
   await box.fill("Check the workbook");
   await page.screenshot({ path: testInfo.outputPath("auto-credits.png") });
   await box.press("Enter");
@@ -77,7 +78,7 @@ test("Mimi Auto sends one credit opt-in and returns to a fixed tier on request",
   ]);
 });
 
-test("the weekly task works at zero credits and the next message stays free on Auto", async ({ page }, testInfo) => {
+test("a legacy Werewolf-only allowance works at zero credits and the next message stays free on Auto", async ({ page }, testInfo) => {
   const tiers = ["puppy", "hound", "wolf", "werewolf"].map((name) => "qualitati:mimi-" + name);
   const auto = "qualitati:mimi-auto";
   const sent = (page as unknown as { userMessages: {model: string; weekly_week?: string; auto_credits?: boolean}[] }).userMessages;
@@ -107,11 +108,11 @@ test("the weekly task works at zero credits and the next message stays free on A
   const box = page.getByPlaceholder(/Ask Mimi/);
   await page.locator(".composer .dd .pill").filter({ hasText: "Claude Opus 4.8" }).click();
   await page.locator(".dd-item").filter({ hasText: "Mimi Auto" }).click();
-  await expect(page.getByText("One free Werewolf task available this week.", { exact: false }).first()).toBeVisible();
+  await expect(page.getByText("Werewolf 1/1 free this week")).toBeVisible();
   await box.fill("Write a systematic review");
   await page.screenshot({path: testInfo.outputPath("weekly-ready.png")});
   await box.press("Enter");
-  await expect(page.getByText("Free Werewolf task resets Monday at 00:00 UTC.").first()).toBeVisible();
+  await expect(page.getByText("Werewolf 0/1 free this week")).toBeVisible();
   await box.fill("Continue");
   await box.press("Enter");
   await expect(page.getByText("Echo: Continue", { exact: false }).first()).toBeVisible();
@@ -121,4 +122,116 @@ test("the weekly task works at zero credits and the next message stays free on A
   await page.locator(".composer .dd .pill").filter({ hasText: "Mimi Auto" }).click();
   await page.locator(".dd-item").filter({ hasText: "Mimi Werewolf" }).click();
   await expect(page.getByText("Mimi Werewolf uses account credits.").first()).toBeVisible();
+});
+
+test("Auto and manual selections show and send only the available weekly models", async ({ page }, testInfo) => {
+  const tiers = ["puppy", "hound", "wolf", "werewolf"].map((name) => "qualitati:mimi-" + name);
+  const auto = "qualitati:mimi-auto";
+  const sent = (page as unknown as { userMessages: {model: string; weekly_models?: string[]}[] }).userMessages;
+  await page.route("**/v1/settings", (r) => r.fulfill({
+    json: {
+      model: "anthropic:claude-opus-4-8", models: ["anthropic:claude-opus-4-8", ...tiers],
+      model_ready: true, onboarded: true, auto_models: { [auto]: tiers },
+      model_labels: { "anthropic:claude-opus-4-8": "Claude Opus 4.8", [tiers[2]]: "Mimi Wolf · powerful" },
+    },
+  }));
+  const limits = {
+    week: "2026-12-07", resets_at: "2026-12-14T00:00:00Z", max_calls: 12, max_minutes: 60, budget_usd: 1,
+  };
+  await page.route("**/v1/qualitati/status?site=global", (r) => r.fulfill({
+    json: {
+      ok: true, signed_in: true, profile: { credits: 320 },
+      free_tier: {
+        cap: 200, remaining: 50, resets_at: limits.resets_at,
+        wolf_weekly: { ...limits, limit: 5, remaining: sent.length >= 2 ? 4 : 5 },
+        werewolf_weekly: { ...limits, limit: 3, remaining: sent.length >= 3 ? 0 : 1 },
+      },
+    },
+  }));
+  await page.goto("/");
+  const box = page.getByPlaceholder(/Ask Mimi/);
+  const picker = page.locator(".composer .dd .pill");
+  const choose = async (label: string) => {
+    await picker.click();
+    await page.locator(".dd-item").filter({ hasText: label }).click();
+  };
+  const send = async (message: string) => {
+    await box.fill(message);
+    await box.press("Enter");
+    await expect(page.getByText("Echo: " + message, { exact: false }).first()).toBeVisible();
+  };
+  await choose("Mimi Auto");
+  await expect(page.getByText("Wolf 5/5 free this week", { exact: true })).toBeVisible();
+  await expect(page.getByText("Werewolf 1/3 free this week")).toBeVisible();
+  await expect(page.getByText("Account credits: 320")).toBeVisible();
+  await send("Summarize my notes");
+  await picker.click();
+  await expect(page.locator(".dd-item").filter({ hasText: "Mimi Wolf" })).toContainText("5/5 free this week");
+  await expect(page.locator(".dd-item").filter({ hasText: "Mimi Werewolf" })).toContainText("1/3 free this week");
+  await page.screenshot({path: testInfo.outputPath("model-allowances.png")});
+  await page.setViewportSize({ width: 900, height: 740 });
+  const balances = page.locator(".dd-menu .dd-badge").filter({ hasText: /free this week/ });
+  await expect(balances).toHaveCount(2);
+  for (const badge of await balances.all()) await expect(badge).toBeInViewport({ ratio: 1 });
+  await page.screenshot({path: testInfo.outputPath("model-allowances-narrow.png")});
+  await page.locator(".dd-item").filter({ hasText: "Mimi Wolf" }).click();
+  await expect(picker).toContainText("5/5 free this week");
+  await send("Compare these accounts");
+  await expect(picker).toContainText("4/5 free this week");
+  await choose("Mimi Werewolf");
+  await expect(picker).toContainText("1/3 free this week");
+  await send("Cross-check the reports");
+  await expect(picker).toContainText("0/3 free, uses credits");
+  await expect(picker.locator(".dd-badge")).toBeInViewport({ ratio: 1 });
+  await page.screenshot({path: testInfo.outputPath("model-allowances-used.png")});
+  await choose("Mimi Auto");
+  await send("Continue with free models");
+  expect(sent.map((m) => [m.model, m.weekly_models])).toEqual([
+    [auto, ["mimi-wolf", "mimi-werewolf"]], [tiers[2], ["mimi-wolf"]],
+    [tiers[3], ["mimi-werewolf"]], [auto, ["mimi-wolf"]],
+  ]);
+});
+
+test("a new Mimi chat starts on Auto and keeps a manual draft while its free count is unknown", async ({ page }, testInfo) => {
+  const auto = "qualitati:mimi-auto";
+  const tiers = ["puppy", "hound", "wolf", "werewolf"].map((name) => "qualitati:mimi-" + name);
+  const sent = (page as unknown as { userMessages: {model: string; weekly_models?: string[]}[] }).userMessages;
+  await page.route("**/v1/health", (r) => r.fulfill({ json: { status: "ok", default_workspace: null, model: auto } }));
+  await page.route("**/v1/settings", (r) => r.fulfill({ json: {
+    model: tiers[0], chat_model: auto, models: tiers, auto_models: { [auto]: tiers },
+    model_ready: true, onboarded: true, model_labels: { [auto]: "Mimi Auto" },
+  } }));
+  const limits = {
+    week: "2026-12-07", resets_at: "2026-12-14T00:00:00Z", max_calls: 12, max_minutes: 60, budget_usd: 1,
+  };
+  let online = true;
+  await page.route("**/v1/qualitati/status?site=global", (r) => r.fulfill({ json: {
+    ok: true, signed_in: true, free_tier: online ? {
+      cap: 200, remaining: 150, resets_at: limits.resets_at,
+      wolf_weekly: { ...limits, limit: 5, remaining: 5 },
+      werewolf_weekly: { ...limits, limit: 3, remaining: 3 },
+    } : null,
+  } }));
+  await page.goto("/");
+  const picker = page.locator(".composer .dd .pill");
+  await expect(picker).toContainText("Mimi Auto");
+  await expect(page.getByText("Werewolf 3/3 free this week")).toBeVisible();
+  await picker.click();
+  const menu = page.locator(".dd-menu.dd-with-badges");
+  await expect(menu).toContainText("5/5 free this week");
+  await expect(menu).toContainText("3/3 free this week");
+  await menu.screenshot({path: testInfo.outputPath("weekly-models.png")});
+  online = false;
+  await menu.locator(".dd-item").filter({hasText: "Mimi Wolf"}).click();
+  await expect(picker).toContainText("Check allowance");
+  const box = page.getByPlaceholder(/Ask Mimi/);
+  await box.fill("Check the workbook");
+  await box.press("Enter");
+  await expect(box).toHaveValue("Check the workbook");
+  expect(sent).toHaveLength(0);
+  online = true;
+  await page.locator(".composer-wrap").getByRole("button", {name: "Retry", exact: true}).click();
+  await expect(picker).toContainText("5/5 free this week");
+  await box.press("Enter");
+  await expect.poll(() => sent[0]?.weekly_models).toEqual(["mimi-wolf"]);
 });

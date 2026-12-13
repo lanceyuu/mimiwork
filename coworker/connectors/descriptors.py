@@ -521,6 +521,7 @@ DESCRIPTORS: list[ConnectorDescriptor] = [
         auth="app_password",
         two_way=False,
         logo="email",
+        account_field="address",
         fields=[
             Field("address", "Email address", placeholder="you@gmail.com"),
             Field(

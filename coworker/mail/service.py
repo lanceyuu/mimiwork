@@ -28,6 +28,7 @@ from ..connectors.email_tools import (
     _safe_filename,
     compose_message,
     decode_mime_header,
+    email_profile,
     load_profile,
     send_message,
 )
@@ -271,8 +272,10 @@ class MailService:
         sort_complete: Optional[Callable[[str, str], str]] = None,
         language: Callable[[], str] = lambda: "en",
         downloads: Optional[Path] = None,
+        account: str = "",
     ) -> None:
         self._secrets = secrets
+        self._account_id = account
         self._imap_factory = imap_factory
         self._smtp_factory = smtp_factory
         # The model, as `complete(system, user) -> str`. It raises with a plain reason.
@@ -281,7 +284,7 @@ class MailService:
         # asked about every new conversation. `language` is the app's, for the summaries.
         self._sort_complete = sort_complete
         self._language = language
-        self._conn = MailConnection(secrets, imap_factory=imap_factory)
+        self._conn = MailConnection(secrets, account=account, imap_factory=imap_factory)
         self._store = MailStore(path)
         self._sync = MailSync(self._conn, self._store, then=self._after_sync)
         # Messages a pass could not download ahead of time, so it does not ask for them
@@ -296,7 +299,7 @@ class MailService:
         self._sending_lock = threading.Lock()
 
     def _account(self) -> str:
-        profile = self._secrets.get("email:default") or {}
+        profile = email_profile(self._secrets, self._account_id)
         return str(profile.get("address") or "") if profile.get("app_password") else ""
 
     # -- lifecycle -------------------------------------------------------------------
@@ -608,7 +611,7 @@ class MailService:
             return
         epoch, rules, drafted = self._store.epoch, self._excluded(), self._store.drafted_for(account)
         recent = time.time() - _AHEAD_DRAFT_SECONDS
-        profile = self._secrets.get("email:default") or {}
+        profile = email_profile(self._secrets, self._account_id)
         done = 0
         for row in self._store.threads(account, INBOX):
             if done >= _AHEAD_DRAFTS:
@@ -1010,7 +1013,7 @@ class MailService:
         noted = self._store.comments(account, row["thread_key"])
         if not row["body"].strip() and not reply_writer.has_something_to_say(noted["comments"], noted["note"]):
             return {"ok": False, "error": "Add a comment or a note first, so Mimi knows what to say."}
-        profile = self._secrets.get("email:default") or {}
+        profile = email_profile(self._secrets, self._account_id)
         try:
             if self._complete is None:
                 raise RuntimeError("No model is set up.")
@@ -1057,7 +1060,7 @@ class MailService:
                     value = reviewed.get(name)
                     if not isinstance(value, str) or row[column] != (value if name == "body" else _one_line(value)):
                         return {"ok": False, "error": "The saved draft changed. Reopen it in Drafts and review it again."}
-            profile, servers, err = load_profile(self._secrets)
+            profile, servers, err = load_profile(self._secrets, self._account_id)
             if err:
                 return {
                     "ok": False,

@@ -169,9 +169,9 @@ export function ModelsTab() {
             knownProviders={knownNames}
             suggested={info?.suggested_models || []}
             curated={settings.models}
-            defaultModel={settings.model}
+            defaultModel={settings.chat_model ?? settings.model}
             labels={settings.model_labels}
-            onChanged={(next) => setSettings((s) => (s ? { ...s, models: next.models, model: next.model } : s))}
+            onChanged={refreshSettings}
           />
         </div>
       ) : (
@@ -233,16 +233,18 @@ function ComposerPickerCard({
         from a provider's card above.
       </p>
       <div className="mlist">
-        {settings.models.map((id) => {
-          const isDefault = id === settings.model;
+        {[...Object.keys(settings.auto_models ?? {}), ...settings.models].map((id) => {
+          const isDefault = id === (settings.chat_model ?? settings.model);
+          const automatic = Boolean(settings.auto_models?.[id]);
           return (
             <div className="mlist-row" key={id}>
               <label className="mlist-main">
                 <input
                   type="checkbox"
                   checked
-                  disabled={isDefault}
-                  title={isDefault ? "The default model is always shown — make another model default first" : "Remove from the picker"}
+                  disabled={isDefault || automatic || id === settings.model}
+                  title={automatic ? "Available with Puppy and Hound" : isDefault || id === settings.model
+                    ? "The default model is always shown — make another model default first" : "Remove from the picker"}
                   onChange={() => removeModel(id).then((r) => r.ok && onChanged())}
                 />
                 <span className="mlist-name" title={id}>

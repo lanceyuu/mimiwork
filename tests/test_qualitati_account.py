@@ -725,3 +725,34 @@ def test_no_buttons_until_the_site_can_finish_the_sign_in_in_the_app(tmp_path, m
     assert client.get("/v1/qualitati/social").json() == {"providers": []}
     out = client.post("/v1/qualitati/social/start", json={"provider": "google"}).json()
     assert out["ok"] is False
+
+
+def test_status_requests_and_keeps_each_weekly_count_separately(secrets, monkeypatch):
+    secrets.put(AUTH_PROFILE, {"username": "shubin", "access_token": "jwt"})
+    secrets.put(PROVIDER_PROFILE, {"api_key": "qt_k"})
+    pools = {
+        "wolf_weekly": {"week": "2026-12-07", "remaining": 4, "limit": 5},
+        "werewolf_weekly": {"week": "2026-12-07", "remaining": 2, "limit": 3},
+    }
+    fake = wire(monkeypatch, {
+        ("GET", "/api/user/profile"): (200, PROFILE_BODY),
+        ("GET", "/api/llm/v1/models"): (200, {**pools, "data": [
+            {"id": "mimi-puppy", "free_daily_cap": 500, "free_daily_remaining": 0},
+        ]}),
+    })
+    tier = QualitatiClient(secrets).status()["free_tier"]
+    assert all(tier[key] == value for key, value in pools.items())
+    assert fake.calls[-1][2]["headers"] == {"X-API-Key": "qt_k", "X-Mimi-Weekly-Counts": "1"}
+
+
+@pytest.mark.parametrize("offer", [
+    None, {"remaining": 1}, {"week": "bad", "remaining": 1},
+    {"week": "2026-12-07", "remaining": True}, {"week": "2026-12-07", "remaining": 6, "limit": 5},
+])
+def test_an_invalid_weekly_offer_cannot_be_mistaken_for_a_paid_tier(secrets, monkeypatch, offer):
+    wire(monkeypatch, {
+        ("GET", "/api/llm/v1/models"): (200, {"wolf_weekly": offer, "data": [
+            {"id": "mimi-puppy", "free_daily_cap": 500, "free_daily_remaining": 0},
+        ]}),
+    })
+    assert QualitatiClient(secrets)._free_tier({}) is None

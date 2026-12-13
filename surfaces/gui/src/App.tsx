@@ -63,6 +63,7 @@ import { InboxItemCard } from "./components/InboxItemCard";
 import { isTauri, platformOS, startWindowDrag } from "./tauri";
 import { Icon } from "./components/Icon";
 import { nextPose } from "./mimiPose";
+import { weeklyRequest } from "./mimiAllowance";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingBlock, Transcript } from "./components/Transcript";
 import { Composer, type ComposerDraft } from "./components/Composer";
@@ -269,6 +270,17 @@ export function App() {
       window.removeEventListener("focus", refreshFreeTier);
     };
   }, [accountSite, model, refreshFreeTier]);
+  // Retire last week's count at rollover even when the minute poll is still pending.
+  const weeklyReset = freeTier?.werewolf_weekly?.resets_at;
+  useEffect(() => {
+    const delay = Date.parse(weeklyReset ?? "") - Date.now();
+    if (!(delay > 0) || delay > 7 * 86400_000) return;
+    const timer = setTimeout(() => {
+      setAllowance({});
+      refreshFreeTier();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [weeklyReset, refreshFreeTier]);
   // When the in-flight turn began (ms) — the waiting line counts up from it, so a long
   // tool step reads as "still going, 3m in" rather than "hung?" (owner report 2026-09-04).
   const [runningSince, setRunningSince] = useState<number | null>(null);
@@ -315,6 +327,7 @@ export function App() {
   // Which app the Apps surface opens on (sidebar row click); same lifetime rule as above.
   const [appsOpenId, setAppsOpenId] = useState<string | null>(null);
   // Which agent system the Agents surface opens on; same lifetime rule as above.
+  const [connectorOpenId, setConnectorOpenId] = useState<string | null>(null);
   const [agentsOpenId, setAgentsOpenId] = useState<string | null>(null);
   const [gateCreate, setGateCreate] = useState(false);
   // Which Settings section the full-page Settings surface opens on (§ Settings-as-page).
@@ -361,6 +374,7 @@ export function App() {
     if (surface !== "scheduled") setScheduledOpenId(null);
     if (surface !== "apps") setAppsOpenId(null);
     if (surface !== "agents") setAgentsOpenId(null);
+    if (surface !== "integrations") setConnectorOpenId(null);
   }, [surface]);
   // The persona whose detail page is showing (surface === "persona"); empty falls back to the
   // active session's persona. Phase 5 wires the grouped-nav gear + "Manage personas…" entry points.
@@ -509,6 +523,16 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // A pending composer prefill (text + attachments) pushed from the session start panel.
   const [composerPrefill, setComposerPrefill] = useState<{ text: string; attachments?: Attachment[]; nonce: number }>();
+  // The nonce must never go backwards: the composer ignores a nonce it has already applied,
+  // and the prefill state is cleared once consumed — so deriving the next nonce from the
+  // state restarted at 1 and the SECOND starter card silently did nothing.
+  const prefillNonce = useRef(0);
+  const prefillComposer = (text: string, attachments?: Attachment[]) =>
+    setComposerPrefill({ text, attachments, nonce: ++prefillNonce.current });
+  // A problem the user has to know about but that belongs to no page they are on (a
+  // sidebar drag, a background step of setup). It stays until dismissed: a native
+  // alert() blocked the whole window and carried the server's own wording.
+  const [appNotice, setAppNotice] = useState("");
   const [composerDrafts] = useState(() => new Map<string, ComposerDraft>());
 
   // Persona metadata drives workspace behavior by FAMILY, not by hardcoded id (so a DevOps/SecOps
@@ -619,9 +643,6 @@ export function App() {
   const pendingPromptRef = useRef<
     { sessionId: string; text: string; skill?: string; model?: string; mode?: string; attachments?: Attachment[] } | null
   >(null);
-  // The mode a build request just sent in onOpen. The socket's `ready` was written before
-  // the server read that set_mode, so its stale mode must not overwrite the composer.
-  const requestedModeRef = useRef<string | null>(null);
   // Bumped to rebuild the session socket without a session change (folder adoption).
   const [socketKey, setSocketKey] = useState(0);
 
@@ -630,6 +651,34 @@ export function App() {
     getSessions().then(setSessions).catch(() => setSessions([]));
     getProjects().then(setProjects).catch(() => setProjects([]));
   }, []);
+
+  const awaitingFirstModel = useRef<string | null>(null);
+  useEffect(() => {
+    awaitingFirstModel.current = !modelReady && !items.length && !running ? sessionId : null;
+  }, [modelReady, items.length, running, sessionId]);
+
+  const loadSettings = useCallback(() =>
+    getSettings()
+      .then((s) => {
+        if (s.language) setLang(s.language as Lang);
+        if (s.time_saved) setTimeSavedTotal(s.time_saved as TimeSaved);
+        setModels(s.models || []);
+        setAutoModels(s.auto_models || {});
+        setModelLabels(s.model_labels || {});
+        setModelContextWindows(s.model_context_windows || {});
+        setContextBar(s.context_bar === true);
+        // A blank conversation can predate the first sign-in. Its socket still
+        // points at the unconfigured provider until the next session is opened.
+        if (s.model_ready && s.chat_model && awaitingFirstModel.current === visit.current.id && !visit.current.firstTurn) {
+          awaitingFirstModel.current = null;
+          setModel(s.chat_model);
+          sessionRef.current?.setModel(s.chat_model);
+          refreshFreeTier();
+        }
+        setModelReady(s.model_ready);
+        if (s.surfaces) setSurfaces(s.surfaces);
+      })
+      .catch(() => {}), [refreshFreeTier]);
 
   // initial: adopt the server's seed workspace if any, else force the gate.
   // Retry health for a while: the desktop shell starts its sidecar in parallel, so the
@@ -761,34 +810,30 @@ export function App() {
     return () => clearTimeout(t);
   }, [uiReady, booting]);
 
-  const loadSettings = () =>
-    getSettings()
-      .then((s) => {
-        if (s.language) setLang(s.language as Lang);
-        if (s.time_saved) setTimeSavedTotal(s.time_saved as TimeSaved);
-        setModels(s.models || []);
-        setAutoModels(s.auto_models || {});
-        setModelLabels(s.model_labels || {});
-        setModelContextWindows(s.model_context_windows || {});
-        setContextBar(s.context_bar === true);
-        setModelReady(s.model_ready);
-        if (s.surfaces) setSurfaces(s.surfaces);
-      })
-      .catch(() => {});
-
   // Open Settings → Configure Models (from the composer's "No model connected" chip).
   const openModelSetup = () => openSettings("models");
 
   // Leaving the Settings page: pick up any model/surface changes for the composer (the modal used to
   // do this on close).
   useEffect(() => {
-    if (surface !== "settings") loadSettings();
-  }, [surface]);
+    if (surface === "settings") return;
+    loadSettings();
+  }, [surface, loadSettings]);
+  useEffect(() => {
+    // A sign-out and sign-in on the same site can change the account without
+    // changing the selected model. Retire the previous account's balance too.
+    if (surface !== "settings" && !onboarding) return;
+    return () => {
+      setAllowance({});
+      setAccountCredits(null);
+      refreshFreeTier();
+    };
+  }, [surface, onboarding, refreshFreeTier]);
 
   useEffect(() => {
     refreshSessions();
     loadSettings(); // selectable models + which session surfaces are visible
-  }, [refreshSessions]);
+  }, [refreshSessions, loadSettings]);
 
   // Poll the session list so the attention/liveness badges stay live and sessions created
   // out-of-band (unattended work, messaging, automations) appear without a manual refresh.
@@ -862,8 +907,41 @@ export function App() {
           if (ev.type === "ready") {
             setControlSession(sessionId);
             if (d.model) setModel(d.model);
-            if (d.mode && !requestedModeRef.current) setMode(d.mode);
-            requestedModeRef.current = null;
+            if (d.mode) setMode(d.mode);
+            // Wait for the session's actual model before sending Mail questions,
+            // app work and other prompts opened directly in a new conversation.
+            const req = pendingPromptRef.current;
+            if (req?.sessionId === sessionId && sessionRef.current === session) {
+              pendingPromptRef.current = null;
+              const selected = req.model || d.model || "";
+              if (req.model) {
+                setModel(req.model);
+                session.setModel(req.model);
+              }
+              if (req.mode) {
+                setMode(req.mode);
+                session.setMode(req.mode);
+              }
+              const shown = req.skill ? `/${req.skill} ${req.text}` : req.text;
+              const dispatch = (tier?: QualitatiStatus["free_tier"]) => {
+                if (visit.current.id !== sessionId || sessionRef.current !== session) return;
+                const scheduled = sessionId.startsWith("__run__");
+                const offer = weeklyRequest(scheduled ? "" : selected, tier);
+                if (!offer) {
+                  prefillComposer(shown, req.attachments);
+                  setAppNotice("Check the free allowance before sending.");
+                  return;
+                }
+                visit.current.firstTurn ??= shown;
+                setItems((prev) => [...prev, { kind: "user", text: shown, attachments: req.attachments, ts: Date.now() / 1000 }]);
+                session.userMessage(req.text, req.attachments, scheduled ? req.model : selected || undefined,
+                  req.skill, false, offer.week, offer.models);
+              };
+              const site = siteOfModel(selected);
+              if (site && !sessionId.startsWith("__run__")) {
+                void qualitatiStatus(site).then((st) => dispatch(st.free_tier), () => dispatch());
+              } else dispatch();
+            }
             if (d.command_trust?.required) setWorkspaceTrustRequest(d.command_trust);
             if (d.workspace) setWorkspace((cur) => cur || d.workspace);
           }
@@ -1130,27 +1208,6 @@ export function App() {
       onOpen: () => {
         if (visit.current.id !== sessionId) return;
         setConnected(true);
-        // Auto-send the task prompt once a "Run now" session connects — or an app
-        // build/improve request, which rides under the mimi-apps skill.
-        const req = pendingPromptRef.current;
-        if (req?.sessionId === sessionId && sessionRef.current === session) {
-          pendingPromptRef.current = null;
-          // A build request names its model and permission level; bind them before the
-          // first message so the whole conversation runs under them.
-          if (req.model) {
-            setModel(req.model);
-            sessionRef.current?.setModel(req.model);
-          }
-          if (req.mode) {
-            requestedModeRef.current = req.mode;
-            setMode(req.mode);
-            sessionRef.current?.setMode(req.mode);
-          }
-          const shown = req.skill ? `/${req.skill} ${req.text}` : req.text;
-          visit.current.firstTurn ??= shown;
-          setItems((prev) => [...prev, { kind: "user", text: shown, attachments: req.attachments, ts: Date.now() / 1000 }]);
-          sessionRef.current?.userMessage(req.text, req.attachments, req.model, req.skill);
-        }
       },
       onClose: () => { setControlSession(""); setConnected(false); missedEvents = true; },
     });
@@ -1259,17 +1316,21 @@ export function App() {
     return () => { active = false; clearInterval(t); };
   }, [surface, sessionId, browserRefreshKey, markUnattended]);
 
-  const send = (text: string, attachments?: Attachment[], skill?: string, autoCredits = false) => {
+  const send = (text: string, attachments?: Attachment[], skill?: string, autoCredits = false, selected = model) => {
+    const offer = weeklyRequest(running ? "" : selected, siteOfModel(selected) === allowance.site ? freeTier : null);
+    if (!offer) {
+      setAppNotice("Check the free allowance before sending.");
+      refreshFreeTier();
+      return;
+    }
     // Force-run shows exactly what the user typed: "/name rest". Must match the server's
     // `display` sidecar formula so the turn_start dedupe recognizes the local echo.
     const shown = skill ? `/${skill}${text ? ` ${text}` : ""}` : text;
     visit.current.firstTurn ??= shown;
     setItems((p) => [...p, { kind: "user", text: shown, attachments, ts: Date.now() / 1000 }]);
     // The visible model rides along with the message (single source of truth per turn).
-    const weekly = freeTier?.werewolf_weekly;
-    const weeklyWeek = !running && weekly?.remaining === 1 && /^qualitati(_cn)?:mimi-(auto|werewolf)$/.test(model)
-      ? weekly.week : undefined;
-    sessionRef.current?.userMessage(text, attachments, model, skill, autoCredits, weeklyWeek);
+    sessionRef.current?.userMessage(text, attachments, selected, skill, autoCredits, offer.week, offer.models,
+      running && /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(selected));
     followLatest(); // sending always re-engages stream-following, wherever the user had scrolled
   };
 
@@ -1365,12 +1426,6 @@ export function App() {
     dropSessionInbox("question");
     sessionRef.current?.respondQuestion(answer);
   };
-  // The nonce must never go backwards: the composer ignores a nonce it has already applied,
-  // and the prefill state is cleared once consumed — so deriving the next nonce from the
-  // state restarted at 1 and the SECOND starter card silently did nothing.
-  const prefillNonce = useRef(0);
-  const prefillComposer = (text: string, attachments?: Attachment[]) =>
-    setComposerPrefill({ text, attachments, nonce: ++prefillNonce.current });
   const interrupt = (force = false) => {
     const session = sessionRef.current;
     if (!session) return;
@@ -1382,9 +1437,14 @@ export function App() {
     });
   };
   const retry = () => {
-    // Optimistic running: turn_start confirms; a rejected retry still ends in turn_done.
+    const offer = weeklyRequest(model, freeTier);
+    if (!offer) {
+      setAppNotice("Check the free allowance before sending.");
+      refreshFreeTier();
+      return;
+    }
     setRunning(true);
-    sessionRef.current?.retry();
+    sessionRef.current?.retry(model, model.endsWith(":mimi-auto") ? undefined : offer.week);
   };
   const changeMode = (m: string) => {
     setMode(m);
@@ -1426,10 +1486,6 @@ export function App() {
   // UX-026: 5s top-right toast when a SCHEDULED automation run starts (never for
   // manual Run-now — the user is already watching). Rides the app-wide /ws/events
   // stream; View run opens the run's live session.
-  // A problem the user has to know about but that belongs to no page they are on (a
-  // sidebar drag, a background step of setup). It stays until dismissed: a native
-  // alert() blocked the whole window and carried the server's own wording.
-  const [appNotice, setAppNotice] = useState("");
   const [runToast, setRunToast] = useState<{
     kind: "started" | "finished"; title: string; sessionId: string; workspace: string; agent: string; time: string;
   } | null>(null);
@@ -1703,7 +1759,7 @@ export function App() {
       setSurface("session");
       if (opts?.model && !running) changeModel(opts.model);
       if (opts?.mode) changeMode(opts.mode);
-      send(text, undefined, "mimi-apps");
+      send(text, undefined, "mimi-apps", false, running ? model : opts?.model);
       return;
     }
     pendingPromptRef.current = {
@@ -2020,7 +2076,7 @@ export function App() {
           }}
         />
       ) : surface === "integrations" ? (
-        <IntegrationsView />
+        <IntegrationsView initialConnector={connectorOpenId} />
       ) : surface === "settings" ? (
         <SettingsView
           key={settingsTab}
@@ -2047,7 +2103,10 @@ export function App() {
         <InboxView onOpenSession={openSessionFromInbox} />
       ) : surface === "mail" ? (
         <MailView
-          onOpenConnectors={() => setSurface("integrations")}
+          onOpenConnectors={() => {
+            setConnectorOpenId("email");
+            setSurface("integrations");
+          }}
           onAsk={(text, attachments) => {
             // A question asked in Mail is answered in a chat of its own, sent as it opens.
             pendingPromptRef.current = { sessionId: startNewSession("cowork"), text, attachments };
@@ -2348,7 +2407,8 @@ export function App() {
               onModeChange={changeMode}
               onModelChange={changeModel}
               freeTier={freeTier}
-              accountCredits={accountCredits}
+              onRefreshAllowance={refreshFreeTier}
+              accountCredits={allowance.site === accountSite ? accountCredits : null}
               sessionId={sessionId}
               workspace={needsWorkspace(agent) ? workspace || "" : undefined}
               folderLabel={isProjectScoped(personaOf(agent)) && workspace ? baseName(workspace) : undefined}

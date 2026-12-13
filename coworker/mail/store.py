@@ -579,8 +579,7 @@ class MailStore:
 
     # -- forgetting ------------------------------------------------------------------
     def forget_others(self, account: str) -> None:
-        """Drop every other mailbox's mail, comments and drafts: only one is connected
-        at a time."""
+        """One cache belongs to one mailbox. Clear stale legacy rows on a change of identity."""
         with self._lock, self._conn:
             changed = sum(
                 self._conn.execute(f"DELETE FROM {table} WHERE account != ?", (account,)).rowcount

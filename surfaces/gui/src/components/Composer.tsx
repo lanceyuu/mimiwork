@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "../i18n";
 import type { Attachment, SessionUsage } from "../types";
 import { isPdfFile, readFile } from "../attach";
@@ -17,6 +17,7 @@ import {
 } from "../api";
 import { formatTokens, totalTokens } from "../usage";
 import { formatSaved, worthShowing, type TimeSaved } from "../timesaved";
+import { weeklyAllowance, weeklyLabel } from "../mimiAllowance";
 import { Dropdown, type Option } from "./Dropdown";
 import { Icon } from "./Icon";
 import { Toggle } from "./Toggle";
@@ -143,10 +144,10 @@ interface Props {
   onForceStop?: () => void;
   onModeChange: (mode: string) => void;
   onModelChange: (model: string) => void;
-  // Puppy and Hound's shared free requests today; the banner below the approvals warns
-  // at 10 % left and offers Mimi Wolf when it is spent.
+  // Puppy and Hound share a daily limit. The weekly task counts belong to this site.
   accountCredits?: number | null;
   freeTier?: QualitatiStatus["free_tier"];
+  onRefreshAllowance?: () => void;
   // When set (Code/Cowork), the Mode menu is shown. The folder/roots + branch controls left the
   // composer for the Session settings drawer (§22) — folder access is standing session config.
   workspace?: string;
@@ -571,18 +572,27 @@ function SessionComposer(props: Props) {
 
   const needsModel = props.modelReady === false;
   const autoChoices = props.autoModels?.[props.model];
-  const weekly = props.freeTier?.werewolf_weekly;
-  const manualWerewolf = /^qualitati(_cn)?:mimi-werewolf$/.test(props.model);
-  const weeklyAvailable = weekly?.remaining === 1 &&
-    (manualWerewolf || autoChoices?.some((id) => id.endsWith(":mimi-werewolf")));
-  const offersPaid = (tiers: string[]) => tiers.some((id) => /:mimi-(wolf|werewolf)$/.test(id));
+  const manualWeekly = /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(props.model);
+  const weekly = weeklyAllowance(props.model, props.freeTier);
+  const autoWeekly = autoChoices?.filter((id) => weeklyAllowance(id, props.freeTier));
+  const offersPaid = autoChoices?.some((id) => /:mimi-(wolf|werewolf)$/.test(id));
+  // Without a catalogue, a manual weekly selection would become an ordinary
+  // paid request. Leave the draft intact until we know which label applies.
+  const waitForAllowance = manualWeekly && !props.freeTier && !props.running && !needsModel;
   // This checkbox belongs to one send. Keep it out of saved drafts, and
   // consume it synchronously so even a second Enter cannot reuse consent.
-  const creditPermission = useRef<HTMLInputElement>(null);
+  const creditPermission = useRef<HTMLInputElement | null>(null);
+  const [paidModel, setPaidModel] = useState("");
+  // The keyed checkbox is replaced on a model change and removed during a turn.
+  const bindCreditPermission = useCallback((input: HTMLInputElement | null) => {
+    creditPermission.current = input;
+    if (!input) setPaidModel("");
+  }, []);
   const sendDraft = (body: string, ...skill: [string?]) => {
     const box = creditPermission.current;
     if (box?.checked && box.value === props.model && !props.running) {
       box.checked = false;
+      setPaidModel("");
       props.onSend(body, attachments, skill[0], true);
     } else {
       props.onSend(body, attachments, ...skill);
@@ -641,7 +651,7 @@ function SessionComposer(props: Props) {
   const onForceStop = props.stopping && forceReady ? props.onForceStop : undefined;
 
   const submit = () => {
-    if (!props.connected || props.stopping || props.tourActive) return;
+    if (!props.connected || props.stopping || props.tourActive || waitForAllowance) return;
     // While a popup is open the draft is a query, not a message — never send it.
     if (slashQuery !== null || mentionQuery !== null) return;
     // "/name …" that isn't a skill: an app command runs, a saved command expands.
@@ -814,16 +824,37 @@ function SessionComposer(props: Props) {
   const modelsLoaded = !!(props.models && props.models.length);
   const modelOptions: Option[] = Array.from(
     new Set([...Object.keys(props.autoModels || {}), props.model, ...(props.models || [])]),
-  ).map((m) => ({
-    value: m,
-    label: props.modelLabels?.[m] || shortModel(m),
-    description: weekly?.remaining === 1 && m.split(":")[0] === props.model.split(":")[0] &&
-      (m.endsWith(":mimi-werewolf") || props.autoModels?.[m]?.some((id) => id.endsWith(":mimi-werewolf")))
-      ? t("One free Werewolf task available this week.")
-      : props.autoModels?.[m]
-      ? offersPaid(props.autoModels[m]) ? t("Uses Puppy or Hound by default and when paid credits run out.") : t("Mimi Puppy and Mimi Hound")
-      : undefined,
-  }));
+  ).map((m): Option => {
+    const mimi = /^(qualitati|qualitati_cn):mimi-(auto|puppy|hound|wolf|werewolf)$/.exec(m);
+    if (!mimi) return { value: m, label: props.modelLabels?.[m] || shortModel(m) };
+    const [, provider, name] = mimi;
+    // The global account is also the default while a third-party model is selected.
+    const activeProvider = props.model.startsWith("qualitati_cn:") ? "qualitati_cn" : "qualitati";
+    const tier = provider === activeProvider ? props.freeTier : null;
+    const label = `Mimi ${name[0].toUpperCase()}${name.slice(1)}${provider === "qualitati_cn" ? " (质见中国)" : ""}`;
+    if (name === "auto") {
+      const paid = paidModel === m;
+      return {
+        value: m, label,
+        badge: paid ? { text: t("May use credits"), tone: "paid" } : { text: t("Free by default"), tone: "free" },
+        description: t("Chooses a model within your free allowances unless you allow credits."),
+      };
+    }
+    if (name === "puppy" || name === "hound") {
+      const shared = name === "puppy" ? t("shared with Mimi Hound") : t("shared with Mimi Puppy");
+      return {
+        value: m, label,
+        badge: tier?.remaining === 0 ? { text: t("Daily limit reached") } : { text: t("Daily free allowance"), tone: "free" },
+        description: tier && tier.remaining > 0 ? `${tier.remaining} ${t("free requests left today")}, ${shared}` : undefined,
+      };
+    }
+    const allowance = weeklyAllowance(m, tier);
+    return {
+      value: m, label,
+      badge: { text: weeklyLabel(m, tier, t), tone: !tier ? undefined : allowance?.remaining ? "free" : "paid" },
+      description: name === "wolf" ? t("Detailed analysis") : t("Complex tasks with several steps"),
+    };
+  });
 
   const iconBtn =
     "w-7 h-7 grid place-items-center rounded-md text-muted hover:text-ink hover:bg-paper shrink-0";
@@ -842,7 +873,7 @@ function SessionComposer(props: Props) {
     <div className="composer-wrap px-6 pb-5 pt-4">
       {props.approvalSlot}
 
-      <FreeTierBanner model={props.model} autoChoices={autoChoices} freeTier={props.freeTier} accountCredits={props.accountCredits} onModelChange={props.onModelChange} />
+      <FreeTierBanner model={props.model} choices={autoChoices ?? props.models} freeTier={props.freeTier} accountCredits={props.accountCredits} onModelChange={props.onModelChange} />
 
       {waitsForTurn && (
         <div className="max-w-3xl mx-auto mb-1.5 px-1 text-[12px] text-muted" data-testid="steer-waits" role="status">
@@ -1145,12 +1176,12 @@ function SessionComposer(props: Props) {
             <button
               className={
                 "w-7 h-7 rounded-full grid place-items-center shrink-0 transition-colors " +
-                (hasContent && props.connected && !dictation?.recording && !dictationBusy
+                (hasContent && props.connected && !waitForAllowance && !dictation?.recording && !dictationBusy
                   ? "bg-accent text-white hover:brightness-105"
                   : "bg-paper border border-line text-faint")
               }
               onClick={submit}
-              disabled={!props.connected || !!dictation?.recording || !!dictationBusy}
+              disabled={!props.connected || waitForAllowance || !!dictation?.recording || !!dictationBusy}
               title={needsModel ? "Connect a model to send" : undefined}
               aria-label="Send"
             >
@@ -1161,24 +1192,38 @@ function SessionComposer(props: Props) {
           )}
         </div>
       </div>
-      {(manualWerewolf || (autoChoices && offersPaid(autoChoices))) && !props.running && props.connected && (
+      {(manualWeekly || offersPaid) && !props.running && !needsModel && props.connected && (
         <div className="max-w-3xl mx-auto flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pt-2 text-[12px] text-muted">
-          {weeklyAvailable && (
-            <span title={t("Text and tools only. Hound can continue within the daily allowance.")}>
-              {t("One free Werewolf task available this week.")}{" "}
+          {waitForAllowance && (
+            <span role="status">
+              {t("Check the free allowance before sending.")}{" "}
+              <button type="button" className="text-accent hover:underline" onClick={props.onRefreshAllowance}>
+                {t("Retry")}
+              </button>
+            </span>
+          )}
+          {weekly && weekly.remaining > 0 && (
+            <span>
+              {t("Text and tools only. Hound can continue within the daily allowance.")}{" "}
               {t("Up to {calls} model calls in {minutes} min. Cost limit applies.")
                 .replace("{calls}", String(weekly.max_calls)).replace("{minutes}", String(weekly.max_minutes))}
             </span>
           )}
-          {manualWerewolf && !weeklyAvailable && <span>{t("Mimi Werewolf uses account credits.")}</span>}
-          {weekly?.remaining === 0 && (manualWerewolf || autoChoices?.some((id) => id.endsWith(":mimi-werewolf"))) && (
-            <span>{t("Free Werewolf task resets Monday at 00:00 UTC.")}</span>
+          {manualWeekly && props.freeTier && !weekly?.remaining && (
+            <span>{props.model.endsWith(":mimi-wolf") ? t("Mimi Wolf uses account credits.") : t("Mimi Werewolf uses account credits.")}</span>
           )}
-          {autoChoices && <label className="inline-flex items-center gap-1.5 cursor-pointer">
-            <input key={props.model} ref={creditPermission} type="checkbox" value={props.model} />
+          {weekly?.remaining === 0 && <span>{t("Free tasks reset Monday at 00:00 UTC.")}</span>}
+          {autoWeekly?.map((id) => (
+            <span key={id} className="tabular-nums" title={t("Free tasks reset Monday at 00:00 UTC.")}>
+              {id.endsWith(":mimi-wolf") ? "Wolf" : "Werewolf"}{" "}
+              {weeklyLabel(id, props.freeTier, t, true)}
+            </span>
+          ))}
+          {offersPaid && <label className="inline-flex items-center gap-1.5 cursor-pointer" title={t("Several steps may use credits.")}>
+            <input key={props.model} ref={bindCreditPermission} type="checkbox" value={props.model}
+              onChange={(e) => setPaidModel(e.currentTarget.checked ? props.model : "")} />
             {t("Allow paid models for this message")}
           </label>}
-          {autoChoices && <span className="text-faint">{t("Several steps may use credits.")}</span>}
         </div>
       )}
       {/* One quiet status line under the box, the way Claude Code keeps it: folder and
@@ -1195,6 +1240,9 @@ function SessionComposer(props: Props) {
           )}
           {props.branch && <span className="truncate">⎇ {props.branch}</span>}
           <FreeTierChip model={props.model} freeTier={props.freeTier} accountCredits={props.accountCredits} />
+          {(manualWeekly || offersPaid) && typeof props.accountCredits === "number" && (
+            <span className="tabular-nums truncate">{t("Account credits")}: {props.accountCredits}</span>
+          )}
           <span className="ml-auto" />
             {!dictation?.recording && worthShowing(props.timeSaved) && (
               <span
@@ -1509,55 +1557,55 @@ function AttachChip({ a, onRemove }: { a: Attachment; onRemove: () => void }) {
 }
 
 
-/** Keep the daily balance visible so users can plan before it runs low.
- *  Amber at the last 10 %, red with a one-click switch to Mimi Wolf when spent. Shown
- *  while Puppy or Hound is selected — both are free since 2026-09-08 and share one daily
- *  allowance; the paid tiers are never rate-capped here. */
+/** The daily limit need not exhaust the two independent weekly allowances. */
 function FreeTierBanner({
   model,
-  autoChoices,
+  choices,
   freeTier,
   accountCredits,
   onModelChange,
 }: {
   model: string;
-  autoChoices?: string[];
+  choices?: string[];
   accountCredits?: number | null;
-  freeTier?: { cap: number; remaining: number; resets_at: string } | null;
+  freeTier?: QualitatiStatus["free_tier"];
   onModelChange: (model: string) => void;
 }) {
   const t = useT();
-  const which = /mimi-hound$/.test(model || "") ? "hound" : /mimi-puppy$/.test(model || "") ? "puppy" : null;
-  if (!freeTier || (!which && !autoChoices)) return null;
-  const { remaining, resets_at } = freeTier;
+  if (!freeTier || freeTier.remaining > 0 || !/^qualitati(_cn)?:mimi-(puppy|hound|auto)$/.test(model)) return null;
+  const { resets_at } = freeTier;
   const at = (() => {
     const d = new Date(resets_at);
     return isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   })();
   const wolf = model.replace(/mimi-(puppy|hound|auto)$/, "mimi-wolf");
-  const canSwitch = !autoChoices || autoChoices.includes(wolf);
-  if (remaining > 0) return null;
-  {
-    return (
-      <div
-        data-testid="free-tier-banner"
-        role="alert"
-        className="max-w-3xl mx-auto mb-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 text-[12.5px] text-red-800"
-      >
-        <span className="flex-1">
-          {t("Today's free allowance for Mimi Puppy and Mimi Hound is used up")}
-          {at ? ` · ${t("resets at")} ${at}` : ""}
-          <span className="block text-[11.5px] mt-0.5">
-            {canSwitch && t("Mimi Wolf uses account credits.")}
-            {typeof accountCredits === "number" ? ` ${t("Account credits")}: ${accountCredits}.` : ""}
-          </span>
+  const werewolf = wolf.replace(/mimi-wolf$/, "mimi-werewolf");
+  const canUseWolf = !choices || choices.includes(wolf);
+  // Prefer a free task to a paid switch, respecting the models enabled for this account.
+  const suggestWerewolf = choices?.includes(werewolf) && freeTier.werewolf_weekly?.remaining &&
+    !(canUseWolf && freeTier.wolf_weekly?.remaining);
+  const target = suggestWerewolf ? werewolf : canUseWolf ? wolf : null;
+  return (
+    <div
+      data-testid="free-tier-banner"
+      role="alert"
+      className="max-w-3xl mx-auto mb-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 text-[12.5px] text-red-800"
+    >
+      <span className="flex-1">
+        {t("Today's free allowance for Mimi Puppy and Mimi Hound is used up")}
+        {at ? `, ${t("resets at")} ${at}` : ""}
+        <span className="block text-[11.5px] mt-0.5">
+          {target && (weeklyAllowance(target, freeTier)?.remaining
+            ? `${suggestWerewolf ? "Mimi Werewolf" : "Mimi Wolf"} ${weeklyLabel(target, freeTier, t)}.`
+            : t("Mimi Wolf uses account credits."))}
+          {typeof accountCredits === "number" ? ` ${t("Account credits")}: ${accountCredits}.` : ""}
         </span>
-        {canSwitch && <button className="btn sm shrink-0" data-testid="free-tier-switch" onClick={() => onModelChange(wolf)}>
-          {t("Switch to Mimi Wolf")}
-        </button>}
-      </div>
-    );
-  }
+      </span>
+      {target && <button className="btn sm shrink-0" data-testid="free-tier-switch" onClick={() => onModelChange(target)}>
+        {suggestWerewolf ? t("Switch to Mimi Werewolf") : t("Switch to Mimi Wolf")}
+      </button>}
+    </div>
+  );
 }
 
 /** The everyday free-tier line lives on the status line under the box (the two-line box
@@ -1572,8 +1620,7 @@ function FreeTierChip({
   freeTier?: { cap: number; remaining: number; resets_at: string } | null;
 }) {
   const t = useT();
-  const which = /^(qualitati|qualitati_cn):mimi-auto$/.test(model) ? "auto"
-    : /mimi-hound$/.test(model || "") ? "hound" : /mimi-puppy$/.test(model || "") ? "puppy" : null;
+  const which = /^qualitati(?:_cn)?:mimi-(auto|puppy|hound)$/.exec(model)?.[1];
   if (!freeTier || !which || freeTier.remaining <= 0) return null;
   const { cap, remaining, resets_at } = freeTier;
   const isLow = remaining <= Math.max(10, Math.round(cap * 0.1));
@@ -1581,7 +1628,7 @@ function FreeTierChip({
   const at = isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const detail =
     `${t("daily limit")}: ${cap}, ${which === "auto" ? t("Mimi Puppy and Mimi Hound") : which === "hound" ? t("shared with Mimi Puppy") : t("shared with Mimi Hound")}` +
-    (at ? ` · ${t("resets at")} ${at}` : "") +
+    (at ? `, ${t("resets at")} ${at}` : "") +
     `\n${t("One task can use several requests.")}` +
     (typeof accountCredits === "number" ? ` ${t("Account credits")}: ${accountCredits}.` : "");
   return (
@@ -1591,7 +1638,7 @@ function FreeTierChip({
       title={detail}
       className={"tabular-nums truncate min-w-0" + (isLow ? " text-warnInk" : "")}
     >
-      {which === "auto" ? "Mimi Auto" : which === "hound" ? t("Mimi Hound") : t("Mimi Puppy")}: {remaining} {t("free requests left today")}
+      {which === "auto" ? t("Mimi Puppy and Mimi Hound") : which === "hound" ? t("Mimi Hound") : t("Mimi Puppy")}: {remaining} {t("free requests left today")}
     </span>
   );
 }

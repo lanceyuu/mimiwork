@@ -1,4 +1,4 @@
-"""Chat-only Mimi routing. The picker ID is never a gateway model or an account default."""
+"""Chat-only Mimi routing. Only concrete tiers go to the gateway."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ AUTO_LABELS = {
 }
 FREE = ("mimi-puppy", "mimi-hound")
 PAID = ("mimi-wolf", "mimi-werewolf")
-WEREWOLVES = {s["provider"] + ":mimi-werewolf" for s in SITES.values()}
+WEEKLY_MODELS = {s["provider"] + ":" + tier for s in SITES.values() for tier in PAID}
 _TIERS = FREE + PAID
 
 
@@ -107,15 +107,17 @@ class AutoRoute:
     choices: tuple[str, ...]
     promoted: bool = False
     paid_exhausted: bool = False
-    weekly_task: str = ""
+    weekly_models: tuple[str, ...] = ()
     weekly_exhausted: bool = False
 
     @classmethod
-    def for_turn(cls, selection: str, available: list[str], allow_credits: bool, weekly_task: str = "") -> AutoRoute:
+    def for_turn(
+        cls, selection: str, available: list[str], allow_credits: bool, weekly_models: tuple[str, ...] = (),
+    ) -> AutoRoute:
         prefix = selection.split(":")[0] + ":"
         # Intersect with explicit tiers even when a client supplies a custom model ID.
-        tiers = _TIERS if allow_credits is True else FREE + (("mimi-werewolf",) if weekly_task else ())
-        return cls(tuple(prefix + tier for tier in tiers if prefix + tier in available), weekly_task=weekly_task)
+        tiers = _TIERS if allow_credits is True else FREE + tuple(t for t in PAID if t in weekly_models)
+        return cls(tuple(prefix + tier for tier in tiers if prefix + tier in available), weekly_models=weekly_models)
 
     def initial(self, content: Any) -> tuple[str, str]:
         level, reason = _difficulty(content)
@@ -140,6 +142,10 @@ class AutoRoute:
         return free[-1]
 
     def correction(self, current: str, last: dict[str, Any]) -> tuple[str, str] | None:
+        # A verification pass on a weekly Wolf task cannot also consume a
+        # Werewolf task or change the turn from free to paid.
+        if current.partition(":")[2] in self.weekly_models:
+            return None
         if self.promoted or last.get("role") != "user":
             return None
         reason = _RECOVERY.get(last.get("steering"))

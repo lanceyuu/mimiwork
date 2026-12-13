@@ -118,7 +118,7 @@ def friendly_gateway_error(exc: Exception, *, paid_exhausted: bool = False) -> O
         return None
     code = str(detail.get("code") or "").upper()
     if code == "WEEKLY_TASK_UNAVAILABLE":
-        return "This step is outside the weekly Werewolf allowance. No credits were spent. Try Mimi Hound."
+        return "This step is outside the free weekly allowance. No credits were spent. Try Mimi Hound."
     if code == "FREE_TIER_EXHAUSTED":
         used, cap = detail.get("used"), detail.get("cap")
         count = f" ({used} of {cap} requests)" if isinstance(used, int) and isinstance(cap, int) else ""
@@ -130,8 +130,8 @@ def friendly_gateway_error(exc: Exception, *, paid_exhausted: bool = False) -> O
             )
         return (
             f"Today's free allowance for Mimi Puppy and Mimi Hound is used up{count}. It "
-            f"resets {_local_midnight_utc()}. To keep going now, switch the model to Mimi "
-            "Wolf — it runs on your QualiTaTi credits."
+            f"resets {_local_midnight_utc()}. Check Mimi Wolf and Werewolf in the model menu "
+            "for free weekly tasks. After those run out, choosing either model uses credits."
         )
     if code == "INSUFFICIENT_CREDITS":
         return (

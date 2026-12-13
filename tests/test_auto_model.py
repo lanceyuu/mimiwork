@@ -165,19 +165,23 @@ def _manager(tmp_path, monkeypatch):
     return manager
 
 
-def test_auto_is_a_conversation_choice_only_on_connected_sites_with_both_free_tiers(tmp_path, monkeypatch):
+def test_auto_is_a_chat_default_only_on_connected_sites_with_both_free_tiers(tmp_path, monkeypatch):
     manager = _manager(tmp_path, monkeypatch)
     assert not manager.get_settings()["auto_models"]
     manager.secrets.put("provider:qualitati", {"api_key": "test-key"})
     settings = manager.get_settings()
     assert settings["auto_models"] == {AUTO: TIERS}
     assert AUTO not in settings["models"]
-    assert not manager.set_default_model(AUTO)["ok"]
+    assert manager.set_default_model(AUTO)["ok"]
+    assert manager.get_settings()["chat_model"] == AUTO
+    assert manager.get_engine("new-chat").selected_model == AUTO
+    assert manager.model == PUPPY
     assert not manager.add_model(AUTO)["ok"]
     manager.remove_model(WOLF)
     assert manager.auto_models(AUTO) == [PUPPY, HOUND, WEREWOLF]
-    manager.remove_model(PUPPY)
+    manager.remove_model(HOUND)
     assert manager.auto_models(AUTO) == []
+    assert not manager.set_default_model(AUTO)["ok"]
 
 
 def _send(ws, **kwargs):
@@ -494,7 +498,7 @@ def test_auto_spends_the_weekly_task_only_for_advanced_work_and_uses_one_id_for_
     assert "mimi_weekly_task" not in str(engine.provider.settings[-1])
 
 
-@pytest.mark.parametrize("model", [AUTO, WEREWOLF])
+@pytest.mark.parametrize("model", [AUTO, WOLF, WEREWOLF])
 def test_rejected_weekly_step_moves_to_hound_without_replaying_work_or_billing(tmp_path, model):
     refusal = RuntimeError('Error code: 409 - {"detail": {"code": "WEEKLY_TASK_UNAVAILABLE"}}')
     engine = _engine(tmp_path, tool_turn("read_excerpt", {}), refusal, text_turn("All done"))
@@ -510,7 +514,8 @@ def test_rejected_weekly_step_moves_to_hound_without_replaying_work_or_billing(t
 
     engine.registry.register(read_excerpt)
     events = _events(engine.run("Write a systematic review", weekly_week=WEEK, auto_credits=model == AUTO))
-    assert engine.provider.models == [WEEKLY, WEEKLY, HOUND]
+    weekly = WOLF + "-weekly" if model == WOLF else WEEKLY
+    assert engine.provider.models == [weekly, weekly, HOUND]
     assert reads == [HOUND]
     assert engine.provider.inputs[1] == engine.provider.inputs[2]
     assert engine.provider.settings[-1]["extra_body"] == {"mimi_free_only": True}
@@ -518,19 +523,20 @@ def test_rejected_weekly_step_moves_to_hound_without_replaying_work_or_billing(t
     assert engine.selected_model == model and engine.background_model == HOUND
     assert not engine._weekly_task
     _events(engine.run("Write a systematic review", auto_credits=model == AUTO))
-    assert engine.provider.models[-1] == WEREWOLF
+    assert engine.provider.models[-1] == (WOLF if model == WOLF else WEREWOLF)
     assert "mimi_weekly_task" not in str(engine.provider.settings[-1])
 
 
-def test_retry_of_a_weekly_manual_message_keeps_the_same_task_after_reopening(tmp_path):
+@pytest.mark.parametrize("model", [WOLF, WEREWOLF])
+def test_retry_of_a_weekly_manual_message_keeps_the_same_task_after_reopening(tmp_path, model):
     engine = _engine(tmp_path, RuntimeError("Unknown provider failure"))
-    engine.switch_model(WEREWOLF)
+    engine.switch_model(model)
     _events(engine.run("Review this note", weekly_week=WEEK))
     reopened = _engine(tmp_path)
-    reopened.switch_model(WEREWOLF)
+    reopened.switch_model(model)
     reopened.messages = list(engine.messages)
     _events(reopened.retry())
-    assert reopened.provider.models == [WEEKLY]
+    assert reopened.provider.models == [model + "-weekly"]
     assert reopened.provider.settings == engine.provider.settings
 
 
@@ -548,3 +554,128 @@ def test_the_socket_validates_weekly_requests_and_keeps_them_on_the_selected_sit
             events = _send(ws, model=CN, text="Write a systematic review", weekly_week=WEEK)
             assert events[-1]["type"] == "turn_done"
             assert manager.provider.models == ["qualitati_cn:mimi-werewolf-weekly"]
+
+
+@pytest.mark.parametrize("selection", [AUTO, CN])
+def test_existing_mimi_accounts_start_on_auto_and_can_still_choose_a_fixed_default(tmp_path, monkeypatch, selection):
+    manager = _manager(tmp_path, monkeypatch)
+    provider = selection.partition(":")[0]
+    manager.secrets.put(f"provider:{provider}", {"api_key": "test-key"})
+    manager.model = provider + ":mimi-hound"
+    manager._prefs["default_model"] = manager.model
+    with TestClient(create_app(manager)) as client:
+        assert client.get("/v1/health").json()["model"] == selection
+        with client.websocket_connect("/ws/session/new") as ws:
+            assert ws.receive_json()["data"]["model"] == selection
+            assert _send(ws, model=manager.model)[-1]["type"] == "turn_done"
+        manager._engines.pop("new")
+        assert manager.get_engine("new").selected_model == manager.model
+        assert manager.get_engine("another").selected_model == selection
+        assert manager.set_default_model(manager.model)["chat_model"] == manager.model
+        assert manager.get_engine("fixed").selected_model == manager.model
+        assert manager.set_default_model(selection)["chat_model"] == selection
+        assert manager.get_engine("automatic").selected_model == selection
+        assert manager._mail_reply_model() == provider + ":mimi-hound"
+
+
+@pytest.mark.parametrize(("task", "eligible", "expected"), [
+    ("Check my workbook", ["mimi-wolf", "mimi-werewolf"], WOLF + "-weekly"),
+    ("Check my workbook", ["mimi-werewolf"], HOUND),
+    ("Write a systematic review", ["mimi-wolf"], WOLF + "-weekly"),
+    ("Write a systematic review", ["mimi-wolf", "mimi-werewolf"], WEEKLY),
+    ("Hello", ["mimi-wolf", "mimi-werewolf"], PUPPY),
+])
+def test_auto_uses_only_the_weekly_tiers_with_tasks_remaining(tmp_path, task, eligible, expected):
+    engine = _engine(tmp_path)
+    _events(engine.run(task, weekly_week=WEEK, weekly_models=tuple(eligible)))
+    assert engine.provider.models == [expected]
+    assert "_weekly_models" not in str(engine.provider.inputs)
+    assert ("mimi_weekly_task" in str(engine.provider.settings)) == expected.endswith("-weekly")
+    _events(engine.run("Check my workbook"))
+    assert engine.provider.models[-1] == HOUND
+
+
+def test_a_free_wolf_correction_consumes_only_one_task_and_no_second_allowance(tmp_path):
+    engine = _engine(tmp_path, text_turn("[Missing](artifact:lost.md)"), text_turn("I cannot find it."))
+    _events(engine.run("Check my workbook", weekly_week=WEEK,
+                       weekly_models=("mimi-wolf", "mimi-werewolf"), auto_credits=True))
+    assert engine.provider.models == [WOLF + "-weekly"] * 2
+    assert engine.provider.settings[0]["extra_body"] == engine.provider.settings[1]["extra_body"]
+
+
+def test_a_weekly_offer_for_one_tier_never_labels_a_different_paid_call_free(tmp_path):
+    engine = _engine(tmp_path)
+    events = _events(engine.run("Write a systematic review", weekly_week=WEEK,
+                                weekly_models=("mimi-wolf",), auto_credits=True))
+    assert engine.provider.models == [WEREWOLF]
+    assert "mimi_weekly_task" not in str(engine.provider.settings)
+    assert any("uses credits" in e.data.get("text", "") for e in events)
+
+
+def test_the_socket_rejects_bad_allowance_lists_and_sends_the_selected_weekly_model(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    manager.secrets.put("provider:qualitati", {"api_key": "test-key"})
+    with TestClient(create_app(manager)) as client:
+        with client.websocket_connect("/ws/session/counts") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            for bad in (None, True, [], [[]], ["mimi-hound"], ["mimi-werewolf"], ["mimi-wolf"] * 2):
+                assert _send(ws, model=WOLF, weekly_week=WEEK, weekly_models=bad)[0]["type"] == "input_rejected"
+            assert _send(ws, model=AUTO, weekly_models=["mimi-wolf"])[0]["type"] == "input_rejected"
+            for tier in (AUTO, WOLF):
+                events = _send(ws, model=tier, weekly_week=WEEK, weekly_models=["mimi-wolf"])
+                assert events[-1]["type"] == "turn_done"
+    assert manager.provider.models == [WOLF + "-weekly"] * 2
+    assert manager.provider.settings[0]["extra_body"] != manager.provider.settings[1]["extra_body"]
+
+
+def test_auto_without_weekly_tasks_cannot_let_a_paid_hound_spend_credits(tmp_path):
+    engine = _engine(tmp_path)
+    _events(engine.run("Check the workbook"))
+    assert engine.provider.models == [HOUND]
+    assert engine.provider.settings[0]["extra_body"] == {"mimi_free_only": True}
+
+
+def test_switching_to_wolf_after_an_error_requires_a_fresh_billing_choice(tmp_path):
+    engine = _engine(tmp_path, RuntimeError("Unknown provider failure"))
+    _events(engine.run("Draft a letter"))
+    engine.switch_model(WOLF)
+    denied = _events(engine.retry())
+    assert engine.provider.models == [HOUND]
+    assert any("allowance" in event.data.get("error", "") for event in denied)
+    _events(engine.retry(weekly_week=WEEK))
+    assert engine.provider.models == [HOUND, WOLF + "-weekly"]
+
+
+def test_a_late_follow_up_cannot_start_a_new_paid_wolf_turn(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    manager.secrets.put("provider:qualitati", {"api_key": "test-key"})
+    with TestClient(create_app(manager)) as client:
+        with client.websocket_connect("/ws/session/late") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            assert _send(ws, model=WOLF, weekly_week=WEEK)[-1]["type"] == "turn_done"
+            assert _send(ws, model=WOLF, steer_only=True)[-1]["type"] == "input_rejected"
+    assert manager.provider.models == [WOLF + "-weekly"]
+
+
+def test_a_retry_on_a_newly_selected_weekly_tier_uses_its_free_offer(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    manager.secrets.put("provider:qualitati", {"api_key": "test-key"})
+    manager.provider.answers = [RuntimeError("Unknown provider failure"), text_turn("OK")]
+    with TestClient(create_app(manager)) as client:
+        with client.websocket_connect("/ws/session/switched") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            assert _send(ws, model=HOUND)[-1]["type"] == "turn_done"
+            ws.send_json({"type": "set_model", "model": WOLF})
+            assert ws.receive_json()["type"] == "model_changed"
+            ws.send_json({"type": "retry", "model": WOLF, "weekly_week": WEEK})
+            while ws.receive_json()["type"] != "turn_done":
+                pass
+    assert manager.provider.models == [HOUND, WOLF + "-weekly"]
+
+
+def test_auto_adoption_keeps_mail_drafts_off_a_former_paid_default(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    manager.secrets.put("provider:qualitati", {"api_key": "test-key"})
+    manager.model = WOLF
+    assert manager.chat_default_model() == AUTO
+    assert manager._mail_reply_model() == HOUND

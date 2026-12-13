@@ -379,7 +379,7 @@ def test_a_draft_is_saved_in_drafts_and_nothing_is_sent(tmp_path):
     result = tools["email_save_draft"](
         to="ana@example.com", subject="Hi", body="Hello", bcc="boss@example.com"
     )
-    assert result == {"ok": True, "folder": "Drafts", "subject": "Hi"}
+    assert result == {"ok": True, "account": "contact@qualitati.com", "folder": "Drafts", "subject": "Hi"}
     assert ("append", '"Drafts"', "(\\Draft \\Seen)") in imap.commands
     assert b"To: ana@example.com" in imap.appended
     assert b"Bcc: boss@example.com" in imap.appended
@@ -570,3 +570,33 @@ def test_an_attachment_name_folded_over_two_header_lines_is_one_line():
     )
     names = [name for name, _ in list_attachment_parts(email_lib.message_from_string(raw))]
     assert names == ["Sales Intern_Europe_Tang Mengfei.pdf"]
+
+
+def test_email_approvals_stay_on_the_named_mailbox_when_the_default_changes(tmp_path):
+    from coworker.connectors import accounts
+    from coworker.connectors.setup import connect_connector, connector_list
+
+    secrets = _connected_secrets(tmp_path)
+    assert connect_connector(secrets, "email", {
+        "address": "work@gmail.com", "app_password": "work password",
+    }, validate=False)["ok"]
+    email = next(row for row in connector_list(secrets) if row["name"] == "email")
+    assert [row["account_id"] for row in email["accounts"]] == ["user@gmail.com", "work@gmail.com"]
+    imap, smtp = FakeIMAP(), FakeSMTP()
+    tools = _tools(secrets, imap=imap, smtp=smtp)
+    assert tools["email_list_folders"]()["account"] == "user@gmail.com"
+    assert tools["email_search"](account="work@gmail.com")["account"] == "work@gmail.com"
+    assert imap.logged_in == ("work@gmail.com", "work password")
+    for name in ("email_send", "email_save_draft", "email_download_attachment"):
+        assert "account" in tools[name].__coworker_schema__["function"]["parameters"]["required"]
+    fields = {"to": "ana@example.com", "subject": "Hi", "body": "Hello"}
+    assert "error" in tools["email_send"](**fields)
+    assert "error" in tools["email_save_draft"](**fields)
+    assert not smtp.sent
+    assert accounts.set_default(secrets, "email", "work@gmail.com")["ok"]
+    assert tools["email_send"](**fields, account="user@gmail.com")["account"] == "user@gmail.com"
+    assert smtp.logged_in == ("user@gmail.com", "abcd efgh")
+    assert accounts.disconnect_account(secrets, "email", "user@gmail.com")["ok"]
+    assert "error" in tools["email_send"](**fields, account="user@gmail.com")
+    assert "error" in tools["email_search"](account="user@gmail.com")
+    assert len(smtp.sent) == 1

@@ -204,6 +204,26 @@ class SecretStore:
             store[profile] = data
             self._write(store)
 
+    def migrate_account(
+        self, default_key: str, expected: dict[str, Any], account_key: str, account_id: str,
+        pointer: dict[str, Any],
+    ) -> None:
+        """Move a legacy account without expanding environment references on disk.
+
+        Both halves of the change must land together. A concurrent disconnect or
+        reconnect supersedes the older profile.
+        """
+        with self._lock:
+            store = self._read()
+            if default_key not in store or self.resolve(store[default_key]) != expected:
+                return
+            account = dict(store[default_key])
+            account.pop("default_account", None)
+            account.setdefault("account", account_id)
+            store[account_key] = account
+            store[default_key] = pointer
+            self._write(store)
+
     def replace_if_unchanged(
         self, profile: str, expected: dict[str, Any], data: dict[str, Any]
     ) -> bool:

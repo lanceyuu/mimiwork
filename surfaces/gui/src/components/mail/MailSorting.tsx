@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { getMailSettings, putMailSettings, type MailSettings } from "../../api";
+import type { MailSettings } from "../../api";
+import { useMailbox } from "./mailbox";
 import { useT } from "../../i18n";
 import { OFFLINE } from "./mailWork";
 
@@ -37,6 +38,7 @@ export function MailSortingOffer({ onAnswer }: { onAnswer: (on: boolean) => void
  *  sent to be sorted. */
 export function MailSortingSettings({ onChanged, onClose }: { onChanged: () => void; onClose: () => void }) {
   const t = useT();
+  const { client: { getMailSettings, putMailSettings } } = useMailbox();
   const [settings, setSettings] = useState<MailSettings | null>(null);
   const [senders, setSenders] = useState("");
   const [error, setError] = useState("");
@@ -55,7 +57,7 @@ export function MailSortingSettings({ onChanged, onClose }: { onChanged: () => v
     return () => {
       alive = false;
     };
-  }, []);
+  }, [getMailSettings]);
 
   const save = async (changes: { sorting?: boolean; drafting?: boolean; excluded?: string[] }) => {
     setSaved(false);
