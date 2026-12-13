@@ -403,7 +403,9 @@ class QualitatiClient:
             r = httpx.get(f"{self.base}/api/llm/v1/models", headers=headers, timeout=_TIMEOUT)
             if r.status_code != 200:
                 return None
-            for m in (r.json() or {}).get("data") or []:
+            catalogue = r.json() or {}
+            weekly = catalogue.get("werewolf_weekly")
+            for m in catalogue.get("data") or []:
                 if (
                     isinstance(m, dict)
                     and str(m.get("id", "")).split(":")[-1] == "mimi-puppy"
@@ -420,6 +422,7 @@ class QualitatiClient:
                         "cap": int(m.get("free_daily_cap") or 0),
                         "remaining": int(m.get("free_daily_remaining") or 0),
                         "resets_at": reset.isoformat(),
+                        **({"werewolf_weekly": weekly} if isinstance(weekly, dict) else {}),
                     }
         except Exception:
             return None

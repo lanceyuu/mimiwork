@@ -23,7 +23,7 @@ Hvert steg, med den nøyaktige ordlyden i hver melding, står i [README-ens Inst
 
 Åpne **Settings ▸ Models** (Innstillinger ▸ Modeller). To veier inn:
 
-- **Logg inn med QualiTaTi**. Mimi Puppy og Mimi Hound deler en daglig gratiskvote. Mimi Wolf og Mimi Werewolf bruker kreditter fra kontoen. **Test** sender en ekte forespørsel til den valgte modellen.
+- **Logg inn med QualiTaTi**. Mimi Puppy og Mimi Hound deler en daglig gratiskvote. Mimi Wolf bruker kreditter. Mimi Werewolf har én gratis oppgave i uken med en bruksgrense. **Test** sender en ekte forespørsel til den valgte modellen.
   - **Model region** (modellregion) — *Default · US* (billigere kreditter) eller *Strict GDPR · Paris* (data blir i Europa). Gjelder fra kontoens neste melding, på alle enheter.
   - **Activity**-siden (venstre sidefelt) viser nøyaktig hva hvert kall kostet og hvilken pott som betalte — tallene kommer fra serverens hovedbok, ikke et lokalt anslag.
 - **Lim inn din egen nøkkel** — OpenAI, Anthropic, Gemini, Kimi, DeepSeek, Mistral og et dusin til, eller helt lokalt via Ollama. Bytt når som helst fra velgeren i skrivefeltet.
@@ -32,11 +32,13 @@ Hvert steg, med den nøyaktige ordlyden i hver melding, står i [README-ens Inst
 
 Åpne modellmenyen ved siden av sendeknappen og velg **Mimi Auto** for ønsket konto. Valget vises når både Puppy og Hound er tilgjengelige på samme konto. Det gjelder i denne samtalen til du velger en fast modell.
 
-Mimi vurderer forespørselen og filtypene lokalt. Den kan velge Puppy til en kort oversettelse og Hound til en rapport. Kryss av for **Tillat betalte modeller for denne meldingen** hvis Mimi også kan bruke Wolf og Werewolf. Flere trinn kan bruke kreditter. Neste melding og nye forsøk starter med gratismodellene igjen.
+**Den gratis Werewolf-oppgaven** fornyes mandag kl. 00.00 UTC. Når tilbudet vises, kan du velge Werewolf direkte eller la Auto bruke den til en komplisert oppgave. Én melding kan omfatte opptil 12 modellkall på 60 minutter, med et beregnet kostnadstak på 1 amerikansk dollar. Tekst og verktøy er inkludert. Ved bilder eller når grensen er nådd, prøver Mimi å fortsette med dagskvoten. Senere Werewolf-meldinger bruker kreditter. Modelltester og bildegenerering behandles separat.
+
+Mimi vurderer forespørselen og filtypene lokalt. Den kan velge Puppy til en kort oversettelse og Hound til en rapport. Kryss av for **Tillat betalte modeller for denne meldingen** hvis Mimi kan bruke kreditter på Wolf og Werewolf. Flere trinn kan bruke kreditter. Neste melding og nye forsøk starter med gratismodellene igjen.
 
 Samtalen viser hvilken modell som ble valgt og hvorfor. Hvis en fil eller kilde ikke består kontrollen, eller et trinn gjentas, kan Mimi gå opp ett nivå én gang under rettingen. Konto og tillatelser forblir de samme. En oppbrukt gratiskvote utløser aldri automatisk bruk av betalte modeller.
 
-Hvis kontoen har for få kreditter til at Wolf eller Werewolf kan starte et trinn, prøver Auto det samme trinnet med Hound, eller med Puppy hvis bare Puppy kan håndtere forespørselen. Utført arbeid beholdes, og resten av meldingen bruker gratismodellen. Hvis gratiskvoten også er brukt opp, viser samtalen når den fornyes. En fast modell byttes aldri automatisk.
+Hvis kontoen har for få kreditter til at Wolf eller Werewolf kan starte et trinn, prøver Auto det samme trinnet med Hound, eller med Puppy hvis bare Puppy kan håndtere forespørselen. Utført arbeid beholdes, og resten av meldingen bruker gratismodellen. Hvis gratiskvoten også er brukt opp, viser samtalen når den fornyes. Modellvalget for neste melding beholdes.
 
 ## 2 · Gi den en mappe
 

@@ -27,7 +27,7 @@ from ..agent import _enabled_connector_tools, build_engine
 from ..agents import get_agent
 from ..agents import list_agents as _list_agents
 from ..audit import AuditStore
-from ..auto_model import AUTO_LABELS, available_models, idle_model
+from ..auto_model import AUTO_LABELS, available_models
 from ..automation import Schedule, ScheduledTask, Scheduler, TaskRun, TaskStore
 from ..config import load_config, workspace_allowed_commands
 from ..connections import (
@@ -2819,7 +2819,7 @@ class SessionManager:
             return {"ok": False, "error": "this conversation has no folder"}
         try:
             turn = engine.provider.complete(
-                model=idle_model(engine.selected_model),
+                model=engine.background_model,
                 messages=[
                     {"role": "system", "content": code_explain.system_prompt(language)},
                     {"role": "user", "content": f"File: {target.name}\n\n{listing}"},
@@ -2851,7 +2851,7 @@ class SessionManager:
             if engine is None:
                 raise refcheck.NoModel()
             turn = engine.provider.complete(
-                model=idle_model(engine.selected_model),
+                model=engine.background_model,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 temperature=0,
                 max_tokens=8000,
@@ -6269,7 +6269,7 @@ class SessionManager:
         try:
             turn = await asyncio.to_thread(
                 engine.provider.complete,
-                model=idle_model(engine.selected_model),
+                model=engine.background_model,
                 messages=[
                     {"role": "system", "content": prompt or self._AUTOTITLE_PROMPT},
                     {

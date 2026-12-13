@@ -14,6 +14,7 @@ AUTO_LABELS = {
 }
 FREE = ("mimi-puppy", "mimi-hound")
 PAID = ("mimi-wolf", "mimi-werewolf")
+WEREWOLVES = {s["provider"] + ":mimi-werewolf" for s in SITES.values()}
 _TIERS = FREE + PAID
 
 
@@ -106,13 +107,15 @@ class AutoRoute:
     choices: tuple[str, ...]
     promoted: bool = False
     paid_exhausted: bool = False
+    weekly_task: str = ""
+    weekly_exhausted: bool = False
 
     @classmethod
-    def for_turn(cls, selection: str, available: list[str], allow_credits: bool) -> AutoRoute:
+    def for_turn(cls, selection: str, available: list[str], allow_credits: bool, weekly_task: str = "") -> AutoRoute:
         prefix = selection.split(":")[0] + ":"
         # Intersect with explicit tiers even when a client supplies a custom model ID.
-        tiers = _TIERS if allow_credits is True else FREE
-        return cls(tuple(prefix + tier for tier in tiers if prefix + tier in available))
+        tiers = _TIERS if allow_credits is True else FREE + (("mimi-werewolf",) if weekly_task else ())
+        return cls(tuple(prefix + tier for tier in tiers if prefix + tier in available), weekly_task=weekly_task)
 
     def initial(self, content: Any) -> tuple[str, str]:
         level, reason = _difficulty(content)
@@ -123,7 +126,7 @@ class AutoRoute:
             reason = "within the daily allowance"
         return chosen, reason
 
-    def fall_back_to_free(self, current: str) -> str | None:
+    def fall_back_to_free(self, current: str, *, weekly: bool = False) -> str | None:
         """Prefer Hound. Puppy shares the allowance, so never retry a free-tier refusal."""
         if current not in self.choices or current.partition(":")[2] not in PAID:
             return None
@@ -132,7 +135,8 @@ class AutoRoute:
             return None
         # A later verification nudge or network retry must stay free too.
         self.choices = free
-        self.paid_exhausted = True
+        self.weekly_exhausted = weekly
+        self.paid_exhausted = not weekly
         return free[-1]
 
     def correction(self, current: str, last: dict[str, Any]) -> tuple[str, str] | None:

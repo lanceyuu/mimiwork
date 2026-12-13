@@ -28,10 +28,12 @@ class Recorder(ProviderClient):
         self.models = []
         self.answers = list(answers)
         self.inputs = []
+        self.settings = []
 
     def complete(self, *, model, messages, tools=None, **settings):
         self.models.append(model)
         self.inputs.append(messages)
+        self.settings.append(settings)
         result = self.answers.pop(0) if self.answers else text_turn("OK")
         if isinstance(result, Exception):
             raise result
@@ -468,3 +470,81 @@ def test_a_screen_capture_stays_revocable_until_the_free_retry_and_never_enters_
     assert ("data:image/png" in str(engine.provider.inputs[1])) is not revoke
     assert "data:image/png" not in str(engine.messages)
     assert not engine._screen_images
+
+
+WEEK = "2026-12-07"
+WEEKLY = WEREWOLF + "-weekly"
+
+
+@pytest.mark.parametrize("paid", [True, False])
+def test_auto_spends_the_weekly_task_only_for_advanced_work_and_uses_one_id_for_all_steps(tmp_path, paid):
+    engine = _engine(tmp_path, text_turn("OK"), text_turn("[Missing](artifact:missing.docx)"), text_turn("No file."))
+    _events(engine.run("Hello", weekly_week=WEEK, auto_credits=paid))
+    events = _events(engine.run("Write a systematic review", weekly_week=WEEK, auto_credits=paid))
+    assert engine.provider.models == [PUPPY, WEEKLY, WEEKLY]
+    first, second, third = engine.provider.settings
+    assert "mimi_weekly_task" not in str(first)
+    assert second == third
+    task = second["extra_body"]["mimi_weekly_task"]
+    assert task.startswith(WEEK + "/") and len(task) == 43
+    assert task not in str(engine.provider.inputs)
+    assert any("free weekly task" in e.data.get("text", "") for e in events)
+    _events(engine.run("Write a systematic review"))
+    assert engine.provider.models[-1] == HOUND
+    assert "mimi_weekly_task" not in str(engine.provider.settings[-1])
+
+
+@pytest.mark.parametrize("model", [AUTO, WEREWOLF])
+def test_rejected_weekly_step_moves_to_hound_without_replaying_work_or_billing(tmp_path, model):
+    refusal = RuntimeError('Error code: 409 - {"detail": {"code": "WEEKLY_TASK_UNAVAILABLE"}}')
+    engine = _engine(tmp_path, tool_turn("read_excerpt", {}), refusal, text_turn("All done"))
+    engine.switch_model(model)
+    reads = []
+
+    def read_excerpt() -> str:
+        """Read a short passage."""
+        from coworker.tools.context import tool_model
+
+        reads.append(tool_model.get())
+        return "Abstracts may contain at most 200 words."
+
+    engine.registry.register(read_excerpt)
+    events = _events(engine.run("Write a systematic review", weekly_week=WEEK, auto_credits=model == AUTO))
+    assert engine.provider.models == [WEEKLY, WEEKLY, HOUND]
+    assert reads == [HOUND]
+    assert engine.provider.inputs[1] == engine.provider.inputs[2]
+    assert engine.provider.settings[-1]["extra_body"] == {"mimi_free_only": True}
+    assert events[-1].data["status"] == "completed"
+    assert engine.selected_model == model and engine.background_model == HOUND
+    assert not engine._weekly_task
+    _events(engine.run("Write a systematic review", auto_credits=model == AUTO))
+    assert engine.provider.models[-1] == WEREWOLF
+    assert "mimi_weekly_task" not in str(engine.provider.settings[-1])
+
+
+def test_retry_of_a_weekly_manual_message_keeps_the_same_task_after_reopening(tmp_path):
+    engine = _engine(tmp_path, RuntimeError("Unknown provider failure"))
+    engine.switch_model(WEREWOLF)
+    _events(engine.run("Review this note", weekly_week=WEEK))
+    reopened = _engine(tmp_path)
+    reopened.switch_model(WEREWOLF)
+    reopened.messages = list(engine.messages)
+    _events(reopened.retry())
+    assert reopened.provider.models == [WEEKLY]
+    assert reopened.provider.settings == engine.provider.settings
+
+
+def test_the_socket_validates_weekly_requests_and_keeps_them_on_the_selected_site(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    manager.secrets.put("provider:qualitati_cn", {"api_key": "test-key"})
+    with TestClient(create_app(manager)) as client:
+        with client.websocket_connect("/ws/session/weekly") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            for fields in [
+                {"model": CN, "weekly_week": True}, {"model": CN, "weekly_week": WEEK + "/custom"},
+                {"model": HOUND, "weekly_week": WEEK}, {"weekly_week": WEEK},
+            ]:
+                assert _send(ws, **fields)[0]["type"] == "input_rejected"
+            events = _send(ws, model=CN, text="Write a systematic review", weekly_week=WEEK)
+            assert events[-1]["type"] == "turn_done"
+            assert manager.provider.models == ["qualitati_cn:mimi-werewolf-weekly"]

@@ -1,8 +1,7 @@
-Five improvements from user feedback: a bin and first drafts in Mail, text size from the keyboard, and two fixes.
+MimiWork can now choose a model for your message, work in a browser and help with a window you share.
 
-- **Mail has a Bin**: a new Bin tab shows the emails you deleted. Open one and choose "Move to inbox" to bring it back.
-- **Mimi can write a first draft for you**: in Mail, the toolbar's Settings button (it was called Sorting) has a new switch, "Let Mimi write a first draft for mail that needs a reply". It is off until you turn it on, and it needs sorting to be on. Drafts wait under Drafts for you to finish, and nothing is sent until you press Send. Each draft spends credits.
-- **Text size from the keyboard**: press Cmd (Ctrl on Windows) with plus or minus to make the text larger or smaller, and with 0 to go back to the default. Settings also has a new "Largest" size.
-- **A revised file shows its new text**: when Mimi changed a file that was open in the preview, the preview kept showing the old version, so it looked as if nothing had changed. It now updates.
-- **Mimi no longer redraws the same chart again and again**: after drawing charts, Mimi could keep checking and redrawing them for a whole turn instead of finishing. Each chart is now checked at most twice.
-- **Move the window from its top-left corner**: the area beside the close and minimise buttons now drags the window.
+- **Try Werewolf free once a week.** Choose Werewolf or let Mimi Auto use it for a complex task. One text and tools task covers up to 12 model calls in 60 minutes, within an estimated US$1 model budget. The allowance resets Monday at 00:00 UTC. When a step falls outside the allowance, Mimi can continue on Hound within the daily limit. Subsequent paid Werewolf requests use credits.
+- **Control spending in Mimi Auto.** Auto asks for permission to use paid models for each message. If credits run out, it retries the unfinished step on a free model and keeps completed work.
+- **Use a website or a desktop app.** In Cowork, open **+**, then **Browser and computer**. Each chat gets its own temporary browser. On Mac and Windows you can share a single window and review each screenshot and action.
+- **Check the work.** Mimi can recalculate supported spreadsheet formulas, preserve PowerPoint originals, read evidence in Office tables and flag unsupported citations or missing files before finishing.
+- **Follow the new walkthrough.** The tutorial includes screenshots and practice files. Interview research also keeps participant responses separate from supervision messages.

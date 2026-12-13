@@ -23,7 +23,7 @@ Chaque étape, avec le libellé exact de chaque message, est dans la [section In
 
 Ouvrez **Settings ▸ Models** (Réglages ▸ Modèles). Deux chemins :
 
-- **Connectez-vous avec QualiTaTi**. Mimi Puppy et Mimi Hound partagent un quota quotidien gratuit. Mimi Wolf et Mimi Werewolf utilisent les crédits du compte. Le bouton **Test** envoie une demande réelle au modèle choisi.
+- **Connectez-vous avec QualiTaTi**. Mimi Puppy et Mimi Hound partagent un quota quotidien gratuit. Mimi Wolf utilise vos crédits. Mimi Werewolf inclut une tâche gratuite par semaine, dans la limite du quota. Le bouton **Test** envoie une demande réelle au modèle choisi.
   - **Model region** (région des modèles) — *Default · US* (crédits moins chers) ou *Strict GDPR · Paris* (les données restent en Europe). S'applique dès le prochain message du compte, sur tous vos appareils.
   - La page **Activity** (barre latérale) montre le coût exact de chaque appel et le solde débité — les chiffres viennent du registre du serveur, pas d'une estimation locale.
 - **Collez votre propre clé** — OpenAI, Anthropic, Gemini, Kimi, DeepSeek, Mistral et une dizaine d'autres, ou entièrement local via Ollama. Changez à tout moment depuis le sélecteur du composeur.
@@ -32,11 +32,13 @@ Ouvrez **Settings ▸ Models** (Réglages ▸ Modèles). Deux chemins :
 
 Dans le menu des modèles près du bouton d’envoi, choisissez **Mimi Auto** pour le compte souhaité. Cette option apparaît quand Puppy et Hound sont disponibles sur ce compte. Elle reste active dans cette conversation jusqu’au choix d’un modèle précis.
 
-Mimi examine localement la demande et les types de fichiers joints. Elle peut choisir Puppy pour une courte traduction ou Hound pour un rapport. Cochez **Autoriser les modèles payants pour ce message** pour inclure Wolf et Werewolf. Plusieurs étapes peuvent consommer des crédits. Le message suivant et les nouvelles tentatives reviennent au quota gratuit.
+**La tâche Werewolf gratuite** se renouvelle le lundi à 00 h 00 UTC. Quand elle est disponible, choisissez Werewolf ou laissez Auto l’utiliser pour une demande complexe. Un message peut comporter jusqu’à 12 appels en 60 minutes, avec un budget estimé de 1 dollar US. Le texte et les outils sont inclus. Pour les images ou au-delà du plafond, Mimi essaie de continuer avec le quota quotidien. Les messages Werewolf suivants utilisent vos crédits. Les tests de modèle et la création d’images sont traités séparément.
+
+Mimi examine localement la demande et les types de fichiers joints. Elle peut choisir Puppy pour une courte traduction ou Hound pour un rapport. Cochez **Autoriser les modèles payants pour ce message** pour autoriser les appels payants à Wolf et Werewolf. Plusieurs étapes peuvent consommer des crédits. Le message suivant et les nouvelles tentatives reviennent au quota gratuit.
 
 La conversation indique le modèle choisi et la raison. En cas d’échec de la vérification d’un fichier ou d’une source, ou si une étape se répète, Mimi peut passer une seule fois au niveau supérieur pendant la correction. Le compte et les autorisations restent les mêmes. L’épuisement du quota gratuit ne déclenche aucun passage automatique à un modèle payant.
 
-Si les crédits sont insuffisants pour que Wolf ou Werewolf commence une étape, Auto reprend cette étape avec Hound, ou avec Puppy si lui seul convient. Les étapes terminées sont conservées et la suite du message utilise le modèle gratuit. Si le quota gratuit est également épuisé, la conversation indique l’heure de son renouvellement. Un modèle choisi manuellement reste sélectionné.
+Si les crédits sont insuffisants pour que Wolf ou Werewolf commence une étape, Auto reprend cette étape avec Hound, ou avec Puppy si lui seul convient. Les étapes terminées sont conservées et la suite du message utilise le modèle gratuit. Si le quota gratuit est également épuisé, la conversation indique l’heure de son renouvellement. Le choix du modèle pour le prochain message reste inchangé.
 
 ## 2 · Donnez-lui un dossier
 

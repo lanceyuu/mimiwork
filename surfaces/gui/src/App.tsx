@@ -238,17 +238,29 @@ export function App() {
   // Mimi Puppy's free allowance today (owner ask 2026-09-04: warn before the gateway
   // refuses). Polled every minute and after every turn; the composer shows the banner.
   const [accountCredits, setAccountCredits] = useState<number | null>(null);
-  const [freeTier, setFreeTier] = useState<QualitatiStatus["free_tier"]>(null);
+  const [allowance, setAllowance] = useState<Pick<QualitatiStatus, "site" | "free_tier">>({});
+  const accountSite = siteOfModel(model) ?? "global";
+  const freeTier = allowance.site === accountSite ? allowance.free_tier : null;
+  const currentSite = useRef(accountSite);
+  const allowanceRequest = useRef(0);
   // The banner follows the site of the selected model: Puppy on 质见中国 has its own allowance.
   const refreshFreeTier = useCallback(() => {
-    qualitatiStatus(siteOfModel(model) ?? "global")
+    const site = currentSite.current;
+    const request = ++allowanceRequest.current;
+    qualitatiStatus(site)
       .then((st) => {
-        setFreeTier(st.free_tier ?? null);
+        if (request !== allowanceRequest.current) return;
+        setAllowance({ site, free_tier: st.free_tier });
         setAccountCredits(typeof st.profile?.credits === "number" ? st.profile.credits : null);
       })
-      .catch(() => { setFreeTier(null); setAccountCredits(null); });
-  }, [model]);
+      .catch(() => {
+        if (request !== allowanceRequest.current) return;
+        setAllowance({});
+        setAccountCredits(null);
+      });
+  }, []);
   useEffect(() => {
+    currentSite.current = accountSite;
     refreshFreeTier();
     const t = setInterval(refreshFreeTier, 60_000);
     window.addEventListener("focus", refreshFreeTier);
@@ -256,7 +268,7 @@ export function App() {
       clearInterval(t);
       window.removeEventListener("focus", refreshFreeTier);
     };
-  }, [refreshFreeTier]);
+  }, [accountSite, model, refreshFreeTier]);
   // When the in-flight turn began (ms) — the waiting line counts up from it, so a long
   // tool step reads as "still going, 3m in" rather than "hung?" (owner report 2026-09-04).
   const [runningSince, setRunningSince] = useState<number | null>(null);
@@ -1224,7 +1236,10 @@ export function App() {
     const shown = skill ? `/${skill}${text ? ` ${text}` : ""}` : text;
     setItems((p) => [...p, { kind: "user", text: shown, attachments, ts: Date.now() / 1000 }]);
     // The visible model rides along with the message (single source of truth per turn).
-    sessionRef.current?.userMessage(text, attachments, model, skill, autoCredits);
+    const weekly = freeTier?.werewolf_weekly;
+    const weeklyWeek = !running && weekly?.remaining === 1 && /^qualitati(_cn)?:mimi-(auto|werewolf)$/.test(model)
+      ? weekly.week : undefined;
+    sessionRef.current?.userMessage(text, attachments, model, skill, autoCredits, weeklyWeek);
     followLatest(); // sending always re-engages stream-following, wherever the user had scrolled
   };
 

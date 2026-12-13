@@ -39,7 +39,7 @@ never ask again.
 Open **Settings ▸ Models**. Two ways in:
 
 - **Sign in with QualiTaTi**. Mimi Puppy and Mimi Hound share a daily free allowance.
-  Mimi Wolf and Mimi Werewolf use account credits. The **Test** button makes a real
+  Mimi Wolf uses credits. Mimi Werewolf includes one limited free chat task each week. The **Test** button makes a real
   request to the selected tier. You can also check these settings.
   - **Model region** — *Default · US* (cheaper credits) or *Strict GDPR · Paris 🇫🇷*
     (data stays in Europe). It applies to your account's next message, on every device.
@@ -54,8 +54,14 @@ Open the model menu next to Send and choose **Mimi Auto**. It appears when Puppy
 are both available on the same account. If you have two accounts, pick the one you want.
 Auto stays in this conversation until you choose a fixed model.
 
+**Your free Werewolf task** resets on Monday at 00:00 UTC. When the offer appears, choose
+Werewolf directly or let Auto use it for complex work. One message can include up to 12
+model calls in 60 minutes, within an estimated US$1 model budget. Text and tools qualify.
+For images or a step beyond the limit, Mimi tries the daily allowance. Later Werewolf
+messages use credits. Model tests and image generation are separate from this offer.
+
 Auto looks at the request and attachment types locally. It can pick Puppy for a short
-translation and Hound for a report. To let it use Wolf or Werewolf for more involved work,
+translation and Hound for a report. To let it spend credits on Wolf or Werewolf for more involved work,
 check **Allow paid models for this message** before sending. Several steps can use credits.
 The box clears after sending. A retry or a new message starts with the free tiers again.
 
@@ -67,7 +73,7 @@ because the free allowance ran out.
 If Wolf or Werewolf cannot start a step because the account has too few credits, Auto
 retries that step on Hound, or Puppy if only Puppy can handle it. It keeps completed
 work and stays on the free tier for the rest of the message. If the daily allowance
-is also used up, the chat shows when it resets. Choosing a fixed model keeps that choice.
+is also used up, the chat shows when it resets. A free fallback leaves the model selected for the next message unchanged.
 
 ## 2 · Give it a folder
 

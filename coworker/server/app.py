@@ -165,7 +165,7 @@ from ..attachments import (
     build_user_content,
     fresh_target,
 )
-from ..auto_model import AUTO_LABELS
+from ..auto_model import AUTO_LABELS, WEREWOLVES
 from ..engine import ApprovalOutcome
 from ..events import TurnOutcome
 from ..inbox import VIS_INBOX, VIS_INLINE, args_preview
@@ -2302,7 +2302,7 @@ def create_app(manager: SessionManager) -> FastAPI:
             "iteration_end",
         }
 
-        async def run_turn(content, *, retry: bool = False, display=None, auto_credits=False) -> None:
+        async def run_turn(content, *, retry: bool = False, display=None, auto_credits=False, weekly_week="") -> None:
             # The receive loop atomically claims this session before scheduling the task.
             # Keeping the claim outside prevents two back-to-back frames from both starting.
             outcome = TurnOutcome()
@@ -2310,7 +2310,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                 events = (
                     engine.retry()
                     if retry
-                    else engine.run(content, display=display, auto_credits=auto_credits)
+                    else engine.run(content, display=display, auto_credits=auto_credits, weekly_week=weekly_week)
                 )
                 async for event in events:
                     outcome.observe(event)
@@ -2388,7 +2388,7 @@ def create_app(manager: SessionManager) -> FastAPI:
 
         async def claim_turn(
             *, retry: bool = False, content=None, display=None, steer_text: str = "",
-            auto_credits: bool = False,
+            auto_credits: bool = False, weekly_week: str = "",
         ) -> None:
             if not manager.try_mark_running(session_id):
                 # Busy is not a dead end any more: a plain typed message steers the
@@ -2409,7 +2409,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                     "This session is already running a turn. Wait for it to finish or stop it."
                 )
                 return
-            asyncio.create_task(run_turn(content, retry=retry, display=display, auto_credits=auto_credits))
+            asyncio.create_task(run_turn(content, retry=retry, display=display, auto_credits=auto_credits, weekly_week=weekly_week))
             # Start the engine's fresh cancellation scope before accepting another
             # frame, so an immediate Stop cannot be erased by run() initialization.
             await asyncio.sleep(0)
@@ -2598,6 +2598,13 @@ def create_app(manager: SessionManager) -> FastAPI:
                         continue
                     # Credit consent is bound to this explicit picker ID and this
                     # message. A queued steer cannot change a running task's budget.
+                    weekly_week = message.get("weekly_week", "")
+                    if not isinstance(weekly_week, str) or (weekly_week and (
+                        model not in AUTO_LABELS and model not in WEREWOLVES
+                        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", weekly_week)
+                    )):
+                        await reject_input("Choose Mimi Auto or Werewolf for a weekly task.")
+                        continue
                     auto_credits = message.get("auto_credits", False)
                     if not isinstance(auto_credits, bool) or (auto_credits and model not in AUTO_LABELS):
                         await reject_input("Only a Mimi Auto message can allow credits.")
@@ -2632,8 +2639,8 @@ def create_app(manager: SessionManager) -> FastAPI:
                     await _apply_model(model)
                     # A second window can switch accounts while the first
                     # window's model change is being broadcast.
-                    if model in AUTO_LABELS and (
-                        model != engine.selected_model or (auto_credits and manager.is_running(session_id))
+                    if (model in AUTO_LABELS or weekly_week) and (
+                        model != engine.selected_model or ((weekly_week or auto_credits) and manager.is_running(session_id))
                     ):
                         await reject_input("The active model or task changed. Review the model and send again.")
                         continue
@@ -2661,6 +2668,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                             content=content,
                             display=display,
                             auto_credits=auto_credits,
+                            weekly_week=weekly_week,
                             # Only a plain typed message may steer a running turn:
                             # attachments and /skill runs need a fresh turn's framing.
                             steer_text=(

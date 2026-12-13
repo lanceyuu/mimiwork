@@ -254,10 +254,10 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
           <div className="text-[12px] text-muted truncate">
             {cn
               ? state.signed_in
-                ? "“Mimi Puppy”(最快)和“Mimi Hound”(稳健)每日免费；“Mimi Wolf”(强大)和“Mimi Werewolf”(旗舰)消耗账户积分。"
+                ? state.free_tier?.werewolf_weekly ? "Puppy 和 Hound 共享每日免费额度。Werewolf 每周可免费完成一项限额任务，之后和 Wolf 一样使用积分。" : "Puppy 和 Hound 每日免费，Wolf 和 Werewolf 消耗积分。"
                 : "登录质见中国账户：Mimi Puppy 和 Mimi Hound 每日免费，Wolf 和 Werewolf 使用账户积分。无需 API key。"
               : state.signed_in
-                ? "“Mimi Puppy” (fastest) and “Mimi Hound” (robust) are free every day; “Mimi Wolf” (powerful) and “Mimi Werewolf” (frontier) spend your credits."
+                ? state.free_tier?.werewolf_weekly ? "Puppy and Hound share a daily allowance. Werewolf includes one limited free task a week, then uses credits like Wolf." : "Puppy and Hound share a daily allowance. Wolf and Werewolf use credits."
                 : "Sign in for free Mimi Puppy and Mimi Hound every day — plus your QualiTaTi credits for Wolf and Werewolf. No API key needed."}
           </div>
         </div>

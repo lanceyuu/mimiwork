@@ -11,6 +11,7 @@ import {
   searchFiles,
   sessionSkills,
   type FileHit,
+  type QualitatiStatus,
   type SavedCommand,
   type SessionSkillRow,
 } from "../api";
@@ -145,7 +146,7 @@ interface Props {
   // Puppy and Hound's shared free requests today; the banner below the approvals warns
   // at 10 % left and offers Mimi Wolf when it is spent.
   accountCredits?: number | null;
-  freeTier?: { model?: string; cap: number; remaining: number; resets_at: string } | null;
+  freeTier?: QualitatiStatus["free_tier"];
   // When set (Code/Cowork), the Mode menu is shown. The folder/roots + branch controls left the
   // composer for the Session settings drawer (§22) — folder access is standing session config.
   workspace?: string;
@@ -570,6 +571,10 @@ function SessionComposer(props: Props) {
 
   const needsModel = props.modelReady === false;
   const autoChoices = props.autoModels?.[props.model];
+  const weekly = props.freeTier?.werewolf_weekly;
+  const manualWerewolf = /^qualitati(_cn)?:mimi-werewolf$/.test(props.model);
+  const weeklyAvailable = weekly?.remaining === 1 &&
+    (manualWerewolf || autoChoices?.some((id) => id.endsWith(":mimi-werewolf")));
   const offersPaid = (tiers: string[]) => tiers.some((id) => /:mimi-(wolf|werewolf)$/.test(id));
   // This checkbox belongs to one send. Keep it out of saved drafts, and
   // consume it synchronously so even a second Enter cannot reuse consent.
@@ -812,7 +817,10 @@ function SessionComposer(props: Props) {
   ).map((m) => ({
     value: m,
     label: props.modelLabels?.[m] || shortModel(m),
-    description: props.autoModels?.[m]
+    description: weekly?.remaining === 1 && m.split(":")[0] === props.model.split(":")[0] &&
+      (m.endsWith(":mimi-werewolf") || props.autoModels?.[m]?.some((id) => id.endsWith(":mimi-werewolf")))
+      ? t("One free Werewolf task available this week.")
+      : props.autoModels?.[m]
       ? offersPaid(props.autoModels[m]) ? t("Uses Puppy or Hound by default and when paid credits run out.") : t("Mimi Puppy and Mimi Hound")
       : undefined,
   }));
@@ -1153,13 +1161,24 @@ function SessionComposer(props: Props) {
           )}
         </div>
       </div>
-      {autoChoices && offersPaid(autoChoices) && !props.running && props.connected && (
+      {(manualWerewolf || (autoChoices && offersPaid(autoChoices))) && !props.running && props.connected && (
         <div className="max-w-3xl mx-auto flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pt-2 text-[12px] text-muted">
-          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          {weeklyAvailable && (
+            <span title={t("Text and tools only. Hound can continue within the daily allowance.")}>
+              {t("One free Werewolf task available this week.")}{" "}
+              {t("Up to {calls} model calls in {minutes} min. Cost limit applies.")
+                .replace("{calls}", String(weekly.max_calls)).replace("{minutes}", String(weekly.max_minutes))}
+            </span>
+          )}
+          {manualWerewolf && !weeklyAvailable && <span>{t("Mimi Werewolf uses account credits.")}</span>}
+          {weekly?.remaining === 0 && (manualWerewolf || autoChoices?.some((id) => id.endsWith(":mimi-werewolf"))) && (
+            <span>{t("Free Werewolf task resets Monday at 00:00 UTC.")}</span>
+          )}
+          {autoChoices && <label className="inline-flex items-center gap-1.5 cursor-pointer">
             <input key={props.model} ref={creditPermission} type="checkbox" value={props.model} />
             {t("Allow paid models for this message")}
-          </label>
-          <span className="text-faint">{t("Several steps may use credits.")}</span>
+          </label>}
+          {autoChoices && <span className="text-faint">{t("Several steps may use credits.")}</span>}
         </div>
       )}
       {/* One quiet status line under the box, the way Claude Code keeps it: folder and

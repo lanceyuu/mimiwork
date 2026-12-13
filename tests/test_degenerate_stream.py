@@ -163,6 +163,15 @@ def test_a_whole_reply_repeated_is_cut_to_one_copy(tmp_path):
     assert events[-1].data["status"] == "completed"
 
 
+def test_an_unpaced_provider_cannot_queue_the_whole_runaway_answer(tmp_path, monkeypatch):
+    provider = _Loops(_REPLY, loops=500)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    events = _run(_engine(tmp_path, provider))
+    assert _breakdown(events)
+    assert provider.chunks_read < 20
+    assert events[-1].data["status"] == "completed"
+
+
 def test_short_lines_taking_turns_are_caught():
     import random
 

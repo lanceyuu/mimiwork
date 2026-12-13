@@ -2804,12 +2804,13 @@ export class Session {
    * exactly what the user sees — immune to set_model races across reconnects (a new cowork
    * session always reconnects once to adopt its scratch dir, which could drop a queued
    * set_model and leave the engine on a stale/resumed model; found 2026-07-04). */
-  userMessage(text: string, attachments?: unknown[], model?: string, skill?: string, autoCredits = false) {
+  userMessage(text: string, attachments?: unknown[], model?: string, skill?: string, autoCredits = false, weeklyWeek?: string) {
     this.send({
       type: "user_message",
       text,
       ...(model ? { model } : {}),
       ...(autoCredits ? { auto_credits: true } : {}),
+      ...(weeklyWeek ? { weekly_week: weeklyWeek } : {}),
       ...(attachments?.length ? { attachments } : {}),
       // Force-run (SKILLS-SPEC §4.1): the composer's /skill pick rides as its own field;
       // the server validates it against the session's effective menu and frames the turn.
@@ -2908,7 +2909,13 @@ export type QualitatiStatus = {
   error?: string;
   profile?: { username?: string; email?: string; credits?: number; plan?: string };
   // Mimi Puppy's free requests today, so the app can warn before the gateway refuses.
-  free_tier?: { model?: string; cap: number; remaining: number; resets_at: string } | null;
+  free_tier?: {
+    model?: string; cap: number; remaining: number; resets_at: string;
+    werewolf_weekly?: {
+      week: string; remaining: number; resets_at: string;
+      max_calls: number; max_minutes: number; budget_usd: number;
+    };
+  } | null;
 };
 
 export async function qualitatiStatus(site: QualitatiSite = "global"): Promise<QualitatiStatus> {

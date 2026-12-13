@@ -61,7 +61,7 @@ def _gateway_detail(exc: Exception) -> Optional[dict]:
     if detail:
         return detail
     code = getattr(exc, "code", None)
-    if isinstance(code, str) and code.upper() in {"INSUFFICIENT_CREDITS", "FREE_TIER_EXHAUSTED"}:
+    if isinstance(code, str) and code.upper() in {"INSUFFICIENT_CREDITS", "FREE_TIER_EXHAUSTED", "WEEKLY_TASK_UNAVAILABLE"}:
         return {"code": code}
     text = str(exc)
     start = text.find("{")
@@ -95,6 +95,10 @@ def insufficient_credits(exc: Exception) -> bool:
     return str((_gateway_detail(exc) or {}).get("code", "")).upper() == "INSUFFICIENT_CREDITS"
 
 
+def weekly_unavailable(exc: Exception) -> bool:
+    return str((_gateway_detail(exc) or {}).get("code", "")).upper() == "WEEKLY_TASK_UNAVAILABLE"
+
+
 def _local_midnight_utc() -> str:
     """When the free tier resets, in the user's own clock: "at 02:00 (midnight UTC)"."""
     from datetime import datetime, timedelta, timezone
@@ -113,6 +117,8 @@ def friendly_gateway_error(exc: Exception, *, paid_exhausted: bool = False) -> O
     if not detail:
         return None
     code = str(detail.get("code") or "").upper()
+    if code == "WEEKLY_TASK_UNAVAILABLE":
+        return "This step is outside the weekly Werewolf allowance. No credits were spent. Try Mimi Hound."
     if code == "FREE_TIER_EXHAUSTED":
         used, cap = detail.get("used"), detail.get("cap")
         count = f" ({used} of {cap} requests)" if isinstance(used, int) and isinstance(cap, int) else ""
@@ -193,7 +199,7 @@ def is_transient(exc: Exception) -> bool:
     text = str(exc).lower()
     if any(marker in text for marker in _NO_QUOTA) or str(
         (_gateway_detail(exc) or {}).get("code", "")
-    ).upper() in {"INSUFFICIENT_CREDITS", "FREE_TIER_EXHAUSTED"}:
+    ).upper() in {"INSUFFICIENT_CREDITS", "FREE_TIER_EXHAUSTED", "WEEKLY_TASK_UNAVAILABLE"}:
         return False
     status = getattr(exc, "status_code", None)
     if status is None:

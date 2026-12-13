@@ -76,3 +76,49 @@ test("Mimi Auto sends one credit opt-in and returns to a fixed tier on request",
     [auto, true], [auto, undefined], [tiers[1], undefined],
   ]);
 });
+
+test("the weekly task works at zero credits and the next message stays free on Auto", async ({ page }, testInfo) => {
+  const tiers = ["puppy", "hound", "wolf", "werewolf"].map((name) => "qualitati:mimi-" + name);
+  const auto = "qualitati:mimi-auto";
+  const sent = (page as unknown as { userMessages: {model: string; weekly_week?: string; auto_credits?: boolean}[] }).userMessages;
+  await page.route("**/v1/settings", (r) => r.fulfill({
+    json: {
+      model: "anthropic:claude-opus-4-8", models: ["anthropic:claude-opus-4-8", ...tiers],
+      model_ready: true, onboarded: true, auto_models: { [auto]: tiers },
+      model_labels: {
+        [auto]: "Mimi Auto", "anthropic:claude-opus-4-8": "Claude Opus 4.8",
+        [tiers[0]]: "Mimi Puppy", [tiers[1]]: "Mimi Hound", [tiers[2]]: "Mimi Wolf", [tiers[3]]: "Mimi Werewolf",
+      },
+    },
+  }));
+  await page.route("**/v1/qualitati/status?site=global", (r) => r.fulfill({
+    json: {
+      ok: true, signed_in: true, profile: { credits: 0 },
+      free_tier: {
+        cap: 200, remaining: 50, resets_at: "2026-12-14T00:00:00Z",
+        werewolf_weekly: {
+          week: "2026-12-07", remaining: sent.length ? 0 : 1, resets_at: "2026-12-14T00:00:00Z",
+          max_calls: 12, max_minutes: 60, budget_usd: 1,
+        },
+      },
+    },
+  }));
+  await page.goto("/");
+  const box = page.getByPlaceholder(/Ask Mimi/);
+  await page.locator(".composer .dd .pill").filter({ hasText: "Claude Opus 4.8" }).click();
+  await page.locator(".dd-item").filter({ hasText: "Mimi Auto" }).click();
+  await expect(page.getByText("One free Werewolf task available this week.", { exact: false }).first()).toBeVisible();
+  await box.fill("Write a systematic review");
+  await page.screenshot({path: testInfo.outputPath("weekly-ready.png")});
+  await box.press("Enter");
+  await expect(page.getByText("Free Werewolf task resets Monday at 00:00 UTC.").first()).toBeVisible();
+  await box.fill("Continue");
+  await box.press("Enter");
+  await expect(page.getByText("Echo: Continue", { exact: false }).first()).toBeVisible();
+  expect(sent.map((m) => [m.weekly_week, m.auto_credits])).toEqual([
+    ["2026-12-07", undefined], [undefined, undefined],
+  ]);
+  await page.locator(".composer .dd .pill").filter({ hasText: "Mimi Auto" }).click();
+  await page.locator(".dd-item").filter({ hasText: "Mimi Werewolf" }).click();
+  await expect(page.getByText("Mimi Werewolf uses account credits.").first()).toBeVisible();
+});
