@@ -88,6 +88,10 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
         });
       }
     } else if (m.role === "notice") {
+      if (m.kind === "task_usage") {
+        items.push({ kind: "notice", tone: "info", text: m.text, activitySite: m.site === "cn" ? "cn" : "global" });
+        continue;
+      }
       // Persisted markers (engine `_append_notice`): error/interrupted/model-switch survive
       // reload exactly like the live view rendered them. An error notice is retriable —
       // the Transcript only offers the button when it's the transcript tail.

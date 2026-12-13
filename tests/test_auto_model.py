@@ -764,3 +764,89 @@ def test_a_more_complex_follow_up_cannot_claim_a_second_tier_on_retry(tmp_path):
     _events(engine.retry())
     assert engine.provider.models == [WOLF + "-daily"] * 3
     assert all(call["extra_body"] == {"mimi_daily_task": task.task_id} for call in engine.provider.settings)
+
+
+def test_manual_messages_require_one_explicit_credit_choice_and_recheck_after_reset(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    manager.secrets.put("provider:qualitati", {"api_key": "test-key"})
+    tier = {"wolf_daily": {"day": DAY, "remaining": 0}}
+    monkeypatch.setattr("coworker.server.app.fresh_task_allowance", lambda *_: tier)
+    with TestClient(create_app(manager)) as client:
+        with client.websocket_connect("/ws/session/consent") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            for bad in [{}, {"manual_credits": "yes"}, {"auto_credits": True},
+                        {"manual_credits": True, "daily_day": DAY}, {"manual_credits": True, "steer_only": True}]:
+                assert _send(ws, model=WOLF, **bad)[-1]["type"] == "input_rejected"
+            assert _send(ws, model=AUTO, manual_credits=True)[-1]["type"] == "input_rejected"
+            assert _send(ws, model=WOLF, manual_credits=True)[-1]["type"] == "turn_done"
+            assert _send(ws)[-1]["type"] == "input_rejected"
+            assert _send(ws, model=WOLF)[-1]["type"] == "input_rejected"
+            tier["wolf_daily"]["remaining"] = 5
+            assert _send(ws, model=WOLF, manual_credits=True)[-1]["type"] == "turn_done"
+            tier.clear()
+            assert _send(ws, model=WOLF, manual_credits=True)[-1]["type"] == "input_rejected"
+    assert manager.provider.models == [WOLF, WOLF + "-daily"]
+
+
+def test_a_turn_has_one_account_receipt_across_tools_and_the_prompt_never_sees_the_id(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    manager.secrets.put("provider:qualitati", {"api_key": "test-key"})
+    manager.provider.answers = [tool_turn("read_excerpt", {}), text_turn("OK")]
+    receipts = []
+
+    def receipt(secrets, usage):
+        receipts.append(usage)
+        return "Auto used Wolf. 4 of 5 free tasks left today. 0 credits spent."
+
+    monkeypatch.setattr("coworker.server.app.task_receipt", receipt)
+    with TestClient(create_app(manager)) as client:
+        with client.websocket_connect("/ws/session/receipt") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            events = _send(ws, model=AUTO, text="Hello", task_usage=True, shared_empty=True,
+                           daily_day=DAY, daily_models=["mimi-wolf"])
+            notices = [e["data"] for e in events if e["type"] == "notice" and e["data"]["kind"] == "task_usage"]
+            assert len(notices) == 1 and notices[0]["text"].endswith("0 credits spent.")
+            assert notices[0]["site"] == "global"
+            assert events[-1]["type"] == "turn_done"
+    assert manager.provider.models == [WOLF + "-daily"] * 2
+    assert len(receipts) == 1 and receipts[0]["calls"] == 2
+    assert all(s["extra_body"]["mimi_turn_id"] == receipts[0]["id"] for s in manager.provider.settings)
+    assert "_mimi_turn" not in str(manager.provider.inputs)
+    assert receipts[0]["id"] not in str(manager.provider.inputs)
+    assert manager.session_store.load("receipt").messages[-1]["kind"] == "task_usage"
+
+
+def test_rejected_step_reports_only_the_actual_free_fallback_as_a_settled_call(tmp_path):
+    refusal = RuntimeError('Error code: 409 - {"detail": {"code": "DAILY_TASK_UNAVAILABLE"}}')
+    engine = _engine(tmp_path, refusal, text_turn("Finished"))
+    task = FreeTask.from_frame({"model": AUTO, "daily_day": DAY, "daily_models": ["mimi-wolf"]})
+    _events(engine.run("Check my workbook", free_task=task, track_usage=True))
+    usage = engine.messages[0]["_mimi_turn"]
+    assert usage["calls"] == 1
+    assert engine.provider.settings[-1]["extra_body"] == {
+        "mimi_turn_id": usage["id"], "mimi_fallback_from": "wolf", "mimi_free_only": True,
+    }
+    _events(engine.run("Next task", track_usage=True))
+    assert "mimi_fallback_from" not in engine.provider.settings[-1]["extra_body"]
+    assert engine.provider.settings[-1]["extra_body"]["mimi_turn_id"] != usage["id"]
+
+
+def test_a_delayed_receipt_never_displays_an_unverified_zero(tmp_path, monkeypatch):
+    import httpx
+
+    from coworker.qualitati import task_receipt
+
+    manager = _manager(tmp_path, monkeypatch)
+    manager.secrets.put("provider:qualitati_cn", {"api_key": "test-key"})
+    usage = {"selection": CN, "id": "a" * 32, "calls": 2}
+    replies = [{"pending": True}, {"pending": False, "tiers": ["wolf"], "credits": 0.125,
+                                  "allowances": {"wolf": {"remaining": 4, "limit": 5}}}]
+
+    def post(url, **kw):
+        assert url == "https://qualitati.cn/api/llm/v1/task-receipt"
+        assert kw["json"] == {"turn_id": usage["id"], "calls": 2, "completed": True}
+        return httpx.Response(200, json=replies.pop(0)) if replies else httpx.Response(404)
+
+    monkeypatch.setattr(httpx, "post", post)
+    assert task_receipt(manager.secrets, usage) == "Auto used Wolf. 4 of 5 free tasks left today. 0.125 credits spent."
+    assert "unconfirmed" in task_receipt(manager.secrets, usage)

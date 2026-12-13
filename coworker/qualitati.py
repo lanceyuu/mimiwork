@@ -548,3 +548,64 @@ def report_problem(secrets: Any, error: str, context: str = "", site: str = "glo
     if r.status_code != 200:
         return {"ok": False, "error": _detail(r) or f"HTTP {r.status_code}"}
     return {"ok": True}
+
+
+def fresh_task_allowance(secrets: Any, model: str) -> Optional[dict]:
+    """Recheck a manual paid choice in case the free pool has reset since the picker opened."""
+    site = site_for_model(model)
+    if not site:
+        return None
+    auth = site_credentials(secrets, site)
+    if not auth["api_key"]:
+        return None
+    return QualitatiClient(secrets, site)._free_tier({"X-API-Key": auth["api_key"]})
+
+
+def task_receipt(secrets: Any, usage: dict) -> str:
+    """Summarize only settled gateway data. A delayed or older gateway cannot imply a free task."""
+    import math
+    import time
+
+    pending = "Task cost is still unconfirmed."
+    model = usage["selection"]
+    site = site_for_model(model)
+    if not site:
+        return pending
+    auth = site_credentials(secrets, site)
+    if not auth["api_key"]:
+        return pending
+    try:
+        for pause in (0, 0.1, 0.25):
+            if pause:
+                time.sleep(pause)
+            response = httpx.post(
+                f"{auth['base']}/api/llm/v1/task-receipt",
+                headers={"X-API-Key": auth["api_key"]},
+                json={"turn_id": usage["id"], "calls": usage["calls"], "completed": True},
+                timeout=1.5,
+            )
+            if response.status_code != 200:
+                return pending
+            data = response.json()
+            if data.get("pending") is False:
+                break
+        else:
+            return pending
+        tiers = data["tiers"]
+        cost = data["credits"]
+        if (not isinstance(tiers, list) or not tiers
+                or any(tier not in ("puppy", "hound", "wolf", "werewolf") for tier in tiers)
+                or type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0):
+            return pending
+        labels = " and ".join(tier.title() for tier in tiers)
+        parts = [f"Auto used {labels}." if model.endswith(":mimi-auto") else f"{labels}."]
+        for tier in tiers:
+            pool = data.get("allowances", {}).get(tier)
+            if pool:
+                label = tier.title() + " " if len(tiers) > 1 else ""
+                parts.append(f"{pool['remaining']} of {pool['limit']} free {label}tasks left today.")
+        amount = f"{cost:.6f}".rstrip("0").rstrip(".")
+        parts.append(f"{amount} {'credit' if amount == '1' else 'credits'} spent.")
+        return " ".join(parts)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        return pending

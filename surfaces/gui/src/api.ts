@@ -2848,7 +2848,11 @@ export class Session {
       type: "user_message",
       text,
       ...(model ? { model } : {}),
-      ...(autoCredits ? { auto_credits: true } : {}),
+      ...(/^qualitati(_cn)?:mimi-(auto|puppy|hound|wolf|werewolf)$/.test(model ?? "") ? { task_usage: true } : {}),
+      ...(autoCredits && model?.endsWith(":mimi-auto") ? { auto_credits: true } : {}),
+      ...(autoCredits && !steerOnly && !offer?.day && !offer?.week && /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(model ?? "")
+        ? { manual_credits: true } : {}),
+      ...(offer?.sharedEmpty ? { shared_empty: true } : {}),
       ...(offer?.day ? { daily_day: offer.day, daily_models: offer.models } : {}),
       ...(offer?.week ? { weekly_week: offer.week, weekly_models: offer.models } : {}),
       ...(steerOnly ? { steer_only: true } : {}),
@@ -2897,9 +2901,10 @@ export class Session {
 
   // Re-run a turn that ended in a provider error — no new user message; the server
   // guards on the history tail so a stray frame is a no-op.
-  retry(model?: string, offer?: AllowanceRequest) {
+  retry(model?: string, offer?: AllowanceRequest, manualCredits = false) {
     this.send({
       type: "retry", model,
+      ...(manualCredits ? { manual_credits: true } : {}),
       ...(offer?.day ? { daily_day: offer.day } : {}),
       ...(offer?.week ? { weekly_week: offer.week } : {}),
     });
@@ -2944,7 +2949,7 @@ export function siteOfModel(model: string | null | undefined): QualitatiSite | n
   return provider === "qualitati" ? "global" : provider === "qualitati_cn" ? "cn" : null;
 }
 
-export type AllowanceRequest = { day?: string; week?: string; models?: string[] };
+export type AllowanceRequest = { sharedEmpty?: boolean; day?: string; week?: string; models?: string[] };
 export type WeeklyAllowance = {
   week: string; remaining: number; resets_at: string;
   limit?: number; // The first Werewolf-only catalogue omitted the limit (one task).

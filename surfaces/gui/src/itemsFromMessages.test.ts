@@ -170,3 +170,10 @@ it("replays the Auto choice as information without a retry button", () => {
     { kind: "notice", tone: "info", text },
   ]);
 });
+
+it("opens the right account from a saved usage line without offering a retry", () => {
+  const text = "Auto used Wolf. 4 of 5 free tasks left today. 0 credits spent.";
+  expect(itemsFromMessages([{ role: "notice", kind: "task_usage", site: "cn", text }])).toEqual([
+    { kind: "notice", text, tone: "info", activitySite: "cn" },
+  ]);
+});

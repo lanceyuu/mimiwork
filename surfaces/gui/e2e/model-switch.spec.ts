@@ -8,6 +8,8 @@ import { test } from "./fixtures";
 type ModelMessage = {
   model: string;
   auto_credits?: boolean;
+  manual_credits?: boolean;
+  task_usage?: boolean;
   daily_day?: string;
   daily_models?: string[];
   weekly_week?: string;
@@ -199,13 +201,40 @@ test("Auto and manual selections show and send only the available daily models",
   await expect(page.getByText("Free tasks reset daily at 00:00 UTC.")).toBeVisible();
   await expect(picker.locator(".dd-badge")).toBeInViewport({ ratio: 1 });
   await page.screenshot({path: testInfo.outputPath("model-allowances-used.png")});
-  await choose("Mimi Auto");
+  await box.fill("Continue with free models");
+  await box.press("Enter");
+  await expect(box).toHaveValue("Continue with free models");
+  await page.getByRole("button", { name: "Continue with Auto for free" }).click();
+  await expect(box).toHaveValue("Continue with free models");
   await send("Continue with free models");
   expect(sent.every((m) => m.daily_day === limits.day && !m.weekly_week && !m.weekly_models)).toBe(true);
   expect(sent.map((m) => [m.model, m.daily_models])).toEqual([
     [auto, ["mimi-wolf", "mimi-werewolf"]], [tiers[2], ["mimi-wolf"]],
     [tiers[3], ["mimi-werewolf"]], [auto, ["mimi-wolf"]],
   ]);
+  await choose("Mimi Werewolf");
+  const approve = page.getByRole("checkbox", { name: "Use credits for this message" });
+  await approve.check();
+  await send("Review the reports again");
+  expect(sent[4]).toMatchObject({ manual_credits: true, task_usage: true, model: tiers[3] });
+  expect(sent[4].auto_credits).toBeUndefined();
+  expect(sent[4].daily_day).toBeUndefined();
+  await expect(approve).not.toBeChecked();
+  await box.fill("Use another task");
+  await box.press("Enter");
+  await expect(box).toHaveValue("Use another task");
+  expect(sent).toHaveLength(5);
+  await box.fill("Check my allowance again");
+  await approve.check();
+  await box.press("Enter");
+  await expect(page.getByText("Could not check the free allowance")).toBeVisible();
+  await expect(box).toHaveValue("Check my allowance again");
+  await expect(approve).not.toBeChecked();
+  const receipt = page.locator(".notice").filter({hasText: "1.25 credits spent."});
+  await expect(receipt).toHaveCount(1);
+  await page.screenshot({path: testInfo.outputPath("paid-receipt.png")});
+  await receipt.getByRole("button", { name: "Activity" }).click();
+  await expect(page.getByText("Activity", { exact: true }).first()).toBeVisible();
 });
 
 test("a new Mimi chat starts on Auto and keeps a manual draft while its free count is unknown", async ({ page }, testInfo) => {

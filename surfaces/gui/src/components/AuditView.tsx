@@ -20,7 +20,7 @@ const CARD = "rounded-xl2 border border-line bg-panel";
 const INPUT = "px-3 py-1.5 rounded-lg border border-line bg-paper text-[13px] text-ink outline-none focus:border-accent";
 const BTN_ACCENT = "text-[12.5px] px-3 py-1.5 rounded-lg bg-ink text-paper shrink-0";
 
-export function AuditView() {
+export function AuditView({ site = "global" }: { site?: "global" | "cn" }) {
   const t = useT();
   const [edge, setEdge] = useState<EdgeProfile | null>(null);
   const [fiveA, setFiveA] = useState<FiveAProfile | null>(null);
@@ -57,12 +57,14 @@ export function AuditView() {
   };
 
   useEffect(() => {
-    refresh();
+    load({});
     // Credits load alongside the tool log; signed out, the panel simply isn't there.
-    qualitatiCredits(50)
-      .then(setCredits)
-      .catch(() => setCredits(null));
-  }, []);
+    let active = true;
+    qualitatiCredits(50, site)
+      .then((ledger) => { if (active) setCredits(ledger); })
+      .catch(() => { if (active) setCredits(null); });
+    return () => { active = false; };
+  }, [site]);
 
   // The EDGE profile rides on the same settings payload as the hours-saved total,
   // so the shape and the hours can never disagree — they are the same minutes.

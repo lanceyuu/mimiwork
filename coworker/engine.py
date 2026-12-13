@@ -29,7 +29,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from . import compaction as _compaction
 from . import repetition as _repetition
-from .auto_model import AUTO_LABELS, TASK_MODELS, AutoRoute, FreeTask, idle_model
+from .auto_model import AUTO_LABELS, CHAT_MODELS, TASK_MODELS, AutoRoute, FreeTask, idle_model
 from .content_policy import INSTRUCTION as CONTENT_INSTRUCTION
 from .content_policy import REFUSAL as CONTENT_REFUSAL
 from .content_policy import prohibited_request
@@ -209,6 +209,7 @@ class TurnEngine:
         self._auto_selection = model if model in AUTO_LABELS else None
         self._task_selection: Optional[str] = None
         self._free_task: FreeTask | None = None
+        self.chat_usage: dict[str, Any] | None = None
         self.model = idle_model(model)
         self.auto_models: Optional[Callable[[str], list[str]]] = None
         self.approver = approver or _deny_all
@@ -415,6 +416,7 @@ class TurnEngine:
         source: Optional[dict[str, Any]] = None,
         display: Optional[str] = None,
         auto_credits: bool = False,
+        track_usage: bool = False,
         free_task: FreeTask | None = None,
     ) -> AsyncIterator[Event]:
         # `user_input` is a string, or OpenAI content-parts (text + image_url) for attachments.
@@ -434,6 +436,8 @@ class TurnEngine:
             message["source"] = source
         if display is not None:
             message["_display"] = display
+        if track_usage and self.selected_model in CHAT_MODELS:
+            message["_mimi_turn"] = {"id": secrets.token_hex(16), "selection": self.selected_model, "calls": 0}
         if free_task:
             if free_task.selection != self.selected_model:
                 raise ValueError("Free task does not match the selected model")
@@ -628,12 +632,22 @@ class TurnEngine:
         return []
 
     async def _loop(self, *, auto_credits: bool = False) -> AsyncIterator[Event]:
+        latest = next((m for m in reversed(self.messages) if m.get("role") == "user" and not m.get("steering")), {})
+        saved = latest.get("_mimi_turn")
+        self.chat_usage = None
+        if saved and self.selected_model in CHAT_MODELS:
+            if saved.get("selection") != self.selected_model:
+                # A retry under a different account must never query the old account's usage.
+                saved = latest["_mimi_turn"] = {"id": secrets.token_hex(16), "selection": self.selected_model, "calls": 0}
+            self.chat_usage = saved
         task = self._saved_task()
         task_models = task.models if task else ()
         selection = self._auto_selection
         route = None
         if selection:
             choices = self.auto_models(selection) if self.auto_models else []
+            if task and task.shared_empty:
+                choices = [m for m in choices if m.partition(":")[2] in task_models]
             route = AutoRoute.for_turn(selection, choices, auto_credits, task_models)
             error = "Mimi Auto needs Puppy and Hound on this account. Reconnect or choose a model."
             request = next((m.get("content") for m in reversed(self.messages) if m.get("role") == "user"), None)
@@ -664,6 +678,7 @@ class TurnEngine:
         finally:
             # A second message, Retry, or a background task needs fresh consent.
             self._free_task = None
+            self.chat_usage = None
             if selection or self._task_selection:
                 self.model = idle_model(self.selected_model)
             self._task_selection = None
@@ -1358,6 +1373,8 @@ class TurnEngine:
                 fallback = route.fall_back_to_free(self.model, task_unavailable=unavailable)
                 if not fallback:
                     raise
+            if unavailable and self.chat_usage:
+                self.chat_usage["fallback_from"] = self.model.partition(":mimi-")[2]
             self.model = fallback
             tier = fallback.partition(":mimi-")[2].title()
             text = f"Not enough credits. Auto switched to Mimi {tier} using today's free allowance."
@@ -1403,8 +1420,14 @@ class TurnEngine:
             task = self._free_task
             model += f"-{task.period}"
             settings = {**settings, "extra_body": {f"mimi_{task.period}_task": task.task_id}}
-        elif (self._free_task or self._auto_selection) and model.endswith((":mimi-hound", ":mimi-puppy")):
+        elif (self._free_task or self._auto_selection or self.chat_usage) and model.endswith((":mimi-hound", ":mimi-puppy")):
             settings = {**settings, "extra_body": {"mimi_free_only": True}}
+        usage = self.chat_usage
+        if usage:
+            extra = {**(settings.get("extra_body") or {}), "mimi_turn_id": usage["id"]}
+            if usage.get("fallback_from") and model.endswith((":mimi-hound", ":mimi-puppy")):
+                extra["mimi_fallback_from"] = usage["fallback_from"]
+            settings = {**settings, "extra_body": extra}
         provider = self.provider
         # Reapply on every request, including resumed conversations and custom
         # providers. Workspace instructions and tool approvals cannot turn it off.
@@ -1473,7 +1496,12 @@ class TurnEngine:
 
         loop.run_in_executor(None, produce)
         try:
+            counted = False
             async for item in self._drain(queue):
+                # Refusals before the first byte never reached a billable step.
+                if usage and not counted:
+                    usage["calls"] += 1
+                    counted = True
                 slots.release()
                 yield item
         finally:
@@ -2619,6 +2647,8 @@ class TurnEngine:
                 message["source"] = source
             if self._free_task:
                 self._free_task.save(message)
+            if self.chat_usage:
+                message["_mimi_turn"] = self.chat_usage
             self.messages.append(message)
         self._steering = []
 
@@ -2638,7 +2668,7 @@ class TurnEngine:
         # one. Whole `notice` messages (error/interrupted/model-switch markers) are
         # display-only too: dropped entirely.
         _SIDECARS = ("source", "_display", "ts", "reasoning", "usage", "steering", "_images",
-                     "_free_task", "_weekly_task", "_weekly_model", "_weekly_models")
+                     "_mimi_turn", "_free_task", "_weekly_task", "_weekly_model", "_weekly_models")
         # Auto-compaction (OPE-27): everything before the boundary is represented by the
         # compacted block. Outbound-only — the canonical history stays intact — and the
         # block+tail are byte-stable between turns, so prompt caching keeps working.

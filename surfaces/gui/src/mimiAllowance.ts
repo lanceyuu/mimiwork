@@ -51,7 +51,12 @@ export function allowanceRequest(model: string, tier: FreeTier): AllowanceReques
     }
     models.push(id);
   }
-  if (day) return { day, models };
-  if (week) return { week, models };
+  const skipShared = !manual && tier?.remaining === 0 ? { sharedEmpty: true } : {};
+  if (day) return { day, models, ...skipShared };
+  if (week) return { week, models, ...skipShared };
   return {};
+}
+
+export function manualCreditsRequired(model: string, offer: AllowanceRequest | null) {
+  return !!offer && !offer.day && !offer.week && /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(model);
 }

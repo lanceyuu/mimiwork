@@ -171,6 +171,7 @@ from ..events import TurnOutcome
 from ..inbox import VIS_INBOX, VIS_INLINE, args_preview
 from ..permissions import Mode
 from ..providers import AssistantTurn
+from ..qualitati import fresh_task_allowance, site_for_model, task_receipt
 from .connector_oauth import ConnectorSignIns
 from .manager import SessionManager
 
@@ -2342,9 +2343,36 @@ def create_app(manager: SessionManager) -> FastAPI:
             "iteration_end",
         }
 
+        async def manual_choice(frame, offer, *, retry=False):
+            """Paid consent belongs to one named model, never a later turn or queued steer."""
+            model = frame.get("model") or engine.selected_model
+            consent = frame.get("manual_credits", False)
+            if type(consent) is not bool or (consent and (
+                model not in TASK_MODELS or not frame.get("model") or offer or frame.get("steer_only")
+            )):
+                raise ValueError("Invalid credit choice")
+            if model not in TASK_MODELS or offer or session_id.startswith("__run__"):
+                return offer
+            if (retry and engine._saved_task()) or frame.get("steer_only") is True:
+                return None
+            if not consent or manager.is_running(session_id):
+                raise ValueError("Choose how to pay for this task")
+            # A picker left open overnight might have the previous day's zero.
+            tier = await asyncio.to_thread(fresh_task_allowance, manager.secrets, model)
+            if not tier:
+                raise ValueError("Could not check the free allowance")
+            name = model.partition(":mimi-")[2]
+            for period, key in (("daily", "day"), ("weekly", "week")):
+                pool = tier.get(f"{name}_{period}")
+                if pool:
+                    if pool["remaining"] > 0:
+                        return FreeTask.from_frame({"model": model, f"{period}_{key}": pool[key]}, retry=retry)
+                    break
+            return None
+
         async def run_turn(
             content, *, retry: bool = False, display=None, auto_credits=False, free_task=None,
-            paid_model="",
+            paid_model="", track_usage=False,
         ) -> None:
             # The receive loop atomically claims this session before scheduling the task.
             # Keeping the claim outside prevents two back-to-back frames from both starting.
@@ -2355,7 +2383,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                     if retry
                     else engine.run(
                         content, display=display, auto_credits=auto_credits,
-                        free_task=free_task,
+                        free_task=free_task, track_usage=track_usage,
                     )
                 )
                 async for event in events:
@@ -2372,6 +2400,22 @@ def create_app(manager: SessionManager) -> FastAPI:
                         manager.record_time_saved(
                             session_id, (event.data or {}).get("time_saved") or {}
                         )
+                        usage = getattr(engine, "chat_usage", None)
+                        if (event.data or {}).get("status") == "completed" and usage and usage["calls"]:
+                            # A receipt is optional. Failed accounting lookups must not turn
+                            # a completed answer into a retriable error.
+                            try:
+                                text = await asyncio.wait_for(
+                                    asyncio.to_thread(task_receipt, manager.secrets, dict(usage)), timeout=2,
+                                )
+                            except Exception:
+                                text = "Task cost is still unconfirmed."
+                            site = site_for_model(usage["selection"])
+                            engine._append_notice("task_usage", text)
+                            engine.messages[-1]["site"] = site
+                            await manager.broadcast_session(session_id, {
+                                "type": "notice", "data": {"kind": "task_usage", "text": text, "site": site},
+                            })
                     if event.type.value in _CHECKPOINTS:
                         manager.save(session_id, engine)
             except Exception as exc:
@@ -2442,7 +2486,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         async def claim_turn(
             *, retry: bool = False, content=None, display=None, steer_text: str = "",
             auto_credits: bool = False, free_task: FreeTask | None = None,
-            paid_model: str = "",
+            paid_model: str = "", track_usage: bool = False,
         ) -> None:
             if not manager.try_mark_running(session_id):
                 # Busy is not a dead end any more: a plain typed message steers the
@@ -2465,7 +2509,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                 return
             asyncio.create_task(run_turn(
                 content, retry=retry, display=display, auto_credits=auto_credits,
-                free_task=free_task, paid_model=paid_model,
+                free_task=free_task, paid_model=paid_model, track_usage=track_usage,
             ))
             # Start the engine's fresh cancellation scope before accepting another
             # frame, so an immediate Stop cannot be erased by run() initialization.
@@ -2542,13 +2586,15 @@ def create_app(manager: SessionManager) -> FastAPI:
                     model = message.get("model", "")
                     try:
                         free_task = FreeTask.from_frame(message, retry=True)
+                        free_task = await manual_choice(message, free_task, retry=True)
                         if not isinstance(model, str) or (model and model != engine.selected_model):
                             raise ValueError("Invalid retry selection")
                     except ValueError:
                         await reject_input("Check the selected model and retry.")
                         await ws.send_json({"type": "session_status", "data": manager.session_status(session_id)})
                         continue
-                    await claim_turn(retry=True, free_task=free_task, paid_model=model if not free_task else "")
+                    await claim_turn(retry=True, free_task=free_task,
+                                     paid_model=model if message.get("manual_credits") and not free_task else "")
                 elif kind == "set_mode":
                     try:
                         engine.permissions.mode = Mode(message.get("mode"))
@@ -2666,6 +2712,11 @@ def create_app(manager: SessionManager) -> FastAPI:
                     # message. A queued steer cannot change a running task's budget.
                     try:
                         free_task = FreeTask.from_frame(message)
+                        free_task = await manual_choice(message, free_task)
+                        if any(type(message.get(k, False)) is not bool for k in ("task_usage", "shared_empty")):
+                            raise ValueError("Invalid task flags")
+                        if message.get("shared_empty") and (not free_task or model not in AUTO_LABELS):
+                            raise ValueError("Invalid allowance selection")
                     except ValueError:
                         await reject_input("Check the free allowance for the selected model and try again.")
                         continue
@@ -2709,8 +2760,9 @@ def create_app(manager: SessionManager) -> FastAPI:
                     ):
                         await reject_input("The task ended before your follow-up arrived. Check the model and send it again.")
                         continue
-                    if (model in AUTO_LABELS or free_task) and (
-                        model != engine.selected_model or ((free_task or auto_credits) and manager.is_running(session_id))
+                    if (model in AUTO_LABELS or free_task or message.get("manual_credits")) and (
+                        model != engine.selected_model
+                        or ((free_task or auto_credits or message.get("manual_credits")) and manager.is_running(session_id))
                     ):
                         await reject_input("The active model or task changed. Review the model and send again.")
                         continue
@@ -2738,6 +2790,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                             content=content,
                             display=display,
                             auto_credits=auto_credits,
+                            track_usage=message.get("task_usage", False) and not session_id.startswith("__run__"),
                             free_task=free_task,
                             # Only a plain typed message may steer a running turn:
                             # attachments and /skill runs need a fresh turn's framing.

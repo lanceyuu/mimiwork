@@ -71,6 +71,72 @@ describe("Daily model labels", () => {
     wolf_daily: { ...limits, remaining: 5, limit: 5 },
     werewolf_daily: { ...limits, remaining: 2, limit: 3 },
   };
+  const auto = "qualitati:mimi-auto";
+  const spent = {
+    ...freeTier,
+    wolf_daily: { ...freeTier.wolf_daily, remaining: 0 },
+    werewolf_daily: { ...freeTier.werewolf_daily, remaining: 0 },
+  };
+
+  it.each([wolf, werewolf])("asks before using credits on %s and consumes approval for one send", (model) => {
+    const onSend = vi.fn();
+    render(<Composer {...props({ model, models, freeTier: spent, onSend })} />);
+    const draft = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const check = screen.getByRole("checkbox", { name: "Use credits for this message" }) as HTMLInputElement;
+    const send = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+    expect(screen.getByText(/local time/).textContent).toContain(
+      new Date(limits.resets_at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }),
+    );
+    fireEvent.change(draft, { target: { value: "Compare reports" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    expect(send.disabled).toBe(true);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(draft.value).toBe("Compare reports");
+    fireEvent.click(check);
+    fireEvent.click(send);
+    expect(onSend).toHaveBeenCalledWith("Compare reports", [], undefined, true);
+    expect(check.checked).toBe(false);
+    expect(send.disabled).toBe(true);
+    fireEvent.change(draft, { target: { value: "One more" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(draft.value).toBe("One more");
+  });
+
+  it("only offers free Auto with an eligible, enabled model on this account and keeps the draft on switch", () => {
+    const onSend = vi.fn();
+    const onModelChange = vi.fn();
+    const p = props({ model: wolf, models, freeTier: spent, onSend, onModelChange, autoModels: { [auto]: [wolf, werewolf] } });
+    const { rerender } = render(<Composer {...p} />);
+    const draft = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const option = () => screen.queryByRole("button", { name: "Continue with Auto for free" });
+    fireEvent.change(draft, { target: { value: "Draft my reply" } });
+    expect(option()).toBeNull();
+    const shared = { ...spent, remaining: 12 };
+    rerender(<Composer {...p} freeTier={shared} autoModels={{ [auto]: ["qualitati_cn:mimi-puppy", wolf] }} />);
+    expect(option()).toBeNull();
+    rerender(<Composer {...p} freeTier={shared} autoModels={{ [auto]: ["qualitati:mimi-puppy", wolf] }} />);
+    expect(option()).toBeTruthy();
+    rerender(<Composer {...p} freeTier={{ ...spent, werewolf_daily: freeTier.werewolf_daily }} />);
+    fireEvent.click(option()!);
+    expect(onModelChange).toHaveBeenCalledWith(auto);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(draft.value).toBe("Draft my reply");
+  });
+
+  it("keeps the draft and asks again when the account check blocks the send", () => {
+    const onSend = vi.fn(() => false);
+    render(<Composer {...props({ model: wolf, models, freeTier: spent, onSend })} />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const check = screen.getByRole("checkbox") as HTMLInputElement;
+    fireEvent.change(box, { target: { value: "Compare reports" } });
+    fireEvent.click(check);
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(check.checked).toBe(false);
+    expect(box.value).toBe("Compare reports");
+  });
+
   it("offers a remaining Werewolf task before a paid Wolf when today's requests run out", () => {
     const onModelChange = vi.fn();
     render(<Composer {...props({
@@ -87,6 +153,8 @@ describe("Daily model labels", () => {
     rerender(<Composer {...props({ model: wolf, models, freeTier })} />);
     fireEvent.click(screen.getByRole("button", { name: /Mimi Wolf 5\/5 free today/ }));
     expect(screen.getByText("2/3 free today")).toBeTruthy();
+    expect(screen.getAllByText(/Find errors in a spreadsheet/)[0].closest(".dd-item")?.textContent).toContain("Mimi Wolf");
+    expect(screen.getByText(/Cross-check reports/).closest(".dd-item")?.textContent).toContain("Mimi Werewolf");
     expect(screen.getByText("Check allowance").closest(".dd-item")?.textContent).toContain("质见中国");
     expect(screen.getByText("mimi-wolf").closest(".dd-item")?.querySelector(".dd-badge")).toBeNull();
   });

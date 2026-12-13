@@ -18,6 +18,7 @@ FREE = ("mimi-puppy", "mimi-hound")
 PAID = ("mimi-wolf", "mimi-werewolf")
 TASK_MODELS = {s["provider"] + ":" + tier for s in SITES.values() for tier in PAID}
 _TIERS = FREE + PAID
+CHAT_MODELS = set(AUTO_LABELS) | {s["provider"] + ":" + tier for s in SITES.values() for tier in _TIERS}
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,7 @@ class FreeTask:
     task_id: str
     selection: str
     models: tuple[str, ...]
+    shared_empty: bool = False
 
     @classmethod
     def from_frame(cls, frame: dict[str, Any], *, retry: bool = False) -> FreeTask | None:
@@ -61,10 +63,11 @@ class FreeTask:
             models = ["mimi-werewolf"]
         else:
             raise ValueError("Missing daily task models")
-        return cls(period, f"{stamp}/{secrets.token_hex(16)}", selection, tuple(models))
+        return cls(period, f"{stamp}/{secrets.token_hex(16)}", selection, tuple(models), frame.get("shared_empty") is True)
 
     def save(self, message: dict[str, Any]) -> None:
         message["_free_task"] = {
+            **({"shared_empty": True} if self.shared_empty else {}),
             "period": self.period, "id": self.task_id, "selection": self.selection, "models": list(self.models),
         }
 
@@ -73,7 +76,8 @@ class FreeTask:
         saved = message.get("_free_task")
         if saved:
             if saved["selection"] == selection:
-                return cls(saved["period"], saved["id"], selection, tuple(saved["models"]))
+                return cls(saved["period"], saved["id"], selection, tuple(saved["models"]),
+                           saved.get("shared_empty") is True)
         elif message.get("_weekly_model") == selection and message.get("_weekly_task"):
             # Sessions saved before the daily rollout may be awaiting a tool approval.
             return cls("weekly", message["_weekly_task"], selection,

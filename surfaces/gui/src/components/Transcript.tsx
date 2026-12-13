@@ -449,6 +449,8 @@ interface Props {
   // Re-run the failed turn (no new user message). Offered only on a retriable notice that
   // is the transcript tail of an idle session — anywhere else the error is history.
   onRetry?: () => void;
+  retryNeedsCredits?: boolean;
+  onOpenActivity?: (site: "global" | "cn") => void;
   // MEMORY-SPEC §5.1: undo a just-announced write. `previous` (set when the write was
   // an edit) is the text to restore; without it the memory is deleted.
   onUndoMemory?: (id: number, previous?: string) => void;
@@ -483,7 +485,7 @@ export function retryAnchor(items: Item[]): number {
   return -1;
 }
 
-export function Transcript({ items, onApprove, runTask, unattended, running, since, streamingText, onRetry, onUndoMemory, onShowMe }: Props) {
+export function Transcript({ items, onApprove, runTask, unattended, running, since, streamingText, onRetry, retryNeedsCredits, onOpenActivity, onUndoMemory, onShowMe }: Props) {
   const t = useT();
   // §33 grouping: a turn = the maximal run of assistant/tool/resolved-approval items between
   // breakers (user, connector, notices, plan/dir requests…). Trailing assistant texts are the
@@ -637,9 +639,12 @@ export function Transcript({ items, onApprove, runTask, unattended, running, sin
             return (
               <div className={"notice " + (item.tone === "warn" ? "warn" : "")} key={bi}>
                 {item.text}
+                {item.activitySite && onOpenActivity && (
+                  <button className="link ml-2" onClick={() => onOpenActivity(item.activitySite!)}>{t("Activity")}</button>
+                )}
                 {item.retriable && !running && onRetry && block.i === retryAnchor(items) && (
                   <button className="btn ml-2" data-testid="notice-retry" onClick={onRetry}>
-                    Retry
+                    {retryNeedsCredits ? t("Retry with credits if needed") : t("Retry")}
                   </button>
                 )}
                 {item.tone === "warn" && block.i === retryAnchor(items) && (

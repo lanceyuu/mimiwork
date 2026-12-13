@@ -51,3 +51,9 @@ describe("Chat allowances", () => {
     expect(allowanceRequest("other:mimi-wolf", null)).toEqual({});
   });
 });
+
+it("skips the exhausted shared pool when Auto can use a remaining premium task", () => {
+  expect(allowanceRequest(auto, { ...shared, remaining: 0, wolf_daily: daily })).toEqual({
+    day: daily.day, models: ["mimi-wolf"], sharedEmpty: true,
+  });
+});

@@ -12,7 +12,7 @@ import { useT } from "../../i18n";
 import { openExternal } from "../../tauri";
 import { Toggle } from "../Toggle";
 import { CHIP_OFF, CHIP_OK, CHIP_WARN, FOOT, GRP, PILL_ACCENT, PILL_LINE, ROW } from "./ui";
-import { effortsFor, firstModelOption, modelOption } from "./codingAgentModels";
+import { effortsFor, firstModelOption, modelListSource, modelOption } from "./codingAgentModels";
 import { ReportProblem } from "../ReportProblem";
 
 // Claude Code, Codex, opencode, Cursor and Gemini CLI, connected like any other tool: installed where, signed in as whom,
@@ -346,12 +346,14 @@ function AgentCard({
                 data-testid="coding-agent-model-select"
               >
                 <option value="">{firstOption}</option>
-                {a.models.map((m) => (
-                  <option key={m.id} value={m.id} title={m.description}>
-                    {modelOption(m, t)}
-                  </option>
-                ))}
-                <option value={CUSTOM}>{t("Custom…")}</option>
+                <optgroup label={modelListSource(a, t)}>
+                  {a.models.map((m) => (
+                    <option key={m.id} value={m.id} title={m.description}>
+                      {modelOption(m, t)}
+                    </option>
+                  ))}
+                </optgroup>
+                <option value={CUSTOM}>{custom && draft === null ? t("Saved") + " (" + a.model + ")" : t("Custom…")}</option>
               </select>
             )}
             {(custom || a.models.length === 0) && (

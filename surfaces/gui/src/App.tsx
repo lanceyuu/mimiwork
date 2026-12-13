@@ -63,7 +63,7 @@ import { InboxItemCard } from "./components/InboxItemCard";
 import { isTauri, platformOS, startWindowDrag } from "./tauri";
 import { Icon } from "./components/Icon";
 import { nextPose } from "./mimiPose";
-import { allowanceRequest } from "./mimiAllowance";
+import { allowanceRequest, manualCreditsRequired } from "./mimiAllowance";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingBlock, Transcript } from "./components/Transcript";
 import { Composer, type ComposerDraft } from "./components/Composer";
@@ -238,6 +238,7 @@ export function App() {
   const [running, setRunning] = useState(false);
   // Mimi Puppy's free allowance today (owner ask 2026-09-04: warn before the gateway
   // refuses). Polled every minute and after every turn; the composer shows the banner.
+  const [activitySite, setActivitySite] = useState<"global" | "cn">("global");
   const [accountCredits, setAccountCredits] = useState<number | null>(null);
   const [allowance, setAllowance] = useState<Pick<QualitatiStatus, "site" | "free_tier">>({});
   const accountSite = siteOfModel(model) ?? "global";
@@ -522,7 +523,7 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // A pending composer prefill (text + attachments) pushed from the session start panel.
-  const [composerPrefill, setComposerPrefill] = useState<{ text: string; attachments?: Attachment[]; nonce: number }>();
+  const [composerPrefill, setComposerPrefill] = useState<{ text: string; attachments?: Attachment[]; nonce: number; restore?: boolean }>();
   // The nonce must never go backwards: the composer ignores a nonce it has already applied,
   // and the prefill state is cleared once consumed — so deriving the next nonce from the
   // state restarted at 1 and the SECOND starter card silently did nothing.
@@ -638,6 +639,7 @@ export function App() {
   }, []);
 
   const sessionRef = useRef<Session | null>(null);
+  const pendingManual = useRef<{ session: Session; item: Extract<Item, { kind: "user" }> } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Only the intended chat may send the prompt, even if another socket opens first.
   const pendingPromptRef = useRef<
@@ -927,9 +929,9 @@ export function App() {
                 if (visit.current.id !== sessionId || sessionRef.current !== session) return;
                 const scheduled = sessionId.startsWith("__run__");
                 const offer = allowanceRequest(scheduled ? "" : selected, tier);
-                if (!offer) {
+                if (!offer || (!scheduled && manualCreditsRequired(selected, offer))) {
                   prefillComposer(shown, req.attachments);
-                  setAppNotice("Check the free allowance before sending.");
+                  setAppNotice(!offer ? "Check the free allowance before sending." : "Choose Auto or allow credits for this task.");
                   return;
                 }
                 visit.current.firstTurn ??= shown;
@@ -972,6 +974,7 @@ export function App() {
           break;
         }
         case "turn_start":
+          if (pendingManual.current?.session === session) pendingManual.current = null;
           wasRunning = true;
           setRunning(true);
           setStopping(false);
@@ -1152,6 +1155,7 @@ export function App() {
         case "notice":
           setItems((p) => [...p, {
             kind: "notice", tone: d.kind === "source_warning" ? "warn" : "info", text: d.text || "",
+            ...(d.kind === "task_usage" ? { activitySite: d.site === "cn" ? "cn" as const : "global" as const } : {}),
           }]);
           break;
         case "interrupted":
@@ -1180,12 +1184,21 @@ export function App() {
             { kind: "notice", tone: "info", text: "Your message takes priority. Mimi will follow it as soon as the current step can stop safely." },
           ]);
           break;
-        case "input_rejected":
+        case "input_rejected": {
+          // A paid choice is checked again by the sidecar. A failed check
+          // returns the message to the composer without restoring consent.
+          const rejected = pendingManual.current?.session === session ? pendingManual.current.item : null;
+          if (rejected) {
+            pendingManual.current = null;
+            setComposerPrefill({ text: rejected.text, attachments: rejected.attachments, nonce: ++prefillNonce.current, restore: true });
+            refreshFreeTier();
+          }
           setItems((p) => [
-            ...p,
+            ...p.filter((item) => item !== rejected),
             { kind: "notice", tone: "warn", text: d.error || "That message was rejected." },
           ]);
           break;
+        }
         case "turn_done":
           setItems(clearComputerPrompts);
           if (wasRunning && d.completed === true) alertUser("done", "Mimi finished", "Your task is done. Open MimiWork to see the result.");
@@ -1209,10 +1222,18 @@ export function App() {
         if (visit.current.id !== sessionId) return;
         setConnected(true);
       },
-      onClose: () => { setControlSession(""); setConnected(false); missedEvents = true; },
+      onClose: () => {
+        if (pendingManual.current?.session === session) pendingManual.current = null;
+        setControlSession("");
+        setConnected(false);
+        missedEvents = true;
+      },
     });
     sessionRef.current = session;
-    return () => session.close();
+    return () => {
+      if (pendingManual.current?.session === session) pendingManual.current = null;
+      session.close();
+    };
     // NOTE: `workspace` is intentionally NOT a dependency. Every real workspace change
     // (pick folder, select/switch session, new session) is paired with a `sessionId`
     // change, so the socket still reconnects when it should. The one workspace-only change
@@ -1318,20 +1339,24 @@ export function App() {
 
   const send = (text: string, attachments?: Attachment[], skill?: string, autoCredits = false, selected = model) => {
     const offer = allowanceRequest(running ? "" : selected, siteOfModel(selected) === allowance.site ? freeTier : null);
-    if (!offer) {
-      setAppNotice("Check the free allowance before sending.");
+    if (!offer || (!running && manualCreditsRequired(selected, offer) && !autoCredits)) {
+      setAppNotice(!offer ? "Check the free allowance before sending." : "Choose Auto or allow credits for this task.");
       refreshFreeTier();
-      return;
+      return false;
     }
+    if (!sessionRef.current || pendingManual.current?.session === sessionRef.current) return false;
     // Force-run shows exactly what the user typed: "/name rest". Must match the server's
     // `display` sidecar formula so the turn_start dedupe recognizes the local echo.
     const shown = skill ? `/${skill}${text ? ` ${text}` : ""}` : text;
     visit.current.firstTurn ??= shown;
-    setItems((p) => [...p, { kind: "user", text: shown, attachments, ts: Date.now() / 1000 }]);
+    const item = { kind: "user" as const, text: shown, attachments, ts: Date.now() / 1000 };
+    if (!running && manualCreditsRequired(selected, offer)) pendingManual.current = { session: sessionRef.current, item };
+    setItems((p) => [...p, item]);
     // The visible model rides along with the message (single source of truth per turn).
     sessionRef.current?.userMessage(text, attachments, selected, skill, autoCredits, offer,
       running && /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(selected));
     followLatest(); // sending always re-engages stream-following, wherever the user had scrolled
+    return true;
   };
 
   // The built-in "/" commands the composer hands over — same names as Claude Code and
@@ -1436,15 +1461,17 @@ export function App() {
       setStopError(error instanceof Error ? error.message : "Could not reach MimiWork. Try Force stop again.");
     });
   };
+  const retryOffer = allowanceRequest(model, freeTier);
+  const retryNeedsCredits = manualCreditsRequired(model, retryOffer);
   const retry = () => {
-    const offer = allowanceRequest(model, freeTier);
+    const offer = retryOffer;
     if (!offer) {
       setAppNotice("Check the free allowance before sending.");
       refreshFreeTier();
       return;
     }
     setRunning(true);
-    sessionRef.current?.retry(model, model.endsWith(":mimi-auto") ? undefined : offer);
+    sessionRef.current?.retry(model, model.endsWith(":mimi-auto") ? undefined : offer, retryNeedsCredits);
   };
   const changeMode = (m: string) => {
     setMode(m);
@@ -2033,7 +2060,7 @@ export function App() {
         }}
         agentsActive={surface === "agents"}
         onOpenIntegrations={() => setSurface("integrations")}
-        onOpenAudit={() => setSurface("audit")}
+        onOpenAudit={() => { setActivitySite(accountSite); setSurface("audit"); }}
         onOpenInbox={() => setSurface("inbox")}
         onOpenMail={() => setSurface("mail")}
         onOpenFiles={() => setSurface("files")}
@@ -2096,7 +2123,7 @@ export function App() {
           }}
         />
       ) : surface === "audit" ? (
-        <AuditView />
+        <AuditView key={activitySite} site={activitySite} />
       ) : surface === "files" ? (
         <WorkspaceView workspace={workspace} sessionId={sessionId} />
       ) : surface === "inbox" ? (
@@ -2335,6 +2362,8 @@ export function App() {
                     running={running}
                     since={runningSince}
                     onRetry={retry}
+                    retryNeedsCredits={retryNeedsCredits}
+                    onOpenActivity={(site) => { setActivitySite(site); setSurface("audit"); }}
                     onUndoMemory={(id, previous) => void undoMemorySave(id, previous)}
                     onShowMe={() =>
                       // Short on purpose: it is the user's bubble. The skill's own "how the

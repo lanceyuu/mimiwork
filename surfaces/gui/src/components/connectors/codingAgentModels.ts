@@ -23,3 +23,10 @@ export function firstModelOption(a: CodingAgent, t: Translate): string {
   if (a.key === "codex" && a.latest) return `${t("Recommended")} (${a.latest})`;
   return a.latest ? t("Default: {model}").replace("{model}", a.latest) : t("Default");
 }
+
+export function modelListSource(a: CodingAgent, t: Translate): string {
+  if (a.bundled) return t("Bundled with {agent}").replace("{agent}", a.label);
+  if (a.key === "claude_code" || a.key === "gemini") return t("Model families");
+  if (a.key === "opencode") return t("Configured providers");
+  return t("From your {agent} account").replace("{agent}", a.label);
+}

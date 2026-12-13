@@ -765,6 +765,10 @@ export async function mockApi(page: import("@playwright/test").Page) {
         send("session_status", { running: live, running_since: live ? since : null, phase: live ? phase : "idle", last_activity_at: lastActivity });
       } else if (msg.type === "user_message") {
         userMessages.push(msg);
+        if (msg.manual_credits && msg.text === "Check my allowance again") {
+          send("input_rejected", { error: "Could not check the free allowance" });
+          return;
+        }
         if (epicTimer) { clearInterval(epicTimer); epicTimer = null; }
         hadTurn = true;
         // Force-run (SKILLS-SPEC §6): like the real server, TURN_START ships the user's
@@ -1021,6 +1025,9 @@ export async function mockApi(page: import("@playwright/test").Page) {
             cache_write: 800,
           },
         });
+        if (msg.task_usage && msg.manual_credits && msg.model === "qualitati:mimi-werewolf") {
+          send("notice", { kind: "task_usage", site: "global", text: "Werewolf. 0 of 3 free tasks left today. 1.25 credits spent." });
+        }
         send("turn_done");
       } else if (msg.type === "approval") {
         expect(msg.approval_id).toBe(approvalId);

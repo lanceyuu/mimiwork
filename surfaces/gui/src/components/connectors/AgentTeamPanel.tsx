@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { getCodingAgents, setCodingAgent, type CodingAgent } from "../../api";
 import { useT } from "../../i18n";
-import { effortsFor, firstModelOption, modelOption } from "./codingAgentModels";
+import { effortsFor, firstModelOption, modelListSource, modelOption } from "./codingAgentModels";
 
 // The model and effort of each connected coding agent, set from the conversation that is
 // coordinating them (owner ask 2026-10-24) instead of a trip to Connectors. The same
@@ -74,13 +74,15 @@ function AgentRow({ a }: { a: CodingAgent }) {
           data-testid="agent-team-model"
         >
           <option value="">{firstModelOption(a, t)}</option>
-          {a.models.map((m) => (
-            <option key={m.id} value={m.id} title={m.description}>
-              {modelOption(m, t)}
-            </option>
-          ))}
+          <optgroup label={modelListSource(a, t)}>
+            {a.models.map((m) => (
+              <option key={m.id} value={m.id} title={m.description}>
+                {modelOption(m, t)}
+              </option>
+            ))}
+          </optgroup>
           {/* A name typed on the Coding agents page stays selectable here. */}
-          {model && !a.models.some((m) => m.id === model) && <option value={model}>{model}</option>}
+          {model && !a.models.some((m) => m.id === model) && <option value={model}>{t("Saved")} ({model})</option>}
         </select>
         {efforts.length > 0 && (
           <select

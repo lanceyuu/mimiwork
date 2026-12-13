@@ -17,7 +17,7 @@ import {
 } from "../api";
 import { formatTokens, totalTokens } from "../usage";
 import { formatSaved, worthShowing, type TimeSaved } from "../timesaved";
-import { allowanceLabel, resetLabel, taskAllowance } from "../mimiAllowance";
+import { allowanceLabel, allowanceRequest, resetLabel, taskAllowance } from "../mimiAllowance";
 import { Dropdown, type Option } from "./Dropdown";
 import { Icon } from "./Icon";
 import { Toggle } from "./Toggle";
@@ -92,6 +92,25 @@ const KIND_LABEL: Record<PaletteRow["kind"], string> = {
 // Drop the provider prefix for display (anthropic:claude-opus-4-8 → claude-opus-4-8); full id on hover.
 const shortModel = (m: string) => (m.includes(":") ? m.split(":").slice(1).join(":") : m);
 
+function localReset(when: string, t: (key: string) => string) {
+  const date = new Date(when);
+  if (Number.isNaN(date.getTime())) return "";
+  const at = date.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return `${at} ${t("local time")}`;
+}
+
+function freeAutoOption(model: string, choices: Props["autoModels"], tier: Props["freeTier"]) {
+  if (!tier) return;
+  const prefix = model.split(":")[0] + ":";
+  const auto = prefix + "mimi-auto";
+  const free = new Set(allowanceRequest(auto, tier)?.models);
+  if (tier.remaining > 0) {
+    free.add("mimi-puppy");
+    free.add("mimi-hound");
+  }
+  if (choices?.[auto]?.some((id) => id.startsWith(prefix) && free.has(id.slice(prefix.length)))) return auto;
+}
+
 // Identify an attachment by name + payload size so duplicates (e.g. the same file picked twice,
 // or a prefill applied twice) collapse to one chip.
 const attKey = (a: Attachment) =>
@@ -132,7 +151,7 @@ interface Props {
   modelReady?: boolean;
   onConnectModel?: () => void;
   onConfigureVoiceInput?: () => void;
-  onSend: (text: string, attachments?: Attachment[], skill?: string, autoCredits?: boolean) => void;
+  onSend: (text: string, attachments?: Attachment[], skill?: string, autoCredits?: boolean) => boolean | void;
   // A built-in "/" command the composer can't perform itself (open Settings, start a
   // fresh conversation, compact…). Absent = those rows don't appear.
   onAppCommand?: (name: string) => void;
@@ -165,7 +184,7 @@ interface Props {
   approvalSlot?: ReactNode;
   // Push text + attachments into the composer (e.g. a start-panel task card). The `nonce` makes
   // repeated identical prefills re-apply; the user can still edit before sending.
-  prefill?: { text: string; attachments?: Attachment[]; nonce: number };
+  prefill?: { text: string; attachments?: Attachment[]; nonce: number; restore?: boolean };
   /** Fired once the prefill has landed in the box, so the host can drop it. A prefill left
    *  standing in the host's state re-applies on every remount — that is how a starter-card
    *  sentence ended up reappearing forever (owner report 2026-08-23). */
@@ -428,7 +447,7 @@ function SessionComposer(props: Props) {
     const p = props.prefill;
     if (!p || p.nonce === appliedNonce.current) return;
     appliedNonce.current = p.nonce;
-    setText(p.text);
+    setText((current) => p.restore && current ? p.text + "\n\n" + current : p.text);
     if (p.attachments?.length) setAttachments((cur) => mergeAttachments(cur, p.attachments!));
     textareaRef.current?.focus();
     props.onPrefillConsumed?.();
@@ -581,11 +600,15 @@ function SessionComposer(props: Props) {
   const offersPaid = autoChoices?.some((id) => /:mimi-(wolf|werewolf)$/.test(id));
   // Without a catalogue, a manual selection would become an ordinary
   // paid request. Leave the draft intact until we know which label applies.
-  const waitForAllowance = manualTaskModel && !props.freeTier && !props.running && !needsModel;
+  const manual = manualTaskModel && !props.running && !needsModel;
+  const waitForAllowance = manual && !allowanceRequest(props.model, props.freeTier);
+  const needsCredits = manual && !waitForAllowance && !pool?.remaining;
+  const freeAuto = needsCredits && freeAutoOption(props.model, props.autoModels, props.freeTier);
   // This checkbox belongs to one send. Keep it out of saved drafts, and
   // consume it synchronously so even a second Enter cannot reuse consent.
   const creditPermission = useRef<HTMLInputElement | null>(null);
   const [paidModel, setPaidModel] = useState("");
+  const sendBlocked = waitForAllowance || (needsCredits && paidModel !== props.model);
   // The keyed checkbox is replaced on a model change and removed during a turn.
   const bindCreditPermission = useCallback((input: HTMLInputElement | null) => {
     creditPermission.current = input;
@@ -596,10 +619,9 @@ function SessionComposer(props: Props) {
     if (box?.checked && box.value === props.model && !props.running) {
       box.checked = false;
       setPaidModel("");
-      props.onSend(body, attachments, skill[0], true);
-    } else {
-      props.onSend(body, attachments, ...skill);
+      return props.onSend(body, attachments, skill[0], true) !== false;
     }
+    return !needsCredits && props.onSend(body, attachments, ...skill) !== false;
   };
 
   // Two of the built-in commands are about controls the composer itself owns; the rest
@@ -627,7 +649,7 @@ function SessionComposer(props: Props) {
     if (!out.ok || !out.text) {
       // Not a command after all: send what the user typed rather than swallowing it.
       if (fallback !== undefined) {
-        sendDraft(fallback.trim());
+        if (!sendDraft(fallback.trim())) return;
         setText("");
         setAttachments([]);
         setPendingSkill(null);
@@ -637,7 +659,7 @@ function SessionComposer(props: Props) {
       return;
     }
     setCommandError(null);
-    sendDraft(out.text);
+    if (!sendDraft(out.text)) return;
     setText("");
     setAttachments([]);
     setPendingSkill(null);
@@ -691,7 +713,7 @@ function SessionComposer(props: Props) {
       props.onConnectModel?.();
       return;
     }
-    sendDraft(t, skill);
+    if (!sendDraft(t, skill)) return;
     setText("");
     setAttachments([]);
     setPendingSkill(null);
@@ -840,22 +862,23 @@ function SessionComposer(props: Props) {
       return {
         value: m, label,
         badge: paid ? { text: t("May use credits"), tone: "paid" } : { text: t("Free by default"), tone: "free" },
-        description: t("Chooses a model within your free allowances unless you allow credits."),
+        description: t("Chooses a free model unless you allow credits."),
       };
     }
     if (name === "puppy" || name === "hound") {
       const shared = name === "puppy" ? t("shared with Mimi Hound") : t("shared with Mimi Puppy");
+      const example = name === "puppy" ? t("Rewrite a sentence or translate a reply.") : t("Summarize meeting notes and list next steps.");
       return {
         value: m, label,
         badge: tier?.remaining === 0 ? { text: t("Daily limit reached") } : { text: t("Daily free allowance"), tone: "free" },
-        description: tier && tier.remaining > 0 ? `${tier.remaining} ${t("free requests left today")}, ${shared}` : undefined,
+        description: tier && tier.remaining > 0 ? `${example} ${tier.remaining} ${t("free requests left today")}, ${shared}.` : example,
       };
     }
     const allowance = taskAllowance(m, tier);
     return {
       value: m, label,
       badge: { text: allowanceLabel(m, tier, t), tone: !tier ? undefined : allowance?.remaining ? "free" : "paid" },
-      description: name === "wolf" ? t("Detailed analysis") : t("Complex tasks with several steps"),
+      description: name === "wolf" ? t("Find errors in a spreadsheet and explain them.") : t("Cross-check reports and prepare a slide deck."),
     };
   });
 
@@ -1179,12 +1202,12 @@ function SessionComposer(props: Props) {
             <button
               className={
                 "w-7 h-7 rounded-full grid place-items-center shrink-0 transition-colors " +
-                (hasContent && props.connected && !waitForAllowance && !dictation?.recording && !dictationBusy
+                (hasContent && props.connected && !sendBlocked && !dictation?.recording && !dictationBusy
                   ? "bg-accent text-white hover:brightness-105"
                   : "bg-paper border border-line text-faint")
               }
               onClick={submit}
-              disabled={!props.connected || waitForAllowance || !!dictation?.recording || !!dictationBusy}
+              disabled={!props.connected || sendBlocked || !!dictation?.recording || !!dictationBusy}
               title={needsModel ? "Connect a model to send" : undefined}
               aria-label="Send"
             >
@@ -1206,26 +1229,34 @@ function SessionComposer(props: Props) {
             </span>
           )}
           {pool && pool.remaining > 0 && (
-            <span title={resetLabel(pool, t)}>
+            <span title={[resetLabel(pool, t), localReset(pool.resets_at, t)].join(" ").trim()}>
               {t("Text and tools only. Hound can continue within the daily allowance.")}{" "}
               {t("Up to {calls} model calls in {minutes} min. Cost limit applies.")
                 .replace("{calls}", String(pool.max_calls)).replace("{minutes}", String(pool.max_minutes))}
             </span>
           )}
-          {manualTaskModel && props.freeTier && !pool?.remaining && (
+          {needsCredits && (
             <span>{props.model.endsWith(":mimi-wolf") ? t("Mimi Wolf uses account credits.") : t("Mimi Werewolf uses account credits.")}</span>
           )}
-          {pool?.remaining === 0 && <span>{resetLabel(pool, t)}</span>}
+          {pool?.remaining === 0 && <span>{resetLabel(pool, t)} <span>{localReset(pool.resets_at, t)}</span></span>}
+          {freeAuto && (
+            <button type="button" className="text-accent hover:underline" onClick={() => {
+              props.onModelChange(freeAuto);
+              textareaRef.current?.focus();
+            }}>
+              {t("Continue with Auto for free")}
+            </button>
+          )}
           {autoPools?.map(({ id, offer }) => (
-            <span key={id} className="tabular-nums" title={resetLabel(offer, t)}>
+            <span key={id} className="tabular-nums" title={[resetLabel(offer, t), localReset(offer.resets_at, t)].join(" ").trim()}>
               {id.endsWith(":mimi-wolf") ? "Wolf" : "Werewolf"}{" "}
               {allowanceLabel(id, props.freeTier, t, true)}
             </span>
           ))}
-          {offersPaid && <label className="inline-flex items-center gap-1.5 cursor-pointer" title={t("Several steps may use credits.")}>
+          {(offersPaid || needsCredits) && <label className="inline-flex items-center gap-1.5 cursor-pointer" title={t("Several steps may use credits.")}>
             <input key={props.model} ref={bindCreditPermission} type="checkbox" value={props.model}
               onChange={(e) => setPaidModel(e.currentTarget.checked ? props.model : "")} />
-            {t("Allow paid models for this message")}
+            {needsCredits ? t("Use credits for this message") : t("Allow paid models for this message")}
           </label>}
         </div>
       )}

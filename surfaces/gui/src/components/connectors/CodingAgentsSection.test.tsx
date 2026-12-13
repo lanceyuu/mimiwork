@@ -245,6 +245,8 @@ describe("Coding agents", () => {
     fireEvent.click(screen.getByTestId("coding-agents-refresh"));
     await waitFor(() => expect(codex.getByText("New model")).toBeTruthy());
     expect((codex.getByTestId("coding-agent-model") as HTMLInputElement).value).toBe("gpt-6-luna");
+    expect(codex.getByText("Saved (gpt-6-luna)")).toBeTruthy();
+    expect(codex.getByRole("group", { name: "From your Codex account" })).toBeTruthy();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
@@ -254,6 +256,7 @@ describe("Coding agents", () => {
     render(<CodingAgentsSection />);
     const codex = await waitFor(() => card("codex"));
     expect(codex.getByText(/bundled with Codex/)).toBeTruthy();
+    expect(codex.getByRole("group", { name: "Bundled with Codex" })).toBeTruthy();
     expect((codex.getByTestId("coding-agent-model-select") as HTMLSelectElement).selectedOptions[0].text).toBe("Default");
   });
 
