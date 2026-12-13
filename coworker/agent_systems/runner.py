@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
@@ -91,6 +92,7 @@ class Runner:
                 self.workers[e["from"]].append(self.by_id[e["to"]])
         self.call_agent, self.call_coding, self.ask_person = call_agent, call_coding, ask_person
         self.report, self._save = report, save
+        self._step_lock = threading.Lock()
 
     # -- graph helpers --------------------------------------------------------------
     def _out(self, node_id: str) -> list[dict[str, Any]]:
@@ -129,6 +131,7 @@ class Runner:
             "input": task,
             "status": "working",
             "node_states": {n["id"]: "queued" for n in self.system.nodes},
+            "node_names": {n["id"]: n["name"] for n in self.system.nodes},
             "outputs": {},
             "rounds": {},
             "steps": 0,
@@ -149,8 +152,8 @@ class Runner:
         for nid, state in run["node_states"].items():
             if run["status"] == "done" and state in ("queued", "working"):
                 run["node_states"][nid] = "skipped"
-            elif run["status"] == "failed" and state == "working":
-                run["node_states"][nid] = "failed"
+            elif run["status"] in ("failed", "stopped") and state in ("working", "waiting_for_person"):
+                run["node_states"][nid] = run["status"]
         run["result"] = self._result(run)
         run["finished_at"] = time.time()
         self._save(run)
@@ -172,10 +175,23 @@ class Runner:
                 for nid in batch:
                     run["node_states"][nid] = "working"
                     self.report(f"{self.by_id[nid]['name']}: working")
-                self._save(run)
-                results = dict(zip(batch, pool.map(lambda nid: self._execute(run, nid, batch[nid]), batch)))
+                # Reserve the whole batch before a fast lead can spend its
+                # own slot again on a helper.
                 run["steps"] += len(batch)
-                for nid, (output, sends) in results.items():
+                self._save(run)
+                # Collect every branch, even if an earlier sibling failed. Keep the
+                # design order for joins and never forward an incomplete batch.
+                pending = {nid: pool.submit(self._execute, run, nid, parts) for nid, parts in batch.items()}
+                failures = []
+                for nid, future in pending.items():
+                    try:
+                        output, sends = future.result()
+                    except Exception as exc:
+                        state = "stopped" if isinstance(exc, RunStopped) else "failed"
+                        run["node_states"][nid] = state
+                        self.report(f"{self.by_id[nid]['name']}: {state}")
+                        failures.append((nid, exc))
+                        continue
                     run["outputs"][nid] = output
                     if run["node_states"][nid] == "working":
                         run["node_states"][nid] = "done"
@@ -184,6 +200,11 @@ class Runner:
                         inbox.setdefault(to, []).append((nid, text))
                         if to in run["outputs"]:
                             run["node_states"][to] = "queued"  # a loop sends work back
+                if failures:
+                    failures.sort(key=lambda pair: isinstance(pair[1], RunStopped))
+                    for nid, error in failures[1:]:
+                        run["notes"].append(f"{self.by_id[nid]['name']}: {error}")
+                    raise failures[0][1]
                 self._save(run)
 
     def _input(self, run: dict[str, Any], parts: list[tuple[str, str]]) -> str:
@@ -214,14 +235,16 @@ class Runner:
             workers = [(w, self._worker_fn(run, w)) for w in self.workers.get(nid, [])]
             reply = self.call_agent(node, prompt + role_note(self.system, node), workers)
         if kind == "router":
-            choice = _first_line(reply).lower()
-            for e in self._out(nid):
-                if e["label"].lower() in choice:
-                    return reply, [(e["to"], work)]
-            raise RunStopped(f"{node['name']} did not pick one of its choices.")
+            choice = _first_line(reply).casefold().rstrip(".。")
+            options = self._out(nid)
+            matches = [e for e in options if _first_line(e["label"]).casefold().rstrip(".。") == choice]
+            if choice and len(matches) == 1:
+                return reply, [(matches[0]["to"], work)]
+            labels = ", ".join(e["label"] for e in options)
+            raise RunStopped(f"{node['name']} did not pick one of its choices. Expected one of {labels}.")
         loops = self._loops(nid)
         if loops:
-            if _first_line(reply).upper().startswith("PASS"):
+            if _first_line(reply).upper().rstrip(".。") == "PASS":
                 return work, [(e["to"], work) for e in self._forward(nid)]
             feedback = f"Revise your work. Feedback from {node['name']}:\n{reply}\n\nThe work it checked:\n{work}"
             sends = self._send_back(run, node, loops[0], feedback)
@@ -233,9 +256,10 @@ class Runner:
 
     def _worker_fn(self, run: dict[str, Any], worker: dict[str, Any]) -> Callable[[str], str]:
         def call(task: str) -> str:
-            if run["steps"] >= MAX_STEPS:
-                return f"Not run: the limit of {MAX_STEPS} agent runs for this run is reached."
-            run["steps"] += 1
+            with self._step_lock:
+                if run["steps"] >= MAX_STEPS:
+                    return f"Not run: the limit of {MAX_STEPS} agent runs for this run is reached."
+                run["steps"] += 1
             run["node_states"][worker["id"]] = "working"
             self.report(f"{worker['name']}: working")
             try:
@@ -293,13 +317,20 @@ def worker_prompt_note(workers: list[dict[str, Any]]) -> str:
 
 def answer_to_decision(answer: Any) -> tuple[str, str]:
     """The person's answer to the review question as (decision, comment)."""
-    text = answer if isinstance(answer, str) else str((answer or {}).get("answer", ""))
-    low = text.strip().lower()
-    if low.startswith("approve"):
+    value = answer.get("answer") if isinstance(answer, dict) else answer
+    text = value.strip() if isinstance(value, str) else ""
+    low = text.casefold()
+    # "Approve after changing the total" is a request to revise.
+    if low.rstrip(".!") in {"approve", "approved"}:
         return "approve", ""
-    if low.startswith("stop"):
+    if low.startswith("stop") or low in {
+        "", "skipped — use your own judgement", "task stopped",
+        "session deleted", "superseded by a newer instruction",
+    }:
         return "stop", ""
-    comment = re.sub(r"^send (it )?back( with (a )?comment)?[:\s-]*", "", text.strip(), flags=re.I)
+    comment = re.sub(r"^send (it )?back( with (a )?comment)?[:\s-]*", "", text, flags=re.I)
+    if not comment:
+        return "stop", "No revision instructions were provided."
     return "revise", comment
 
 

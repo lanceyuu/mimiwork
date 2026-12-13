@@ -875,8 +875,10 @@ class MailService:
         return {"ok": True}
 
     # -- drafts ----------------------------------------------------------------------
-    def _draft(self, row: dict[str, Any]) -> dict[str, Any]:
+    def _draft(self, row: dict[str, Any], *, include_quote: bool = True) -> dict[str, Any]:
         return {
+            # Only an open draft needs its original. The list is polled frequently.
+            **({"quote": _with_original({**row, "body": ""}).lstrip("\n")} if include_quote and row["orig_text"] else {}),
             "id": row["id"],
             "thread_key": row["thread_key"],
             "to": row["recipients"],
@@ -892,7 +894,7 @@ class MailService:
         }
 
     def drafts(self) -> dict[str, Any]:
-        return {"ok": True, "drafts": [self._draft(row) for row in self._store.drafts(self._account())]}
+        return {"ok": True, "drafts": [self._draft(row, include_quote=False) for row in self._store.drafts(self._account())]}
 
     def draft(self, draft_id: str) -> dict[str, Any]:
         row = self._store.draft(self._account(), draft_id)
@@ -979,15 +981,21 @@ class MailService:
             if len(value) > limit:
                 return {"ok": False, "error": too_long}
             clean[column] = value
-        if not self._store.update_draft(account, draft_id, clean, time.time()):
-            return {"ok": False, "error": _NO_DRAFT}
+        with self._sending_lock:
+            if draft_id in self._sending:
+                return {"ok": False, "error": "This message is already being sent."}
+            if not self._store.update_draft(account, draft_id, clean, time.time()):
+                return {"ok": False, "error": _NO_DRAFT}
         return {"ok": True}
 
     def delete_draft(self, draft_id: str) -> dict[str, Any]:
         account = self._account()
         if not account:
             return _not_connected()
-        self._store.delete_draft(account, draft_id)
+        with self._sending_lock:
+            if draft_id in self._sending:
+                return {"ok": False, "error": "This message is already being sent."}
+            self._store.delete_draft(account, draft_id)
         return {"ok": True}
 
     def write_reply(self, draft_id: str, guidance: str = "") -> dict[str, Any]:
@@ -1000,7 +1008,7 @@ class MailService:
         if row is None or not row["thread_key"]:
             return {"ok": False, "error": _NO_DRAFT}
         noted = self._store.comments(account, row["thread_key"])
-        if not reply_writer.has_something_to_say(noted["comments"], noted["note"]):
+        if not row["body"].strip() and not reply_writer.has_something_to_say(noted["comments"], noted["note"]):
             return {"ok": False, "error": "Add a comment or a note first, so Mimi knows what to say."}
         profile = self._secrets.get("email:default") or {}
         try:
@@ -1016,6 +1024,7 @@ class MailService:
                 note=noted["note"],
                 name=str(profile.get("display_name") or "").strip(),
                 guidance=str(guidance or ""),
+                draft=row["body"],
             )
             if not text:
                 raise RuntimeError("The model returned nothing. Try again.")
@@ -1023,7 +1032,7 @@ class MailService:
             return {"ok": False, "error": f"Mimi could not write the reply. {exc}".strip()}
         return {"ok": True, "text": text}
 
-    def send_draft(self, draft_id: str) -> dict[str, Any]:
+    def send_draft(self, draft_id: str, *, reviewed: dict[str, Any] | None = None) -> dict[str, Any]:
         """Send a draft through the same path the agent's `email_send` uses, so it threads,
         files its Sent copy and fails the same way. Once the server has accepted the
         message this answers success whatever happens to the Sent copy, so nothing
@@ -1041,6 +1050,13 @@ class MailService:
             row = self._store.draft(account, draft_id)
             if row is None:
                 return {"ok": False, "error": _NO_DRAFT}
+            # A different editor may have saved after the preview was opened.
+            # Compare the same snapshot we compose from, using update_draft's header rules.
+            if reviewed is not None:
+                for name, column in _DRAFT_NAMES.items():
+                    value = reviewed.get(name)
+                    if not isinstance(value, str) or row[column] != (value if name == "body" else _one_line(value)):
+                        return {"ok": False, "error": "The saved draft changed. Reopen it in Drafts and review it again."}
             profile, servers, err = load_profile(self._secrets)
             if err:
                 return {

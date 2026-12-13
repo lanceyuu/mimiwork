@@ -1,7 +1,8 @@
 /** Quickstart recipes: the research digest needs topics and lands a Monday cron. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AutomationQuickstart } from "./AutomationQuickstart";
+import { setLang } from "../i18n";
 
 vi.mock("../api", () => ({
   getConnectors: vi.fn(async () => []),
@@ -11,7 +12,10 @@ vi.mock("../api", () => ({
 // jsdom has no scrollIntoView; the configure card calls it on pick.
 Element.prototype.scrollIntoView = vi.fn();
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setLang("en");
+});
 
 describe("AutomationQuickstart — Weekly research digest", () => {
   it("gates Create on topics and builds a Monday-08:00 digest from them", async () => {
@@ -39,4 +43,36 @@ describe("AutomationQuickstart — Weekly research digest", () => {
     expect(payload.instructions).toContain("Save it as the session deliverable.");
     expect(payload.permissions).toEqual([]); // read-only recipe → no grant
   });
+});
+
+it("switches the preview language without changing a midnight schedule", async () => {
+  const onCreate = vi.fn();
+  render(<AutomationQuickstart busy={false} onCreate={onCreate} />);
+  fireEvent.click(await screen.findByTestId("qs-template-news"));
+  fireEvent.change(screen.getByLabelText("Repeat"), { target: { value: "sunday" } });
+  fireEvent.change(screen.getByTestId("auto-time"), { target: { value: "00:05" } });
+  const preview = screen.getByTestId("schedule-preview");
+  act(() => setLang("fr"));
+  expect(preview.textContent).toBe("Chaque dimanche à 00:05, heure locale");
+  act(() => setLang("zh"));
+  expect(preview.textContent).toBe("每周日 00:05, 当地时间");
+  fireEvent.click(screen.getByTestId("ob-create"));
+  expect(onCreate.mock.calls[0][0].cron).toBe("5 0 * * 0");
+});
+
+it("keeps local delivery available when Slack is disconnected", async () => {
+  const onCreate = vi.fn();
+  render(<AutomationQuickstart busy={false} onCreate={onCreate} />);
+  fireEvent.click(await screen.findByTestId("qs-template-research"));
+  fireEvent.change(screen.getByLabelText("Topics to follow"), { target: { value: "Digital health" } });
+  const create = screen.getByTestId("ob-create") as HTMLButtonElement;
+  fireEvent.click(screen.getByLabelText("Deliver to"));
+  fireEvent.click(screen.getByRole("option", { name: "Slack direct message" }));
+  expect(create.disabled).toBe(true);
+  expect(screen.getByTestId("ob-create-hint").textContent).toContain("Connect Slack");
+  fireEvent.click(screen.getByLabelText("Deliver to"));
+  fireEvent.click(screen.getByRole("option", { name: "In the app" }));
+  expect(create.disabled).toBe(false);
+  fireEvent.click(create);
+  expect(onCreate.mock.calls[0][0].permissions).toEqual([]);
 });

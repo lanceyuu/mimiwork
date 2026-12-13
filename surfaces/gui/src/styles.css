@@ -2488,3 +2488,56 @@ ul.help-tip-list { list-style: disc; }
 .mail-settings-head { display: flex; justify-content: space-between; align-items: center; color: var(--ink); font-size: 13px; }
 .mail-settings-switch { display: flex; align-items: center; gap: 8px; color: var(--ink); }
 
+
+.library-search {
+  display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+  color: var(--muted); font-size: 13px;
+}
+.library-search:focus-within { border-color: var(--accent); }
+.library-search input { flex: 1; background: transparent; outline: none; min-width: 0; color: var(--ink); }
+.library-search input::-webkit-search-cancel-button { display: none; }
+.library-search .link { font-size: 12px; }
+.ag-page { overflow: auto; }
+.ag-page .app-head-text { min-width: min(155px, 60%); }
+.ag-page .app-head-actions { flex-wrap: wrap; max-width: 100%; }
+.ag-page .app-note { flex: none; }
+.ag-page .ag-stage { min-height: 488px; }
+.ag-run-status > button {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap; text-align: left;
+  background: none; width: 100%; padding: 2px 0;
+}
+.ag-history { max-height: 300px; overflow-y: auto; color: var(--ink); margin-top: 6px; }
+.ag-history details { border-top: 1px solid var(--line); padding: 7px 2px; }
+.ag-history summary { cursor: pointer; font-weight: 500; }
+.ag-history p { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ag-history .ag-past-node { padding-inline-start: 14px; }
+.ag-history .ag-past-node:not([open]) { color: var(--muted); }
+.sched-detail-head, .sched-actions, .sched-detail .conn-meta { flex-wrap: wrap; gap: 8px; }
+.sched-detail-head h2, .sched-run, .sched-edit-sched { min-width: 0; overflow-wrap: anywhere; }
+.sched-card-del:focus-visible { opacity: 1; }
+.mail-review {
+  margin-top: 12px; max-height: min(56vh, 500px); overflow: auto; overflow-wrap: anywhere;
+  display: grid; gap: 10px; font-size: 13px; line-height: 1.5;
+}
+.mail-review dl { display: grid; grid-template-columns: max-content 1fr; gap: 5px 12px; }
+.mail-review dt { color: var(--muted); }
+.mail-review dd { margin: 0; min-width: 0; }
+.mail-review summary { cursor: pointer; color: var(--muted); }
+.mail-review-text { border-top: 1px solid var(--line); padding-block: 10px; white-space: pre-wrap; }
+.mail-page .app-head-actions { flex-wrap: wrap; max-width: 100%; }
+.mail-page .app-head { flex-wrap: wrap; }
+.mail-page .app-head-text { min-width: 140px; }
+.mail-page .mail-search { min-width: 135px; }
+.mail-page .mail-rewrite { min-width: min(220px, 100%); }
+.mail-review .mail-error { margin: 0; }
+.apps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(224px, 100%), 1fr)); gap: 10px; }
+.apps-grid > div { min-width: 0; overflow-wrap: anywhere; }
+.apps-detail { overflow-y: auto; }
+.apps-detail .app-head, .apps-detail .app-head-actions { flex-wrap: wrap; }
+.apps-detail .app-head-actions { max-width: 100%; }
+.apps-detail .app-head-text { min-width: min(165px, 65%); }
+.apps-detail .app-title-input { width: 100%; }
+.apps-detail .app-stage { min-height: 340px; }
+.apps-detail .app-note { flex: none; }
+.apps-build .apps-wish { min-height: 65px; }

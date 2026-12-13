@@ -70,6 +70,14 @@ def test_a_router_that_picks_nothing_stops_the_run_plainly():
     assert run["status"] == "stopped" and "did not pick" in run["notes"][0]
 
 
+def test_ambiguous_router_answers_do_not_trigger_a_branch_by_substring():
+    s = Script({"triage": ["Not late arrival"]})
+    run = s.runner(_pattern("routing")).run("Breakfast times?")
+    assert s.ran() == ["triage"]
+    assert run["node_states"]["triage"] == "stopped"
+    assert "late arrival" in run["notes"][0]
+
+
 def test_parallel_branches_run_together_and_join_before_the_next_agent():
     started, overlap = [], threading.Event()
 
@@ -87,6 +95,20 @@ def test_parallel_branches_run_together_and_join_before_the_next_agent():
     combine_prompt = s.calls[-1][1]
     assert all(f"From Check {w}" in combine_prompt for w in ("needs", "policy", "cost"))
     assert run["status"] == "done"
+
+
+def test_a_failed_parallel_branch_keeps_other_results_without_running_the_join():
+    def unavailable(_workers):
+        raise RuntimeError("model unavailable")
+
+    s = Script({"needs": [unavailable], "cost": ["Estimated cost is 500."]})
+    run = s.runner(_pattern("parallel")).run("Group stay")
+    assert run["status"] == "failed" and "combine" not in s.ran()
+    assert run["node_states"]["needs"] == "failed"
+    assert run["node_states"]["cost"] == run["node_states"]["rules"] == "done"
+    assert run["outputs"]["cost"] == "Estimated cost is 500."
+    assert run["node_names"]["cost"] == "Check cost"
+    assert "model unavailable" in run["notes"][0]
 
 
 def test_a_reflection_loop_revises_until_the_checker_passes_and_returns_the_draft():
@@ -169,6 +191,41 @@ def test_the_persons_answer_becomes_a_decision_and_a_comment():
     assert answer_to_decision("Approve") == ("approve", "")
     assert answer_to_decision({"answer": "Stop the run"}) == ("stop", "")
     assert answer_to_decision("Send back: offer 80 instead") == ("revise", "offer 80 instead")
+
+
+def test_conditional_approval_and_closing_a_review_do_not_advance_the_draft():
+    condition = "Approve after checking the new dates"
+    assert answer_to_decision({"answer": condition}) == ("revise", condition)
+    assert answer_to_decision("Send back: Approve") == ("revise", "Approve")
+    for reply in ("Skipped — use your own judgement", "Send back with a comment", None, {"error": "offline"},
+                  "task stopped", "session deleted", "superseded by a newer instruction"):
+        assert answer_to_decision(reply)[0] == "stop"
+
+
+def test_a_lead_and_its_helpers_share_the_same_run_limit(monkeypatch):
+    monkeypatch.setattr("coworker.agent_systems.runner.MAX_STEPS", 2)
+
+    def lead(workers):
+        return " ".join(fn("check") for _, fn in workers)
+
+    s = Script({"lead": [lead]})
+    run = s.runner(_pattern("multi_agent")).run("Verify the booking")
+    assert s.ran() == ["lead", "booking"]
+    assert run["steps"] == 2 and "limit" in run["result"]
+
+
+def test_a_long_review_names_the_preview_limit_and_does_not_recommend_acceptance(monkeypatch):
+    from coworker.agent_systems import tools
+
+    questions = []
+    monkeypatch.setattr(tools, "_on_loop", lambda loop, asker, args: questions.append(args) or {"answer": "Approve"})
+    review = tools._person_asker(object(), object())
+    assert review({"name": "Policy check"}, "  ")[0] == "stop"
+    assert not questions
+    assert review({"name": "Policy check"}, "x" * 8001) == ("approve", "")
+    assert questions[0]["header"] == "Review draft"
+    assert "Run history" in questions[0]["question"]
+    assert not any(o.get("recommended") for o in questions[0]["options"])
 
 
 def test_effort_becomes_each_providers_own_setting_and_nothing_where_unverified():

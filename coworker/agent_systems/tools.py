@@ -312,10 +312,16 @@ def _person_asker(asker, loop):
     def ask(node: dict[str, Any], draft: str) -> tuple[str, str]:
         if asker is None or loop is None:
             return "stop", "Nobody could be asked to review it."
+        if not draft.strip():
+            return "stop", "There was no draft to review."
+        prompt = f"Review the draft for {node['name']}."
+        if len(draft) > 8000:
+            prompt += " This preview shows the first 8,000 characters. Open Run history in Agents to read the full text."
         args = {
-            "question": f"{node['name']}: review this before it goes further.\n\n{draft[:8000]}",
+            "header": "Review draft",
+            "question": f"{prompt}\n\n{draft[:8000]}",
             "options": [
-                {"label": "Approve", "recommended": True},
+                {"label": "Approve"},
                 {"label": "Send back with a comment", "description": "Type what to change."},
                 {"label": "Stop the run"},
             ],

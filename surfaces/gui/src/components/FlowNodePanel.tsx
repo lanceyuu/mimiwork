@@ -10,7 +10,7 @@
 import { useState } from "react";
 import type { Automation } from "../api";
 import { flowNodes } from "./AutomationFlow";
-import { MODES, fromCron, toCron } from "./RunSettings";
+import { MODES, ScheduleFields, fromCron, toCron } from "./RunSettings";
 import { ReportProblem } from "./ReportProblem";
 import { Icon } from "./Icon";
 
@@ -44,7 +44,7 @@ export function FlowNodePanel({
   const [action, setAction] = useState<"comment" | "rename" | "insert" | "remove">("comment");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const cron = fromCron(task.schedule_raw?.cron);
+  const cron = fromCron(task.schedule_raw?.kind === "once" ? null : task.schedule_raw?.cron);
   const [time, setTime] = useState(cron.time);
   const [freq, setFreq] = useState(cron.freq);
   if (!n) return null;
@@ -141,19 +141,8 @@ export function FlowNodePanel({
 
       {n.id === "trigger" && (
         <div className="flow-fields" data-testid="flow-trigger">
-          <label className="tmpl-field">
-            <span>At</span>
-            <input type="time" className="tmpl-input tmpl-time" value={time} onChange={(e) => setTime(e.target.value)} />
-          </label>
-          <label className="tmpl-field">
-            <span>Repeat</span>
-            <select className="tmpl-input tmpl-select" value={freq} onChange={(e) => setFreq(e.target.value)}>
-              <option value="daily">Every day</option>
-              <option value="weekdays">Weekdays</option>
-              <option value="weekends">Weekends</option>
-            </select>
-          </label>
-          <button className="btn-primary sm self-end" data-testid="flow-trigger-save" disabled={busy} onClick={() => patch({ cron: toCron(time, freq) })}>
+          <ScheduleFields schedule={task.schedule_raw} time={time} freq={freq} onTime={setTime} onFreq={setFreq} allowKeep={cron.freq === "keep"} />
+          <button className="btn-primary sm self-end" data-testid="flow-trigger-save" disabled={busy || freq === "keep" || !time} onClick={() => patch({ cron: toCron(time, freq) })}>
             Save schedule
           </button>
           <button className="btn sm self-end" data-testid="flow-trigger-toggle" disabled={busy} onClick={() => patch({ enabled: !task.enabled })}>

@@ -299,7 +299,10 @@ export function App() {
   // Folders the user has worked in — drives the folder gate and the workspace
   // fallback. Separate from `projects`, which are groups and have no folder.
   const [recentFolders, setRecentFolders] = useState<RecentWorkspace[]>([]);
-  const [sessionId, setSessionId] = useState<string>(newId());
+  const [sessionId, setCurrentSessionId] = useState<string>(newId());
+  // A socket can deliver live work before its history request finishes. A
+  // second click may even return to the same id, so track each visit separately.
+  const visit = useRef<{ id: string; firstTurn?: string | MessageSource }>({ id: sessionId });
   // Automation-run context (§ owner ask 2026-07-04): which task an open __run__ session belongs
   // to, driving the banner + "Back to runs". Best-effort — a run session without context still
   // shows a generic banner (detected by its __run__ id).
@@ -535,16 +538,29 @@ export function App() {
     unattendedRef.current = on;
     setUnattendedState(on);
   }, []);
+  const setSessionId = (id: string) => {
+    if (visit.current.id !== id) {
+      setSessionInbox([]);
+      markUnattended(false);
+    }
+    visit.current = { id };
+    setCurrentSessionId(id);
+  };
   // The Mode menu's "Send approvals to Inbox" toggle (§22 — the old InboxControl, folded in).
   const toggleUnattended = async (on: boolean) => {
+    const target = visit.current;
     await setUnattended(sessionId, on);
-    markUnattended(on);
+    if (visit.current === target) markUnattended(on);
     // First Unattended enable = Inbox machinery engaged → the account row's chip unlocks (§26).
     if (on) announceInboxUnlock();
   };
   const resolveSessionInbox = async (id: string, resolution: string) => {
+    const target = visit.current;
     await resolveInboxItem(id, resolution);
-    getInbox(sessionId, "pending").then(setSessionInbox).catch(() => setSessionInbox([]));
+    if (visit.current === target) {
+      const pending = await getInbox(sessionId, "pending").catch(() => []);
+      if (visit.current === target) setSessionInbox(pending);
+    }
     refreshSessions(); // attention badge should drop right away
   };
   // Shows a working-area chip / project grouping. Persona's needs_workspace; fallback before load.
@@ -815,6 +831,7 @@ export function App() {
     let missedEvents = false;
     let revision = 0;
     const handleEvent = (ev: WsEvent) => {
+      if (visit.current.id !== sessionId) return;
       const d = ev.data || {};
       setLastReceived(Date.now());
       setProgress((p) => progressFromEvent(p, ev));
@@ -865,7 +882,8 @@ export function App() {
           if (shouldRecover) {
             const atRevision = revision;
             void getSessionMessages(sessionId).then((messages) => {
-              if (sessionRef.current !== session || revision !== atRevision || wasRunning) return;
+              if (visit.current.id !== sessionId || sessionRef.current !== session || revision !== atRevision || wasRunning) return;
+              visit.current = { id: sessionId }; // Recovery supersedes an older history request.
               setItems(itemsFromMessages(messages));
               setUsage(usageFromMessages(messages));
               setStreaming("");
@@ -889,6 +907,7 @@ export function App() {
           // Foreground turns already appended it in send(); skip the duplicate.
           if (d.source?.connector) {
             const src = d.source as MessageSource;
+            visit.current.firstTurn ??= src;
             setItems((p) => {
               const last = p[p.length - 1];
               return last && last.kind === "connector" && last.source.ts === src.ts && last.source.text === src.text
@@ -899,6 +918,7 @@ export function App() {
             // `display` (force-run) is the user's literal "/name …" line; the framed
             // `input` is model-facing. Surface/dedupe on what the user actually sees.
             const shown = (typeof d.display === "string" && d.display) || (d.input as string);
+            visit.current.firstTurn ??= shown;
             // Messages typed while the session was busy (a reference write holds it) are
             // on screen already, each followed by its "queued" notice, and their turn
             // brings them joined by blank lines. Any trailing run of them is a duplicate.
@@ -1108,6 +1128,7 @@ export function App() {
     const session = new Session(sessionId, workspace || "", agent, {
       onEvent: handleEvent,
       onOpen: () => {
+        if (visit.current.id !== sessionId) return;
         setConnected(true);
         // Auto-send the task prompt once a "Run now" session connects — or an app
         // build/improve request, which rides under the mimi-apps skill.
@@ -1126,6 +1147,7 @@ export function App() {
             sessionRef.current?.setMode(req.mode);
           }
           const shown = req.skill ? `/${req.skill} ${req.text}` : req.text;
+          visit.current.firstTurn ??= shown;
           setItems((prev) => [...prev, { kind: "user", text: shown, attachments: req.attachments, ts: Date.now() / 1000 }]);
           sessionRef.current?.userMessage(req.text, req.attachments, req.model, req.skill);
         }
@@ -1221,19 +1243,27 @@ export function App() {
   // change + after each turn, plus a slow poll so an unattended agent's new question surfaces.
   useEffect(() => {
     if (surface !== "session") return;
+    let active = true;
     const load = () => {
-      getInbox(sessionId, "pending").then(setSessionInbox).catch(() => setSessionInbox([]));
-      getUnattended(sessionId).then(markUnattended).catch(() => markUnattended(false));
+      const target = visit.current;
+      if (target.id !== sessionId) return;
+      getInbox(sessionId, "pending").then((pending) => {
+        if (active && visit.current === target) setSessionInbox(pending);
+      }).catch(() => {});
+      getUnattended(sessionId).then((on) => {
+        if (active && visit.current === target) markUnattended(on);
+      }).catch(() => {});
     };
     load();
     const t = setInterval(load, 4000);
-    return () => clearInterval(t);
+    return () => { active = false; clearInterval(t); };
   }, [surface, sessionId, browserRefreshKey, markUnattended]);
 
   const send = (text: string, attachments?: Attachment[], skill?: string, autoCredits = false) => {
     // Force-run shows exactly what the user typed: "/name rest". Must match the server's
     // `display` sidecar formula so the turn_start dedupe recognizes the local echo.
     const shown = skill ? `/${skill}${text ? ` ${text}` : ""}` : text;
+    visit.current.firstTurn ??= shown;
     setItems((p) => [...p, { kind: "user", text: shown, attachments, ts: Date.now() / 1000 }]);
     // The visible model rides along with the message (single source of truth per turn).
     const weekly = freeTier?.werewolf_weekly;
@@ -1462,8 +1492,39 @@ export function App() {
   };
 
   const openSessionFromInbox = (sid: string, ws: string, ag: string) => selectSession(sid, ws, ag);
+  const restoreConversation = async (id: string) => {
+    setSessionId(id);
+    const target = visit.current;
+    const started = Date.now() / 1000;
+    setItems([]);
+    setUsage(emptyUsage());
+    setReasoningStream("");
+    const messages = await getSessionMessages(id).catch(() => null);
+    if (visit.current !== target || !messages?.length) return;
+    // The local sidecar stamps user messages. If a just-sent turn already
+    // reached disk, keep its live cards and replay only the earlier turns.
+    const first = target.firstTurn;
+    const overlap = first === undefined ? -1 : messages.findIndex((m) => {
+      if (m.role !== "user" || typeof m.ts !== "number" || m.ts < started) return false;
+      if (typeof first === "string") {
+        const [item] = itemsFromMessages([m]);
+        return item?.kind === "user" && item.text === first;
+      }
+      return m.source?.connector === first.connector && m.source?.ts === first.ts && m.source?.text === first.text;
+    });
+    const history = overlap < 0 ? messages : messages.slice(0, overlap);
+    const older = itemsFromMessages(history);
+    setItems((live) => [...older, ...live]);
+    setUsage((live) => {
+      const previous = usageFromMessages(history);
+      if (!Object.keys(live.byModel).length) return previous;
+      const sum = Object.values(live.byModel).reduce(addTurnUsage, previous);
+      return { ...sum, context: live.context };
+    });
+  };
   const selectSession = async (id: string, ws: string, ag: string) => {
     setSurface("session"); // selecting a conversation always returns to the conversation view
+    if (id === visit.current.id && running) return;
     setTodo([]);
     setStreaming("");
     setRunning(false);
@@ -1473,24 +1534,18 @@ export function App() {
       setWorkspace(ws); // switch project to the session's folder
       setBranch(null);
     }
-    setSessionId(id);
-    try {
-      const messages = await getSessionMessages(id);
-      setItems(itemsFromMessages(messages));
-      setUsage(usageFromMessages(messages));
-    } catch {
-      setItems([]);
-      setUsage(emptyUsage());
-    }
+    await restoreConversation(id);
   };
   const switchAgent = async (name: string) => {
     setSurface("session");
     if (name === agent) return;
+    const before = visit.current;
     rememberLastSession(agent, sessionId, workspace);
     const knownSessions = sessions.length ? sessions : await getSessions().catch(() => []);
     const knownFolders = recentFolders.length
       ? recentFolders
       : await getRecentWorkspaces().catch(() => []);
+    if (visit.current !== before) return;
     const target = resumeTargetForAgent(name, knownSessions);
 
     setAgent(name);
@@ -1522,15 +1577,7 @@ export function App() {
       if (!gatesWorkspace(name)) setShowGate(false);
       else if (targetWorkspace) setShowGate(false);
       else setShowGate(true);
-      setSessionId(target.sessionId);
-      try {
-        const messages = await getSessionMessages(target.sessionId);
-        setItems(itemsFromMessages(messages));
-        setUsage(usageFromMessages(messages));
-      } catch {
-        setItems([]);
-        setUsage(emptyUsage());
-      }
+      await restoreConversation(target.sessionId);
       return;
     }
 
@@ -1609,7 +1656,7 @@ export function App() {
     await setSessionFlags(id, { archived });
     refreshSessions();
     // Archiving the open chat: leave it and start fresh (it moves to the Archived section).
-    if (archived && id === sessionId) {
+    if (archived && id === visit.current.id) {
       setItems([]);
       setUsage(emptyUsage());
       setStreaming("");
@@ -1623,7 +1670,7 @@ export function App() {
     if (!res.ok) return;
     composerDrafts.delete(id);
     refreshSessions();
-    if (id === sessionId) {
+    if (id === visit.current.id) {
       setItems([]);
       setUsage(emptyUsage());
       setStreaming("");
@@ -1672,7 +1719,7 @@ export function App() {
   };
   const runTaskNow = async (taskId: string, title?: string) => {
     const r = await runAutomation(taskId);
-    if (!r || !r.ok) return;
+    if (!r?.ok) throw new Error(r?.error || "Could not start the run.");
     pendingPromptRef.current = { sessionId: r.session_id, text: r.prompt };
     openRunSession(r.session_id, r.workspace, r.agent, { id: taskId, title: title || "" });
   };

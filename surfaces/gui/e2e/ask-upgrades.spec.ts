@@ -152,10 +152,10 @@ test("grouped questions step through the header chips and resolve as one answer 
   await expect(page.getByText("Nothing pending.")).toBeVisible();
 });
 
-test("closing a question answers it as skipped and removes the card", async ({ page }) => {
+test("closing a question answers it as skipped and removes the card", async ({ page }, testInfo) => {
   await seedInbox(page, [RICH_ITEM]);
   await openInbox(page, "How should I format the report?");
-  await page.screenshot({ path: process.env.ASK_SHOT || "test-results/ask-close.png" });
+  await page.screenshot({ path: process.env.ASK_SHOT || testInfo.outputPath("ask-close.png") });
 
   const resolved = page.waitForRequest(
     (r) => r.url().includes("/resolve") && r.method() === "POST",
@@ -164,3 +164,35 @@ test("closing a question answers it as skipped and removes the card", async ({ p
   expect((await resolved).postDataJSON().resolution).toBe("Skipped — use your own judgement");
   await expect(page.getByText("How should I format the report?")).not.toBeVisible();
 });
+
+const REVIEW = {
+  ...BASE, id: "agent-review", session_id: "ops-1", kind: "question", header: "Review draft",
+  title: "Review the draft for Guest services.\n\nDear Alex,\n\nThe room is available on Sunday.\n\nThank you.",
+  options: [{ label: "Approve" }, { label: "Send back with a comment" }, { label: "Stop the run" }],
+};
+
+test("asking for a revision waits for a comment and never approves the draft", async ({ page }, testInfo) => {
+  const items = await seedInbox(page, [REVIEW]);
+  await openInbox(page, "Review the draft for Guest services.");
+  const card = page.getByTestId("agent-review");
+  await expect(card).toContainText("The room is available on Sunday.");
+  await card.getByRole("button", { name: "Request changes" }).click();
+  const submit = card.getByRole("button", { name: "Send back" });
+  await expect(submit).toBeDisabled();
+  await card.getByLabel("What should change?").fill("Approve after changing the date to Monday.");
+  await card.getByRole("button", { name: "Cancel" }).click();
+  expect(items[0].state).toBe("pending");
+  await card.getByRole("button", { name: "Request changes" }).click();
+  await card.screenshot({path: testInfo.outputPath("agent-review.png")});
+  await submit.click();
+  await expect.poll(() => items[0].resolution).toBe("Send back: Approve after changing the date to Monday.");
+});
+
+for (const [label, answer] of [["Approve draft", "Approve"], ["Stop the run", "Stop the run"]]) {
+  test("the reviewer can choose " + label, async ({ page }) => {
+    const items = await seedInbox(page, [REVIEW]);
+    await openInbox(page, "Review the draft for Guest services.");
+    await page.getByTestId("agent-review").getByRole("button", { name: label }).click();
+    await expect.poll(() => items[0].resolution).toBe(answer);
+  });
+}

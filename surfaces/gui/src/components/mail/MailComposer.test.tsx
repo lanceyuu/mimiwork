@@ -36,6 +36,8 @@ describe("MailComposer", () => {
   it("sends once: the button and the fields are off from the press until the answer", () => {
     const { onSend } = show();
     fireEvent.click(screen.getByTestId("mail-send"));
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("confirm-accept"));
     expect(onSend).toHaveBeenCalledTimes(1);
     cleanup();
     const sending = show(REPLY, "sending");

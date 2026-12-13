@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useLibraryItems } from "./useLibraryItems";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AutomationFlow } from "./AutomationFlow";
 import { FlowNodePanel } from "./FlowNodePanel";
-import { RunSettings, fromCron, modeLabel, toCron } from "./RunSettings";
+import { useT } from "../i18n";
+import { LibrarySearch, matchesSearch } from "./LibrarySearch";
+import { RunSettings, ScheduleFields, fromCron, modeLabel, toCron } from "./RunSettings";
 export { RunSettings, modeLabel };
 import {
   createAutomation,
@@ -56,7 +59,7 @@ interface Props {
     agent: string,
     task?: { id: string; title: string },
   ) => void;
-  onRunNow: (taskId: string, title?: string) => void;
+  onRunNow: (taskId: string, title?: string) => void | Promise<void>;
   // Open directly on a task's detail (set by the run banner's "Back to runs").
   initialOpenId?: string | null;
   // "Discuss with Mimi" from a flow node: open a conversation with this prompt.
@@ -64,7 +67,10 @@ interface Props {
 }
 
 export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }: Props) {
-  const [tasks, setTasks] = useState<Automation[]>([]);
+  const t = useT();
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
+  const { items: tasks, error: listError, refresh } = useLibraryItems(getAutomations, true);
   const [openId, setOpenId] = useState<string | null>(initialOpenId ?? null);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -88,12 +94,10 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
     if (initialOpenId) setOpenId(initialOpenId);
   }, [initialOpenId]);
 
-  const refresh = () => getAutomations().then(setTasks).catch(() => setTasks([]));
-  useEffect(() => {
-    refresh();
-    const h = setInterval(refresh, 5000);
-    return () => clearInterval(h);
-  }, []);
+  const back = useCallback(() => {
+    setOpenId(null);
+    void refresh();
+  }, [refresh]);
 
   useEffect(() => {
     getSettings()
@@ -110,6 +114,8 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
     title: string;
     instructions: string;
     cron?: string;
+    fire_at?: string;
+    timezone?: string;
     permissions?: { tool: string; target: string; access: "read" | "write" }[];
     workspace?: string;
     files?: { name: string; data_b64: string }[];
@@ -124,6 +130,7 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
       await refresh();
       if (res.ok && res.task) {
         setShowForm(false);
+        setPrefill(null);
         setOpenId(res.task.id);
       } else {
         // The server's reason ("invalid cron expression", "folder not found") is what
@@ -140,9 +147,10 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
   if (openId) {
     return (
       <TaskDetail
+        key={openId}
         onDiscuss={onDiscuss}
         id={openId}
-        onBack={() => { setOpenId(null); refresh(); }}
+        onBack={back}
         onOpenRun={onOpenRun}
         onRunNow={onRunNow}
         models={models}
@@ -151,13 +159,20 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
     );
   }
 
-  const empty = tasks.length === 0;
+  const empty = tasks.length === 0 && !listError;
+  const visible = tasks.filter((task) => {
+    if (!matchesSearch(query, task.title, task.instructions, task.schedule)) return false;
+    if (filter === "issues") return task.unseen_failed || ["failed", "error"].includes(task.last_status || "");
+    if (filter === "active") return task.enabled;
+    if (filter === "paused") return !task.enabled;
+    return true;
+  });
 
   return (
     <Shell>
-      <div className="flex items-start gap-3">
-        <div className="flex-1 min-w-0">
-          <PanelHead title="Automations" sub="Recurring tasks MimiWork runs on a schedule." />
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="flex-1 min-w-[190px]">
+          <PanelHead title={t("Automations")} sub="Recurring tasks MimiWork runs on a schedule." />
         </div>
         <label
           className="text-[12.5px] px-3 py-1.5 rounded-lg border border-line bg-panel hover:border-lineStrong shrink-0 cursor-pointer"
@@ -175,7 +190,15 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
               if (!file) return;
               try {
                 const bp = JSON.parse(await file.text()) as Blueprint;
-                if (!bp || bp.mimiwork_blueprint !== 1 || !bp.title || !bp.instructions) {
+                if (!bp || bp.mimiwork_blueprint !== 1 ||
+                    typeof bp.title !== "string" || !bp.title.trim() ||
+                    typeof bp.instructions !== "string" || !bp.instructions.trim() ||
+                    (bp.schedule != null && (typeof bp.schedule !== "object" ||
+                      [bp.schedule.cron, bp.schedule.fire_at, bp.schedule.timezone].some((v) => v != null && typeof v !== "string") ||
+                      (bp.schedule.kind === "once" ? !bp.schedule.fire_at : !bp.schedule.cron))) ||
+                    (bp.permissions != null && (!Array.isArray(bp.permissions) || bp.permissions.some(
+                      (g) => !g || typeof g.tool !== "string" || typeof g.target !== "string" || !["read", "write"].includes(g.access)
+                    )))) {
                   setProblem("That file isn't a MimiWork blueprint.");
                   return;
                 }
@@ -212,12 +235,15 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
         )}
         <button
           className="text-[12.5px] px-3 py-1.5 rounded-lg border border-lineStrong bg-panel hover:border-accent hover:text-accent shrink-0"
-          onClick={() => setShowForm((v) => !v)}
+          onClick={() => { setPrefill(null); setShowForm((v) => !v); }}
         >
           + New automation
         </button>
       </div>
 
+      {listError && <div role="alert" className="text-[13px] mb-3">
+        Could not refresh automations. <button className="link" onClick={refresh}>{t("Retry")}</button>
+      </div>}
       {problem && <InlineNotice text={problem} onDismiss={() => setProblem("")} />}
 
       <div className="text-[12px] text-faint flex gap-1.5 mb-4">
@@ -239,10 +265,7 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
             setShowForm(false);
             setPrefill(null);
           }}
-          onCreate={async (p) => {
-            await create(p);
-            setPrefill(null);
-          }}
+          onCreate={create}
         />
       )}
 
@@ -259,14 +282,30 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
         )
       ) : (
         <div className="flex flex-col gap-2.5">
-          {tasks.map((t) => (
+          {tasks.length > 0 && <div className="flex flex-wrap gap-2">
+            <div className="flex-1 min-w-[170px]">
+              <LibrarySearch value={query} onChange={setQuery} label={t("Search automations")} />
+            </div>
+            <select className="tmpl-input tmpl-select" aria-label="Filter automations" value={filter} onChange={(e) => setFilter(e.target.value)}>
+              <option value="all">All automations</option>
+              <option value="active">Active</option>
+              <option value="paused">Paused</option>
+              <option value="issues">Needs attention</option>
+            </select>
+          </div>}
+          {!!tasks.length && !visible.length && (
+            <div role="status" className="dim">No matching automations.{" "}
+              <button className="link" onClick={() => { setQuery(""); setFilter("all"); }}>Show all</button>
+            </div>
+          )}
+          {visible.map((t) => (
             <div
               className={CARD + " sched-card px-4 py-3 cursor-pointer hover:border-lineStrong transition-colors"}
               key={t.id}
               onClick={() => setOpenId(t.id)}
             >
               <div className="flex items-center justify-between gap-2.5 mb-1">
-                <span className="text-[13.5px] font-semibold truncate">{t.title}</span>
+                <button className="text-[13.5px] font-semibold truncate" onClick={(e) => { e.stopPropagation(); setOpenId(t.id); }}>{t.title}</button>
                 <button
                   className="sched-card-del"
                   title="Delete automation"
@@ -285,8 +324,8 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
               </div>
               <div className="flex items-center gap-1.5 text-[12px] text-muted">
                 <Icon name="clock" size={13} className="text-faint shrink-0" />
-                {t.enabled ? t.schedule : "Paused"} · next {fmt(t.next_run)} · {t.run_count} run{t.run_count === 1 ? "" : "s"}
-                {t.last_status ? ` · last ${t.last_status}` : ""}
+                {t.enabled ? t.schedule + (t.next_run ? ", next " + fmt(t.next_run) : "") : "Paused, " + t.schedule}, {t.run_count} run{t.run_count === 1 ? "" : "s"}
+                {t.last_status ? `, last ${t.last_status}` : ""}
               </div>
             </div>
           ))}
@@ -301,7 +340,8 @@ export function ScheduledView({ onOpenRun, onRunNow, initialOpenId, onDiscuss }:
           onConfirm={async () => {
             const id = confirmDel.id;
             setConfirmDel(null);
-            await deleteAutomation(id).catch(() => undefined);
+            const result = await deleteAutomation(id).catch(() => null);
+            if (!result?.ok) return setProblem("Could not delete the automation. Try again.");
             announceAutomationsChanged();
             refresh();
           }}
@@ -337,6 +377,8 @@ function NewAutomationForm({
     title: string;
     instructions: string;
     cron?: string;
+    fire_at?: string;
+    timezone?: string;
     workspace?: string;
     files?: { name: string; data_b64: string }[];
     permissions?: { tool: string; target: string; access: "read" | "write" }[];
@@ -347,11 +389,14 @@ function NewAutomationForm({
   // shown below) and the Create click IS the consent (§25).
   initial?: Blueprint | null;
 }) {
-  const initialSched = fromCron(initial?.schedule?.cron);
+  const raw = initial?.schedule;
+  const initialSched = fromCron(raw?.kind === "once" ? null : raw?.cron);
+  const [reading, setReading] = useState(false);
+  const [fileError, setFileError] = useState("");
   const [title, setTitle] = useState(initial?.title ?? "");
   const [instructions, setInstructions] = useState(initial?.instructions ?? "");
   const [time, setTime] = useState(initial ? initialSched.time : "09:00");
-  const [freq, setFreq] = useState(initial ? initialSched.freq : "daily");
+  const [freq, setFreq] = useState(raw ? initialSched.freq : "daily");
   const grants = initial?.permissions ?? [];
   const [folder, setFolder] = useState<string>("");
   const [files, setFiles] = useState<File[]>([]);
@@ -359,29 +404,38 @@ function NewAutomationForm({
   // Accept edits, like a new conversation (owner's choice, 2026-10-16): it writes its
   // files, while commands and sends still wait in the Inbox. Full access stays a choice.
   const [mode, setMode] = useState<string>("accept_edits");
-  const valid = title.trim() && instructions.trim();
+  const fileProblem = files.length > 10 ? "Choose up to 10 files." :
+    files.some((f) => f.size > 10_000_000) ? "Each file must be 10 MB or smaller." :
+    new Set(files.map((f) => f.name.toLowerCase())).size !== files.length ? "Remove duplicate file names." : "";
+  const valid = title.trim() && instructions.trim() && (time || freq === "keep") && !fileProblem;
 
   // The flow diagram used to live here, drawn from a half-filled draft — so it showed a
   // schedule before one was chosen and "Approval-gated" whatever permission was set. A
   // diagram of a thing that does not exist yet can only guess. It moved to the
   // automation's own page, where it describes something real (owner ask 2026-08-31).
   const submit = async () => {
-    onCreate({
-      title: title.trim(),
-      instructions: instructions.trim(),
-      cron: toCron(time, freq),
-      ...(model ? { model } : {}),
-      mode,
-      ...(grants.length ? { permissions: grants } : {}),
-      ...(folder ? { workspace: folder } : {}),
-      ...(files.length
-        ? {
-            files: await Promise.all(
-              files.map(async (f) => ({ name: f.name, data_b64: await fileToB64(f) })),
-            ),
-          }
-        : {}),
-    });
+    if (!valid || busy || reading) return;
+    setReading(true);
+    setFileError("");
+    try {
+      const attachments = await Promise.all(files.map(async (f) => ({ name: f.name, data_b64: await fileToB64(f) })));
+      await onCreate({
+        title: title.trim(),
+        instructions: instructions.trim(),
+        ...(freq !== "keep" ? { cron: toCron(time, freq) } : raw?.kind === "once"
+          ? { fire_at: raw.fire_at || undefined } : { cron: raw?.cron || undefined }),
+        ...(raw?.timezone ? { timezone: raw.timezone } : {}),
+        ...(model ? { model } : {}),
+        mode,
+        ...(grants.length ? { permissions: grants } : {}),
+        ...(folder ? { workspace: folder } : {}),
+        ...(attachments.length ? { files: attachments } : {}),
+      });
+    } catch {
+      setFileError("Could not read the attachments. Remove them and choose the files again.");
+    } finally {
+      setReading(false);
+    }
   };
 
   return (
@@ -417,28 +471,7 @@ function NewAutomationForm({
         onChange={(e) => setInstructions(e.target.value)}
       />
       <div className="tmpl-sched">
-        <label className="tmpl-field">
-          <span>At</span>
-          <input
-            type="time"
-            className="tmpl-input tmpl-time"
-            value={time}
-            onChange={(e) => setTime(e.target.value)}
-            data-testid="auto-time"
-          />
-        </label>
-        <label className="tmpl-field">
-          <span>Repeat</span>
-          <select
-            className="tmpl-input tmpl-select"
-            value={freq}
-            onChange={(e) => setFreq(e.target.value)}
-          >
-            <option value="daily">Every day</option>
-            <option value="weekdays">Weekdays</option>
-            <option value="weekends">Weekends</option>
-          </select>
-        </label>
+        <ScheduleFields schedule={raw} time={time} freq={freq} onTime={setTime} onFreq={setFreq} allowKeep={!!raw && initialSched.freq === "keep"} />
       </div>
 
       <RunSettings
@@ -479,7 +512,9 @@ function NewAutomationForm({
             className="hidden"
             data-testid="auto-files"
             onChange={(e) => {
-              setFiles((prev) => [...prev, ...Array.from(e.target.files ?? [])].slice(0, 10));
+              const picked = Array.from(e.target.files ?? []);
+              setFileError("");
+              setFiles((prev) => [...prev, ...picked]);
               e.target.value = "";
             }}
           />
@@ -501,11 +536,12 @@ function NewAutomationForm({
         </div>
       )}
 
+      {(fileProblem || fileError) && <div role="alert" className="mcp-error">{fileProblem || fileError}</div>}
       <div className="tmpl-form-actions">
-        <button className="btn-primary sm" disabled={!valid || busy} onClick={submit}>
+        <button className="btn-primary sm" disabled={!valid || busy || reading} onClick={submit}>
           {busy ? "Creating…" : "Create automation"}
         </button>
-        <button className="link" onClick={onCancel}>cancel</button>
+        <button className="link" disabled={busy || reading} onClick={onCancel}>cancel</button>
       </div>
     </div>
   );
@@ -531,7 +567,7 @@ function TaskDetail({
     agent: string,
     task?: { id: string; title: string },
   ) => void;
-  onRunNow: (taskId: string, title?: string) => void;
+  onRunNow: (taskId: string, title?: string) => void | Promise<void>;
 }) {
   const [task, setTask] = useState<Automation | null>(null);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
@@ -544,6 +580,9 @@ function TaskDetail({
   const [model, setModel] = useState("");
   const [mode, setMode] = useState("accept_edits");
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const request = useRef(0);
 
   // The seen mark AS OF opening — the "new" pills compare against this frozen value
   // while mark-seen advances the stored one (badge clears; highlights survive).
@@ -558,76 +597,112 @@ function TaskDetail({
   const [note, setNote] = useState<string | null>(null);
   const [noted, setNoted] = useState<Set<string>>(() => new Set());
 
-  const refresh = () =>
-    getAutomation(id)
-      .then((d) => {
-        if (!d.task) {
-          // Deleted (or a stale reopen target): "Loading…" forever is a trap —
-          // fall back to the overview (owner-hit 2026-07-20).
-          onBack();
-          return;
-        }
-        setTask(d.task);
-        setRuns(d.runs || []);
-        setSeenMark((cur) => (cur === null ? d.task?.seen_runs_at ?? 0 : cur));
-      })
-      .catch(() => {});
+  const refresh = useCallback((signal?: AbortSignal) => {
+    const n = ++request.current;
+    return getAutomation(id).catch(() => null).then((d) => {
+      if (signal?.aborted || request.current !== n) return false;
+      setLoadError(!d);
+      if (!d) return false;
+      if (!d.task) {
+        onBack();
+        return false;
+      }
+      setTask(d.task);
+      setRuns(d.runs || []);
+      setSeenMark((cur) => cur ?? d.task.seen_runs_at ?? 0);
+      return true;
+    });
+  }, [id, onBack]);
+
+  const readTask = useCallback(async (signal?: AbortSignal) => {
+    if (await refresh(signal)) {
+      await markAutomationSeen(id).then(() => announceAutomationsChanged()).catch(() => {});
+    }
+  }, [refresh, id]);
+
   useEffect(() => {
-    setSeenMark(null);
     // Opening the detail IS reading it: advance the seen mark and nudge the
     // sidebar so the badge clears immediately (UX-023). But READ the old mark
     // first — fired together, a mark-seen that lands before the GET returns
     // makes every run look already-seen and erases the "new" pills the badge
     // just promised. Order them (owner-hit 2026-08-31).
-    refresh().then(() =>
-      markAutomationSeen(id)
-        .then(() => announceAutomationsChanged())
-        .catch(() => {}),
-    );
-  }, [id]);
+    const lifetime = new AbortController();
+    void readTask(lifetime.signal);
+    return () => lifetime.abort();
+  }, [readTask]);
+
+  const running = task?.last_status === "running" || runs.some((r) => r.status === "running");
+  useEffect(() => {
+    if (!running || editing || saving) return;
+    const lifetime = new AbortController();
+    const timer = setInterval(() => void refresh(lifetime.signal), 5000);
+    return () => { lifetime.abort(); clearInterval(timer); };
+  }, [running, editing, saving, refresh]);
 
   if (!task)
     return (
       <Shell>
-        <div className="text-[13px] text-muted">Loading…</div>
+        {loadError ? <div role="alert">
+          Could not load this automation. <button className="link" onClick={() => void readTask()}>Retry</button>{" "}
+          <button className="link" onClick={onBack}>Back to automations</button>
+        </div> : <div className="text-[13px] text-muted">Loading…</div>}
       </Shell>
     );
 
+  const original = fromCron(task.schedule_raw?.kind === "once" ? null : task.schedule_raw?.cron);
   const startEdit = () => {
     setTitle(task.title);
     setInstructions(task.instructions);
-    const { time: t, freq: f } = fromCron(task.schedule_raw?.cron);
-    setTime(t);
-    setFreq(f);
+    setTime(original.time);
+    setFreq(original.freq);
     setModel(task.model ?? "");
     setMode(task.mode ?? "interactive");
     setEditing(true);
   };
-  const saveEdit = async () => {
+  const change = async (changes: Record<string, unknown>) => {
     setSaving(true);
+    setShared(null);
     try {
-      await updateAutomation(id, {
-        title: title.trim(),
-        instructions: instructions.trim(),
-        cron: toCron(time, freq),
-        // "" clears the pin and puts the automation back on the app default.
-        model,
-        mode,
-      });
+      const result = await updateAutomation(id, changes);
+      if (!result?.ok) throw new Error(result?.error || "Try again.");
+      if (result.task) setTask(result.task);
+      announceAutomationsChanged();
       await refresh();
-      setEditing(false);
+      return true;
+    } catch (e) {
+      setShared({ text: "Changes were not saved. " + (e instanceof Error ? e.message : "Try again."), tone: "error" });
+      return false;
     } finally {
       setSaving(false);
     }
   };
-  const toggle = async () => {
-    await updateAutomation(id, { enabled: !task.enabled });
-    refresh();
+  const saveEdit = async () => {
+    const changed = freq !== "keep" && (freq !== original.freq || time !== original.time);
+    if (await change({
+      title: title.trim(),
+      instructions: instructions.trim(),
+      ...(changed ? { cron: toCron(time, freq) } : {}),
+      model,
+      mode,
+    })) setEditing(false);
   };
   const remove = async () => {
-    await deleteAutomation(id);
-    announceAutomationsChanged(); // the sidebar band must not wait out its poll
+    const result = await deleteAutomation(id).catch(() => null);
+    if (!result?.ok) return setShared({ tone: "error", text: "Could not delete the automation. Try again." });
+    announceAutomationsChanged();
     onBack();
+  };
+  const runNow = async () => {
+    if (starting) return;
+    setStarting(true);
+    setShared(null);
+    try {
+      await onRunNow(id, task.title);
+    } catch (e) {
+      setShared({ text: "Could not start the run. " + (e instanceof Error ? e.message : "Try again."), tone: "error" });
+    } finally {
+      setStarting(false);
+    }
   };
 
   return (
@@ -650,15 +725,15 @@ function TaskDetail({
           <div className="sched-actions">
             {editing ? (
               <>
-                <button className="btn-primary sm" disabled={saving || !title.trim() || !instructions.trim()} onClick={saveEdit}>
+                <button className="btn-primary sm" disabled={saving || !title.trim() || !instructions.trim() || (!time && freq !== "keep")} onClick={saveEdit}>
                   {saving ? "Saving…" : "Save"}
                 </button>
-                <button className="link" onClick={() => setEditing(false)}>cancel</button>
+                <button className="link" disabled={saving} onClick={() => setEditing(false)}>cancel</button>
               </>
             ) : (
               <>
-                <button className="btn-primary sm" onClick={() => onRunNow(id, task.title)}>
-                  ▶ Run now
+                <button className="btn-primary sm" onClick={runNow} disabled={starting || saving}>
+                  {starting ? "Starting…" : "Run now"}
                 </button>
                 <button
                   className="btn sm"
@@ -690,22 +765,12 @@ function TaskDetail({
             )}
           </div>
         </div>
+        {loadError && <div role="alert">Could not refresh this task. <button className="link" onClick={() => void refresh()}>Retry</button></div>}
         {shared && <InlineNotice text={shared.text} tone={shared.tone} onDismiss={() => setShared(null)} />}
 
         {editing ? (
           <div className="tmpl-sched sched-edit-sched">
-            <label className="tmpl-field">
-              <span>At</span>
-              <input type="time" className="tmpl-input tmpl-time" value={time} onChange={(e) => setTime(e.target.value)} />
-            </label>
-            <label className="tmpl-field">
-              <span>Repeat</span>
-              <select className="tmpl-input tmpl-select" value={freq} onChange={(e) => setFreq(e.target.value)}>
-                <option value="daily">Every day</option>
-                <option value="weekdays">Weekdays</option>
-                <option value="weekends">Weekends</option>
-              </select>
-            </label>
+            <ScheduleFields schedule={task.schedule_raw} time={time} freq={freq} onTime={setTime} onFreq={setFreq} allowKeep={original.freq === "keep"} />
             <RunSettings
               model={model}
               mode={mode}
@@ -718,10 +783,11 @@ function TaskDetail({
         ) : (
           <div className="conn-meta">
             <label className="switch">
-              <input type="checkbox" checked={task.enabled} onChange={toggle} />
+              <input type="checkbox" checked={task.enabled} aria-label={task.enabled ? "Pause automation" : "Resume automation"} disabled={saving} onChange={() => void change({ enabled: !task.enabled })} />
               <span className="slider" />
             </label>{" "}
-            {task.enabled ? `Active · next ${fmt(task.next_run)}` : "Paused"} · {task.schedule}
+            {task.enabled ? (task.next_run ? `Active, next ${fmt(task.next_run)}` : "No upcoming runs") : "Paused"}, {task.schedule}
+            {task.schedule_raw?.timezone && task.schedule_raw.timezone !== "local" ? ", " + task.schedule_raw.timezone : ""}
             <span data-testid="task-run-settings">
               {" · "}
               {task.model || "default model"} · {modeLabel(task.mode)}
@@ -740,6 +806,7 @@ function TaskDetail({
             />
             {note && (
               <FlowNodePanel
+                key={note}
                 task={task}
                 nodeId={note}
                 models={models}
@@ -758,15 +825,8 @@ function TaskDetail({
                   }
                   return res;
                 }}
-                onPatch={async (changes) => {
-                  await updateAutomation(id, changes);
-                  await refresh();
-                  announceAutomationsChanged();
-                }}
-                onRevoke={async (entry) => {
-                  await updateAutomation(id, { revoke: entry });
-                  await refresh();
-                }}
+                onPatch={async (changes) => { await change(changes); }}
+                onRevoke={async (entry) => { await change({ revoke: entry }); }}
                 onDiscuss={onDiscuss}
               />
             )}
@@ -800,10 +860,8 @@ function TaskDetail({
                   <button
                     className="link"
                     title="This automation will ask for approval again"
-                    onClick={async () => {
-                      await updateAutomation(id, { revoke: rule.entry });
-                      refresh();
-                    }}
+                    disabled={saving}
+                    onClick={() => void change({ revoke: rule.entry })}
                   >
                     Revoke
                   </button>
@@ -829,7 +887,7 @@ function TaskDetail({
                 title: task.title,
               })
             }
-            title="Open this run's conversation"
+            title={r.session_id ? "Open this run's conversation" : undefined}
           >
             <div className="sched-run-row">
               <span>
@@ -839,9 +897,9 @@ function TaskDetail({
                 {fmt(r.started_at)} · <span className={"run-" + r.status}>{r.status}</span> · {r.trigger}
                 {r.artifacts.length > 0 && <span className="dim"> · {r.artifacts.length} file(s)</span>}
               </span>
-              <span className="sched-run-go" aria-hidden>
+              {r.session_id && <button className="sched-run-go" aria-label={`Open run from ${fmt(r.started_at)}`}>
                 Open ›
-              </span>
+              </button>}
             </div>
             {r.result_text && <div className="sched-run-peek">{r.result_text}</div>}
             {r.error && <div className="mcp-error">{r.error}<ReportProblem error={r.error} context="scheduled run" /></div>}

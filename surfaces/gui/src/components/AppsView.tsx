@@ -5,7 +5,10 @@
  * on 2026-09-02: say what should change, Mimi rewrites the file, the frame reloads.
  * Spec: docs/superpowers/specs/2026-09-03-apps-section-design.md.
  */
-import { useEffect, useState } from "react";
+import { useLibraryItems } from "./useLibraryItems";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useT } from "../i18n";
+import { LibrarySearch, matchesSearch } from "./LibrarySearch";
 import {
   announceAppsChanged,
   deleteApp,
@@ -41,6 +44,12 @@ function shortLabel(labels: Record<string, string>, id: string): string {
   return id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
 }
 
+const EXAMPLES = [
+  ["Compare offers", "Let me paste two proposals, pick criteria and see a side-by-side comparison with sources for each difference. Add a copy button."],
+  ["Check a budget", "Let me enter expenses, category limits and a currency. Calculate totals locally, flag overspending and export a CSV."],
+  ["Plan a lesson", "Ask me for a topic, learning goal and class duration. Make an editable lesson plan with timings that add up to the class duration."],
+];
+
 const CARD = "rounded-xl2 border border-line bg-panel";
 
 interface Props {
@@ -51,9 +60,14 @@ interface Props {
 }
 
 export function AppsView({ onBuild, initialOpenId }: Props) {
-  const [apps, setApps] = useState<MimiApp[]>([]);
+  const t = useT();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("");
+  const [adding, setAdding] = useState("");
+  const { items: apps, error: listError, refresh } = useLibraryItems(getApps, true);
+  const { items: starters, error: templateError, refresh: loadTemplates } = useLibraryItems(listAppStarters);
   const [openId, setOpenId] = useState<string | null>(initialOpenId ?? null);
-  const [starters, setStarters] = useState<AppStarter[]>([]);
   const [wish, setWish] = useState("");
   const [confirmDel, setConfirmDel] = useState<MimiApp | null>(null);
   const [problem, setProblem] = useState("");
@@ -72,14 +86,10 @@ export function AppsView({ onBuild, initialOpenId }: Props) {
       .catch(() => setModels([]));
   }, []);
 
-  const refresh = () => getApps().then(setApps).catch(() => setApps([]));
-  useEffect(() => {
-    refresh();
-    listAppStarters().then(setStarters).catch(() => {});
-    // Mimi creates apps from a chat; the overview must notice without a click.
-    const h = setInterval(refresh, 5000);
-    return () => clearInterval(h);
-  }, []);
+  const back = useCallback(() => {
+    setOpenId(null);
+    void refresh();
+  }, [refresh]);
   useEffect(() => {
     if (initialOpenId) setOpenId(initialOpenId);
   }, [initialOpenId]);
@@ -87,11 +97,10 @@ export function AppsView({ onBuild, initialOpenId }: Props) {
   if (openId) {
     return (
       <AppDetail
+        key={openId}
         id={openId}
-        onBack={() => {
-          setOpenId(null);
-          refresh();
-        }}
+        onOpen={setOpenId}
+        onBack={back}
         onBuild={onBuild}
       />
     );
@@ -105,151 +114,150 @@ export function AppsView({ onBuild, initialOpenId }: Props) {
     setWish("");
   };
 
+  const saved = apps.filter((app) => matchesSearch(query, app.title, app.description, app.intro));
+  const categories = [...new Set(starters.map((s) => s.category))];
+  const visible = starters.filter((s) => (!category || category === s.category) &&
+    matchesSearch(query, s.title, s.description, s.category, s.intro, ...(s.suggestions || [])));
+
+  const add = async (starter: AppStarter) => {
+    if (adding) return;
+    setAdding(starter.name);
+    setProblem("");
+    const { title, icon, description, intro, suggestions, html } = starter;
+    const r = await importApp({ title, icon, description, intro, suggestions, html }).catch(() => null);
+    setAdding("");
+    if (r?.ok && r.app) {
+      announceAppsChanged();
+      setOpenId(r.app.id);
+    } else setProblem(`Could not add ${title}. Try again.`);
+  };
+
   return (
     <Shell>
-      <PanelHead
-        title="Apps"
-        sub="Small tools Mimi builds for you — a form, a button, a result. They run right here and ask Mimi when they need to."
-      />
-
-      <div className={CARD + " p-4 mb-5 apps-build"} data-testid="apps-build">
-        <div className="text-[13px] font-medium mb-1">What should the app do?</div>
-        <div className="text-[12px] text-faint mb-2">
-          Describe it the way you would to a colleague: what goes in, what comes out, what it
-          should remember. Mimi writes one small page and it appears below.
-        </div>
-        <textarea
-          className="tmpl-input tmpl-textarea apps-wish"
-          data-testid="apps-wish"
-          rows={4}
-          placeholder={
-            "e.g. A translator: I paste text or drop a .txt/.md file, pick a language, and get the " +
-            "translation with a copy button. Keep my last five."
-          }
-          value={wish}
-          onChange={(e) => setWish(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) build();
-          }}
-        />
-        <div className="apps-build-settings">
-          <RunSettings
-            model={model}
-            mode={mode}
-            models={models}
-            defaultModel={defaultModel}
-            onModel={setModel}
-            onMode={setMode}
-          />
-        </div>
-        <div className="apps-build-actions">
-          <button className="btn-primary sm" data-testid="apps-build-go" disabled={!wish.trim()} onClick={build}>
-            Build with Mimi
-          </button>
-          <span className="text-[12px] text-faint">
-            The model answers the app's questions too. Everything stays on this computer.
-          </span>
-        </div>
+      <PanelHead title={t("Apps")} sub="Open a saved app, add a template or describe a tool for Mimi to build." />
+      <div className="mb-4">
+        <LibrarySearch label={t("Search apps")} value={query} onChange={setQuery} />
       </div>
-
-      <div className="sa-sub">Your apps</div>
-      {apps.length === 0 ? (
-        <div className={CARD + " p-4 text-[12.5px] text-muted"} data-testid="apps-empty">
-          Nothing yet — describe one above, add a starter, or ask Mimi in any conversation.
-        </div>
-      ) : (
-        <div className="grid gap-2.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))" }}>
-          {apps.map((a) => (
-            <button
-              key={a.id}
-              className={CARD + " p-3.5 text-left hover:border-accent flex flex-col gap-1.5"}
-              data-testid={`app-card-${a.id}`}
-              onClick={() => setOpenId(a.id)}
-            >
-              <div className="flex items-center gap-2 text-[13.5px] font-medium">
-                <Icon name={chosenIcon(a.icon, "diamond")} size={15} className="shrink-0 text-muted" />
-                <span className="truncate flex-1">{a.title}</span>
-                <span
-                  className="text-faint hover:text-danger"
-                  role="button"
+      {listError && <div role="alert" className="text-[13px] mb-3">
+        Could not refresh your apps. <button className="link" onClick={refresh}>{t("Retry")}</button>
+      </div>}
+      {problem && <InlineNotice text={problem} onDismiss={() => setProblem("")} />}
+      {saved.length > 0 && (
+        <>
+          <div className="sa-sub">{t("Your apps")}</div>
+          <div className="apps-grid mb-5">
+            {saved.map((a) => (
+              <div key={a.id} className={CARD + " relative hover:border-accent"}>
+                <button className="p-3.5 pr-10 w-full text-left flex flex-col gap-1.5" data-testid={`app-card-${a.id}`} onClick={() => setOpenId(a.id)}>
+                  <span className="flex items-center gap-2 text-[13.5px] font-medium w-full">
+                    <Icon name={chosenIcon(a.icon, "diamond")} size={15} className="shrink-0 text-muted" />
+                    <span className="truncate">{a.title}</span>
+                  </span>
+                  {a.description && <span className="text-[12.5px] text-muted">{a.description}</span>}
+                </button>
+                <button
+                  className="artifact-icon-btn absolute top-2 right-2"
                   aria-label={`Delete ${a.title}`}
                   data-testid="app-card-delete"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setConfirmDel(a);
-                  }}
+                  onClick={() => setConfirmDel(a)}
                 >
                   <Icon name="trash" size={14} />
-                </span>
+                </button>
               </div>
-              {a.description && <div className="text-[12.5px] text-muted">{a.description}</div>}
-              <div className="text-[11.5px] text-faint">
-                {a.asks > 0 ? `asked Mimi ${a.asks} time${a.asks === 1 ? "" : "s"}` : "not used yet"}
-              </div>
-            </button>
-          ))}
+            ))}
+          </div>
+        </>
+      )}
+      {query.trim() && !saved.length && !visible.length && (
+        <div role="status" className="text-[13px] text-muted mb-3">
+          No matches. <button className="link" onClick={() => { setQuery(""); setCategory(""); }}>Show all</button>
         </div>
       )}
 
+      <div className={CARD + " p-4 mb-5 apps-build"} data-testid="apps-build">
+        <label htmlFor="apps-wish" className="block text-[13px] font-medium mb-2">What should the app do?</label>
+        <textarea
+          id="apps-wish" ref={field}
+          className="tmpl-input tmpl-textarea apps-wish"
+          data-testid="apps-wish"
+          rows={3}
+          placeholder="Describe what you’ll enter and the result you want."
+          value={wish}
+          onChange={(e) => setWish(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) build();
+          }}
+        />
+        <div className="apps-build-actions">
+          <button className="btn-primary sm" data-testid="apps-build-go" disabled={!wish.trim()} onClick={build}>
+            {t("Build with Mimi")}
+          </button>
+          {!wish.trim() && EXAMPLES.map(([label, prompt]) => (
+            <button key={label} className="btn sm" onClick={() => { setWish(prompt); field.current?.focus(); }}>{label}</button>
+          ))}
+        </div>
+        <details className="apps-build-settings text-[12px] text-muted">
+          <summary className="cursor-pointer">{t("Model and permissions")}</summary>
+          <RunSettings model={model} mode={mode} models={models} defaultModel={defaultModel} onModel={setModel} onMode={setMode} />
+        </details>
+        <p className="mt-2 text-[12px] text-muted">
+          Apps run here. Questions go to the selected model and may use credits.
+        </p>
+      </div>
+
+      {templateError && <div role="alert" className="text-[13px]">
+        Could not load templates. <button className="link" onClick={loadTemplates}>{t("Retry")}</button>
+      </div>}
       {starters.length > 0 && (
         <div className="apps-gallery" data-testid="apps-gallery">
-          <div className="sa-sub">Templates</div>
-          <div className="dim" style={{ marginBottom: 10, fontSize: 12.5 }}>
-            Ready-made apps to add as your own, then change however you like.
+          <div className="flex gap-2 items-center justify-between flex-wrap mb-2">
+            <div className="text-[14px] font-semibold">{t("Templates")}</div>
+            <select className="tmpl-input tmpl-select" value={category} aria-label="Template category" onChange={(e) => setCategory(e.target.value)}>
+              <option value="">{t("All categories")}</option>
+              {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
           </div>
-          {problem && <InlineNotice text={problem} onDismiss={() => setProblem("")} />}
-          {Array.from(new Set(starters.map((s) => s.category))).map((cat) => (
-            <div key={cat} className="apps-gallery-group">
-              <div className="apps-gallery-cat">{cat}</div>
-              <div className="grid gap-2.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))" }}>
-                {starters
-                  .filter((s) => s.category === cat)
-                  .map((s) => (
-                    <div className={CARD + " p-3.5 flex flex-col gap-1.5"} key={s.name} data-testid={`app-starter-${s.name}`}>
-                      <div className="flex items-center gap-2 text-[13.5px] font-medium">
-                        <Icon name={chosenIcon(s.icon, "diamond")} size={15} className="shrink-0 text-muted" />
-                        {s.title}
-                      </div>
-                      <div className="text-[12.5px] text-muted flex-1">{s.description}</div>
-                      <button
-                        className="btn sm self-start"
-                        onClick={async () => {
-                          setProblem("");
-                          const r = await importApp({
-                            title: s.title,
-                            icon: s.icon,
-                            description: s.description,
-                            intro: s.intro,
-                            suggestions: s.suggestions,
-                            html: s.html,
-                          }).catch(() => ({ ok: false as const, app: undefined }));
-                          if (r.ok && r.app) {
-                            announceAppsChanged();
-                            await refresh();
-                            setOpenId(r.app.id);
-                          } else setProblem(`The template "${s.title}" could not be added. Try again in a moment.`);
-                        }}
-                      >
-                        Add
-                      </button>
-                    </div>
-                  ))}
+          {!apps.length && !listError && <div className="dim mb-3 text-[12.5px]" data-testid="apps-empty">
+            Add a template to open your first app. You can change it later.
+          </div>}
+          {!visible.length && <div className="dim text-[13px]">No templates match these filters.</div>}
+          <div className="apps-grid">
+            {visible.map((s) => (
+              <div className={CARD + " p-3.5 flex flex-col gap-2"} key={s.name} data-testid={`app-starter-${s.name}`}>
+                <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                  <Icon name={chosenIcon(s.icon, "diamond")} size={15} className="shrink-0 text-accent" />
+                  {s.title}
+                </div>
+                <div className="text-[12.5px] text-muted flex-1">{s.description}</div>
+                {s.intro && (
+                  <details className="text-[12px] text-muted">
+                    <summary className="cursor-pointer">{t("How it works")}</summary>
+                    <p className="pt-1">{s.intro}</p>
+                  </details>
+                )}
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11.5px] text-faint">{s.category}</span>
+                  <button className="btn sm" disabled={!!adding} onClick={() => void add(s)}>
+                    {adding === s.name ? "Adding…" : t("Add")}
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       )}
 
       {confirmDel && (
         <ConfirmDialog
           title="Delete this app?"
-          body={`${confirmDel.title} — it is removed from Apps. Nothing else changes.`}
+          body={`${confirmDel.title}, including its saved data, will be removed.`}
           confirmLabel="Delete app"
           onCancel={() => setConfirmDel(null)}
           onConfirm={async () => {
             const target = confirmDel;
             setConfirmDel(null);
-            await deleteApp(target.id);
+            const result = await deleteApp(target.id).catch(() => null);
+            if (!result?.ok) return setProblem("Could not delete the app. Try again.");
             announceAppsChanged();
             refresh();
           }}
@@ -271,13 +279,21 @@ function Shell({ children }: { children: React.ReactNode }) {
 
 function AppDetail({
   id,
+  onOpen,
   onBack,
   onBuild,
 }: {
   id: string;
+  onOpen: (id: string) => void;
   onBack: () => void;
   onBuild: (prompt: string, opts?: BuildOptions) => void;
 }) {
+  const t = useT();
+  const [loadingFailed, setLoadingFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const request = useRef(0);
   const [app, setApp] = useState<MimiApp | null>(null);
   const [html, setHtml] = useState("");
   const [models, setModels] = useState<string[]>([]);
@@ -293,25 +309,26 @@ function AppDetail({
   const [undoing, setUndoing] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone: "error" | "info" } | null>(null);
 
-  const load = () =>
-    getApp(id)
-      .then((d) => {
-        if (!d.ok || !d.app) {
-          onBack();
-          return;
-        }
-        setApp(d.app);
-        // Only a real change reloads the frame — the app would lose its inputs otherwise.
-        setHtml((cur) => (cur === (d.html ?? "") ? cur : d.html ?? ""));
-      })
-      .catch(() => {});
+  const load = useCallback((signal?: AbortSignal) => {
+    const n = ++request.current;
+    return getApp(id).catch(() => null).then((d) => {
+      if (signal?.aborted || n !== request.current) return;
+      setLoadingFailed(!d);
+      if (!d) return;
+      if (!d.ok || !d.app) return onBack();
+      setApp(d.app);
+      setHtml(d.html ?? "");
+    });
+  }, [id, onBack]);
   useEffect(() => {
-    load();
-    // Mimi rewrites the file from a chat; the frame reloads when the text changes.
-    const h = setInterval(load, 4000);
-    return () => clearInterval(h);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+    const lifetime = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = () => load(lifetime.signal).then(() => {
+      if (!lifetime.signal.aborted) timer = setTimeout(poll, 4000);
+    });
+    void poll();
+    return () => { lifetime.abort(); clearTimeout(timer); };
+  }, [load]);
   useEffect(() => {
     getSettings()
       .then((s) => {
@@ -325,10 +342,38 @@ function AppDetail({
   if (!app) {
     return (
       <Shell>
-        <div className="dim">Loading…</div>
+        {loadingFailed ? <div role="alert">
+          Could not open this app. <button className="link" onClick={() => void load()}>{t("Retry")}</button>{" "}
+          <button className="link" onClick={onBack}>Back to apps</button>
+        </div> : <div className="dim">Loading…</div>}
       </Shell>
     );
   }
+
+  const busy = saving || copying || undoing;
+  const change = async (patch: { title?: string; model?: string }) => {
+    setSaving(true);
+    setNotice(null);
+    const r = await updateApp(id, patch).catch(() => null);
+    request.current++;
+    setSaving(false);
+    if (r?.ok && r.app) {
+      setApp(r.app);
+      setRenaming(false);
+      announceAppsChanged();
+    } else setNotice({ tone: "error", text: "Changes were not saved. Try again." });
+  };
+  const duplicate = async () => {
+    if (busy) return;
+    setCopying(true);
+    const { title, icon, description, intro, suggestions, model } = app;
+    const r = await importApp({ title: title.slice(0, 73) + " (copy)", icon, description, intro, suggestions, model, html }).catch(() => null);
+    setCopying(false);
+    if (r?.ok && r.app) {
+      announceAppsChanged();
+      onOpen(r.app.id);
+    } else setNotice({ tone: "error", text: "Could not make a copy. Try again." });
+  };
 
   const improve = () => {
     const text = noteText.trim();
@@ -342,7 +387,7 @@ function AppDetail({
   };
 
   return (
-    <div className="app-page" data-testid="app-page">
+    <div className="app-page apps-detail" data-testid="app-page">
       <div className="app-head">
         <button className="artifact-icon-btn" onClick={onBack} aria-label="Back to apps" title="Back">
           <Icon name="arrowLeft" size={16} />
@@ -357,22 +402,23 @@ function AppDetail({
               autoFocus
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              onKeyDown={async (e) => {
+              aria-label="App name"
+              maxLength={80}
+              disabled={saving}
+              onKeyDown={(e) => {
                 if (e.key === "Escape") setRenaming(false);
-                if (e.key === "Enter") {
-                  const r = await updateApp(app.id, { title: title.trim() });
-                  if (r.ok && r.app) setApp(r.app);
-                  announceAppsChanged();
-                  setRenaming(false);
-                }
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
               }}
-              onBlur={() => setRenaming(false)}
+              onBlur={() => {
+                if (!title.trim() || title.trim() === app.title) setRenaming(false);
+                else void change({ title: title.trim() });
+              }}
             />
           ) : (
             <button
               className="app-title"
               title="Rename"
-              data-testid="app-title"
+              data-testid="app-title" disabled={busy}
               onClick={() => {
                 setTitle(app.title);
                 setRenaming(true);
@@ -386,17 +432,15 @@ function AppDetail({
           </div>
         </div>
         <label className="app-model-field" title="Which model answers this app's questions">
-          <span>Model</span>
+          <span>{t("Model")}</span>
           <select
             className="tmpl-input tmpl-select app-model"
             value={app.model || ""}
             data-testid="app-model"
-            onChange={async (e) => {
-              const r = await updateApp(app.id, { model: e.target.value });
-              if (r.ok && r.app) setApp(r.app);
-            }}
+            disabled={busy}
+            onChange={(e) => void change({ model: e.target.value })}
           >
-            <option value="">Default{defaultModel ? ` · ${shortLabel(labels, defaultModel)}` : ""}</option>
+            <option value="">Default{defaultModel ? `, ${shortLabel(labels, defaultModel)}` : ""}</option>
             {models.map((m) => (
               <option value={m} key={m}>
                 {shortLabel(labels, m)}
@@ -410,10 +454,11 @@ function AppDetail({
               className="btn sm"
               data-testid="app-undo"
               title="Swap back to the version before the last change (press again to redo)"
-              disabled={undoing}
+              disabled={busy}
               onClick={async () => {
                 setUndoing(true);
                 const r = await revertApp(app.id).catch(() => ({ ok: false as const }));
+                request.current++;
                 setUndoing(false);
                 if (r.ok && r.app) {
                   setApp(r.app);
@@ -426,37 +471,45 @@ function AppDetail({
             </button>
           )}
           <button className="btn-primary sm" data-testid="app-improve" onClick={() => setNote((v) => !v)}>
-            Improve
+            {t("Improve")}
+          </button>
+          <button className="btn sm" title="Copy the design and model with fresh app data" data-testid="app-duplicate" disabled={busy} onClick={duplicate}>
+            {t("Duplicate")}
           </button>
           <button
             className="btn sm"
-            title="Save a shareable .mimiapp.html file"
+            title="Save a shareable .mimiapp.html file" disabled={exporting || busy}
             onClick={async () => {
+              setExporting(true);
               const r = await exportApp(app.id).catch(() => ({ ok: false as const, path: "" }));
+              setExporting(false);
               setNotice(
                 r.ok
-                  ? { tone: "info", text: `Saved to ${r.path}. Send the file — anyone can import it from Apps.` }
+                  ? { tone: "info", text: `Saved to ${r.path}.` }
                   : { tone: "error", text: "The app could not be exported. Try again in a moment." },
               );
             }}
           >
-            Export
+            {t("Export")}
           </button>
-          <button className="btn sm danger-btn" data-testid="app-delete" onClick={() => setConfirmDel(true)}>
-            <Icon name="trash" size={14} /> Delete
+          <button className="btn sm danger-btn" data-testid="app-delete" disabled={busy} onClick={() => setConfirmDel(true)}>
+            <Icon name="trash" size={14} /> {t("Delete")}
           </button>
         </div>
       </div>
+      {loadingFailed && <div role="alert" className="text-[13px] px-4 py-2">
+        Could not refresh this app. <button className="link" onClick={() => void load()}>{t("Retry")}</button>
+      </div>}
       {notice && <InlineNotice text={notice.text} tone={notice.tone} onDismiss={() => setNotice(null)} />}
       {note && (
         <div className="flow-note app-note" data-testid="app-note">
           <div className="flow-note-head">
             <span>
               What should be different?
-              <span className="dim"> · Mimi rewrites the app; it reloads here when she is done.</span>
+              <span className="dim"> Describe the change in chat. You can undo the last change.</span>
             </span>
             <button className="link" onClick={() => setNote(false)}>
-              close
+              {t("Close")}
             </button>
           </div>
           <textarea
@@ -474,6 +527,9 @@ function AppDetail({
             <button className="btn-primary sm" data-testid="app-note-submit" disabled={!noteText.trim()} onClick={improve}>
               Ask Mimi to change it
             </button>
+            {!noteText.trim() && ["Add a copy button for the result", "Remember my last settings", "Check for missing inputs"].map((item) => (
+              <button key={item} className="btn sm" onClick={() => setNoteText(item)}>{item}</button>
+            ))}
           </div>
         </div>
       )}
@@ -495,7 +551,7 @@ function AppDetail({
       )}
       <div className="app-stage">
         <AppFrame
-          key={app.updated_at}
+          key={html}
           app={{ id: app.id, title: app.title }}
           html={html}
           suggestion={suggestion}
@@ -506,12 +562,13 @@ function AppDetail({
       {confirmDel && (
         <ConfirmDialog
           title="Delete this app?"
-          body={`${app.title} — it is removed from Apps. Nothing else changes.`}
+          body={`${app.title}, including its saved data, will be removed.`}
           confirmLabel="Delete app"
           onCancel={() => setConfirmDel(false)}
           onConfirm={async () => {
             setConfirmDel(false);
-            await deleteApp(app.id);
+            const result = await deleteApp(app.id).catch(() => null);
+            if (!result?.ok) return setNotice({ text: "Could not delete the app. Try again.", tone: "error" });
             announceAppsChanged();
             onBack();
           }}

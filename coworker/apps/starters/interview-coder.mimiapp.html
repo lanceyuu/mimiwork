@@ -37,22 +37,36 @@
     <div><div class="muted">Interview excerpt</div><textarea id="src" placeholder="Paste a passage of transcript…"></textarea></div>
     <div><div class="muted">Codebook (optional, one code per line)</div><textarea id="book" placeholder="e.g. Trust in institutions — mentions of relying on official sources"></textarea></div>
   </div>
-  <div class="row"><input id="focus" type="text" style="flex:1;min-width:200px" placeholder="Focus on… (optional)"><button id="go">Code it</button><button id="copy" class="ghost" hidden>Copy as CSV</button><span id="status" class="muted"></span></div>
+  <div class="row"><input id="focus" type="text" style="flex:1;min-width:200px" placeholder="Focus on… (optional)"><button id="go">Code it</button><button id="copy" class="ghost" hidden>Copy as CSV</button><span id="status" role="status" class="muted"></span></div>
   <div id="out"></div>
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
   function setStatus(t) { $("status").textContent = t || ""; }
-  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); setStatus("Copied."); } catch {} ta.remove(); }
-  async function run(btn, fn) { btn.disabled = true; setStatus("Asking Mimi…"); try { await fn(); setStatus(""); } catch (e) { setStatus("Could not do that: " + (e.message || e)); } finally { btn.disabled = false; } }
+  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); let copied = false; try { copied = document.execCommand("copy"); } catch {} ta.remove(); setStatus(copied ? "Copied." : "Select the result and copy it manually."); }
+  async function run(btn, fn) {
+    if (btn.disabled) return;
+    if (!$("src").value.trim()) { setStatus("Paste an interview excerpt to code."); $("src").focus(); return; }
+    btn.disabled = true;
+    setStatus("Asking Mimi…");
+    try { await fn(); setStatus(""); }
+    catch (e) { setStatus(e.message || "Mimi could not answer. Try again."); }
+    finally { btn.disabled = false; }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !e.repeat) {
+      e.preventDefault();
+      $("go").click();
+    }
+  });
 
   let rows = [];
   Mimi.state.get().then((s) => { if (s.book) $("book").value = s.book; }).catch(() => {});
   $("go").onclick = () => run($("go"), async () => {
-    const src = $("src").value.trim(); if (!src) return; const book = $("book").value.trim(); const focus = $("focus").value.trim();
+    const src = $("src").value.trim(); const book = $("book").value.trim(); const focus = $("focus").value.trim();
     Mimi.state.set({ book }).catch(() => {});
     rows = await Mimi.ask("You are a qualitative researcher doing first-pass coding. " + (book ? "Apply THIS codebook (add a new code only when nothing fits, marked new):\n" + book + "\n\n" : "Do open coding: short descriptive codes. ") + (focus ? "Only code material about: " + focus + ". " : "") + "Reply with JSON only: an array of objects with keys code, quote (verbatim, under 30 words), note (why this code, one clause).\n\nExcerpt:\n" + src, { json: true });
-    if (!Array.isArray(rows)) throw new Error("no codes came back");
+    if (!Array.isArray(rows) || !rows.length) throw new Error("no codes came back");
     $("out").innerHTML = "<table><thead><tr><th>Code</th><th>Quote</th><th>Why</th></tr></thead><tbody>" + rows.map((r) => "<tr><td><span class='pill'>" + esc(r.code) + "</span></td><td>“" + esc(r.quote) + "”</td><td class='muted'>" + esc(r.note || "") + "</td></tr>").join("") + "</tbody></table>";
     $("copy").hidden = false;
   });

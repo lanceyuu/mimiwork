@@ -143,3 +143,60 @@ test("a link to an agent system in a chat reply opens that system in Agents", as
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("coworker:open-agent-system", { detail: { id: "sys-gone" } })));
   await expect(page.getByTestId("agents-gallery")).toBeVisible();
 });
+
+test("examples are editable and a failed save can be retried before running or copying", async ({ page }) => {
+  await page.goto("/");
+  await page.getByTestId("nav-agents").click();
+  await page.getByRole("button", { name: "Summarize interviews" }).click();
+  await expect(page.getByTestId("agents-wish")).toHaveValue(/Word report/);
+  const search = page.getByRole("searchbox", { name: "Search agents" });
+  await search.fill("nonsense");
+  await expect(page.getByText(/No matching teams/)).toBeVisible();
+  await search.press("Escape");
+  await search.fill("seq flow");
+  await expect(page.locator(".ag-pattern")).toHaveCount(1);
+  await page.getByTestId("agent-pattern-sequence").click();
+  let attempts = 0;
+  await page.route("**/v1/agent-systems/as-*", (route) => {
+    if (route.request().method() === "PATCH" && ++attempts === 1) return route.fulfill({ json: { ok: false } });
+    return route.fallback();
+  });
+  await page.getByTestId("agent-system-run").click();
+  await page.getByTestId("agent-run-input").fill("Help me");
+  await page.getByTestId("agent-node-draft").click();
+  await page.getByTestId("node-name").fill("Final review");
+  await expect(page.getByTestId("agent-run-go")).toBeDisabled();
+  await expect(page.getByTestId("agent-system-duplicate")).toBeDisabled();
+  await expect(page.getByTestId("agent-save-state")).toContainText("Save failed");
+  await page.getByTestId("agent-run-input").press("Control+Enter");
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByTestId("agent-run-go")).toBeEnabled();
+  await page.getByTestId("agent-system-duplicate").click();
+  await expect(page.getByTestId("agent-system-title")).toHaveText("Sequence (copy)");
+  await expect(page.getByTestId("agent-node-draft")).toContainText("Final review");
+  expect(attempts).toBe(2);
+});
+
+test("a narrow window shows partial results and reuses an input without running it", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 790, height: 610 });
+  await page.route("**/v1/agent-systems/*/runs", (route) => route.fulfill({ json: { runs: [
+    { run_id: "r1", status: "failed", input: "Late check-in?", notes: ["Policy check unavailable."],
+      node_states: { extract: "done", policy: "failed", draft: "queued" }, outputs: { extract: "Arrival after midnight" } },
+    { run_id: "r2", status: "done", input: "Earlier request", result: "Booking confirmed", node_states: { draft: "done" } },
+  ] } }));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Show sidebar" }).click();
+  await page.getByTestId("nav-agents").click();
+  await page.getByTestId("agent-pattern-sequence").click();
+  await page.getByRole("button", { name: /Run history/ }).click();
+  await expect(page.getByText("Policy check unavailable.")).toBeVisible();
+  await page.locator(".ag-past-node summary").first().click();
+  await expect(page.getByText("Arrival after midnight")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("agents-history.png") });
+  await page.locator("summary", { hasText: "Finished" }).click();
+  await expect(page.getByText(/Booking confirmed/)).toBeVisible();
+  await page.getByRole("button", { name: "Use this input" }).last().click();
+  await expect(page.getByTestId("agent-run-input")).toHaveValue("Earlier request");
+  const area = page.getByTestId("agent-system-page");
+  expect(await area.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
+});

@@ -37,21 +37,36 @@
     <div><div class="muted">Rubric (criteria with points)</div><textarea id="rubric" placeholder="e.g. Argument (10): clear thesis, supported claims&#10;Evidence (10): …"></textarea></div>
     <div><div class="muted">Student work</div><textarea id="work" placeholder="Paste the essay, report or answer…"></textarea></div>
   </div>
-  <div class="row"><input id="stance" type="text" style="flex:1;min-width:200px" placeholder="Grading stance (optional), e.g. strict on argument"><button id="go">Grade</button><button id="copy" class="ghost" hidden>Copy feedback</button><span id="status" class="muted"></span></div>
+  <div class="row"><input id="stance" type="text" style="flex:1;min-width:200px" placeholder="Grading stance (optional), e.g. strict on argument"><button id="go">Grade</button><button id="copy" class="ghost" hidden>Copy feedback</button><span id="status" role="status" class="muted"></span></div>
   <div id="out"></div>
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
   function setStatus(t) { $("status").textContent = t || ""; }
-  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); setStatus("Copied."); } catch {} ta.remove(); }
-  async function run(btn, fn) { btn.disabled = true; setStatus("Asking Mimi…"); try { await fn(); setStatus(""); } catch (e) { setStatus("Could not do that: " + (e.message || e)); } finally { btn.disabled = false; } }
+  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); let copied = false; try { copied = document.execCommand("copy"); } catch {} ta.remove(); setStatus(copied ? "Copied." : "Select the result and copy it manually."); }
+  async function run(btn, fn) {
+    if (btn.disabled) return;
+    if (!$("rubric").value.trim()) { setStatus("Add your grading criteria first."); $("rubric").focus(); return; }
+    if (!$("work").value.trim()) { setStatus("Add the student work to grade."); $("work").focus(); return; }
+    btn.disabled = true;
+    setStatus("Asking Mimi…");
+    try { await fn(); setStatus(""); }
+    catch (e) { setStatus(e.message || "Mimi could not answer. Try again."); }
+    finally { btn.disabled = false; }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !e.repeat) {
+      e.preventDefault();
+      $("go").click();
+    }
+  });
 
   let result = null;
   Mimi.state.get().then((s) => { if (s.rubric) $("rubric").value = s.rubric; }).catch(() => {});
   $("go").onclick = () => run($("go"), async () => {
-    const rubric = $("rubric").value.trim(), work = $("work").value.trim(); if (!rubric || !work) return; Mimi.state.set({ rubric }).catch(() => {});
+    const rubric = $("rubric").value.trim(), work = $("work").value.trim(); Mimi.state.set({ rubric }).catch(() => {});
     result = await Mimi.ask("Grade the student work against the rubric" + ($("stance").value.trim() ? " (" + $("stance").value.trim() + ")" : "") + ". Reply with JSON only: {\"rows\": [{\"criterion\": string, \"score\": number, \"max\": number, \"feedback\": string}], \"total\": number, \"max\": number, \"note\": string (three sentences to the student, specific and kind)}.\n\nRubric:\n" + rubric + "\n\nWork:\n" + work, { json: true });
-    if (!result || !Array.isArray(result.rows)) throw new Error("no grade came back");
+    if (!result || !Array.isArray(result.rows) || !result.rows.length) throw new Error("no grade came back");
     $("out").innerHTML = "<table><thead><tr><th>Criterion</th><th>Score</th><th>Feedback</th></tr></thead><tbody>" + result.rows.map((r) => "<tr><td>" + esc(r.criterion) + "</td><td><span class='pill'>" + esc(r.score) + " / " + esc(r.max) + "</span></td><td>" + esc(r.feedback) + "</td></tr>").join("") + "</tbody></table><p><b>Total: " + esc(result.total) + " / " + esc(result.max) + "</b></p><div class='out'>" + esc(result.note) + "</div>";
     $("copy").hidden = false;
   });

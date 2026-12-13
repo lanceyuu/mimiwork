@@ -63,6 +63,8 @@ export function MailView({
 }) {
   const t = useT();
   const [status, setStatus] = useState<MailStatus | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [threads, setThreads] = useState<MailThreadRow[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [query, setQuery] = useState("");
@@ -88,6 +90,7 @@ export function MailView({
 
   const refresh = useCallback(async (force = false): Promise<MailStatus | null> => {
     const next = await getMailStatus().catch(() => null);
+    setOffline(!next);
     if (!next) return null;
     setStatus(next);
     if (next.connected && (force || next.revision !== revision.current)) {
@@ -194,8 +197,12 @@ export function MailView({
   );
 
   const newMessage = async () => {
+    if (creating) return;
+    setCreating(true);
     const reply = await createMailDraft().catch(() => null);
+    setCreating(false);
     if (!reply?.ok || !reply.draft) return setNotice({ text: t(reply?.error || OFFLINE), bad: true });
+    clearSearch();
     setNotice(null);
     setTab("drafts");
     setOpened({ kind: "draft", id: reply.draft.id });
@@ -257,7 +264,15 @@ export function MailView({
     if (!reply.ok) setSearchError(t(reply.error || OFFLINE));
   };
 
-  if (!status) return <main className="app-page mail-page" data-testid="mail-page" />;
+  if (!status) return (
+    <main className="app-page mail-page p-4" data-testid="mail-page">
+      {offline ? (
+        <div className="mail-error" role="alert">
+          {t(OFFLINE)} <button className="link" onClick={reload}>{t("Retry")}</button>
+        </div>
+      ) : <div role="status" className="mail-note">{t("Loading…")}</div>}
+    </main>
+  );
 
   // The sorted tabs exist only while sorting is on. If it is turned off while one of them
   // is showing, the list falls back to the whole inbox.
@@ -366,7 +381,7 @@ export function MailView({
         <div className="app-head-text">
           <span className="app-title">{t("Mail")}</span>
           <span className="app-desc" data-testid="mail-sync-line">
-            {[status.address, syncLine].filter(Boolean).join(" · ")}
+            {[status.address, offline ? t(OFFLINE) : syncLine].filter(Boolean).join(", ")}
           </span>
         </div>
         <form className="mail-search" role="search" onSubmit={search}>
@@ -379,7 +394,7 @@ export function MailView({
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              if (!event.target.value && results) clearSearch();
+              if (!event.target.value && (results || searching)) clearSearch();
             }}
           />
         </form>
@@ -389,7 +404,7 @@ export function MailView({
               <Icon name="logo" size={14} /> {t("Ask Mimi")}
             </button>
           )}
-          <button className="btn sm" data-testid="mail-new" onClick={() => void newMessage()}>
+          <button className="btn sm" data-testid="mail-new" disabled={creating} onClick={() => void newMessage()}>
             <Icon name="pencil" size={14} /> {t("New message")}
           </button>
           <button className="btn sm" data-testid="mail-sorting" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((now) => !now)}>

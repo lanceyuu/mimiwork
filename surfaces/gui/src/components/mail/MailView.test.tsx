@@ -224,8 +224,9 @@ describe("MailView", () => {
     fireEvent.click(await screen.findByTestId("mail-row"));
     api.getMailDrafts.mockResolvedValue([]);
     fireEvent.click(await screen.findByTestId("mail-send"));
+    fireEvent.click(screen.getByTestId("confirm-accept"));
     expect((await screen.findByTestId("mail-notice")).textContent).toBe("Sent.");
-    expect(api.sendMailDraft).toHaveBeenCalledWith("d1");
+    expect(api.sendMailDraft).toHaveBeenCalledWith("d1", expect.objectContaining({ body: "Noon?" }));
     expect(screen.queryByTestId("mail-composer")).toBeNull();
     await waitFor(() => expect(screen.getByTestId("mail-list-empty").textContent).toBe("No drafts."));
   });
@@ -238,6 +239,7 @@ describe("MailView", () => {
     fireEvent.click(screen.getByTestId("mail-tab-drafts"));
     fireEvent.click(await screen.findByTestId("mail-row"));
     fireEvent.click(await screen.findByTestId("mail-send"));
+    fireEvent.click(screen.getByTestId("confirm-accept"));
     expect((await screen.findByTestId("mail-draft-error")).textContent).toContain("mailbox unavailable");
     expect(screen.getByTestId("mail-draft-body")).toHaveProperty("value", "Noon?");
     expect(screen.queryByTestId("report-problem")).toBeNull();
@@ -252,6 +254,7 @@ describe("MailView", () => {
     fireEvent.click(screen.getByTestId("mail-tab-drafts"));
     fireEvent.click(await screen.findByTestId("mail-row"));
     fireEvent.click(await screen.findByTestId("mail-send"));
+    fireEvent.click(screen.getByTestId("confirm-accept"));
     await waitFor(() => expect(api.sendMailDraft).toHaveBeenCalled());
     // The user does not wait: they go and read a conversation.
     fireEvent.click(screen.getByTestId("mail-tab-all"));

@@ -63,6 +63,7 @@ export const STATE_LABELS: Record<AgentNodeState, string> = {
   done: "Done",
   failed: "Failed",
   waiting_for_person: "Waiting for you",
+  stopped: "Stopped",
   skipped: "Not needed",
 };
 
@@ -210,6 +211,7 @@ interface Props {
   /** A small, still picture for the pattern gallery: no palette, no editing. */
   readOnly?: boolean;
   onSave?: (parts: SystemParts) => void;
+  onDirty?: () => void;
   saveDelayMs?: number;
   models?: string[];
   modelLabels?: Record<string, string>;
@@ -223,6 +225,7 @@ export function AgentCanvas({
   nodeStates = {},
   readOnly = false,
   onSave,
+  onDirty,
   saveDelayMs = 700,
   models = [],
   modelLabels = {},
@@ -256,6 +259,7 @@ export function AgentCanvas({
   };
   const touch = () => {
     if (readOnly) return;
+    onDirty?.();
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;

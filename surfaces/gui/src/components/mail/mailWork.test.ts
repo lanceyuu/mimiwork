@@ -184,7 +184,7 @@ describe("useMailDraft", () => {
     save.answer(0, OK);
     await act(() => sending);
     expect(save.call.mock.calls[0]).toEqual(["d1", { to: "ana@example.com", cc: "", subject: "Re: Plan", body: "final words" }]);
-    expect(api.sendMailDraft).toHaveBeenCalledWith("d1");
+    expect(api.sendMailDraft).toHaveBeenCalledWith("d1", { to: "ana@example.com", cc: "", subject: "Re: Plan", body: "final words" });
     expect(onSent).toHaveBeenCalledWith("");
   });
 
@@ -230,6 +230,6 @@ describe("useMailDraft", () => {
     api.updateMailDraft.mockResolvedValue(OK);
     await act(() => result.current.send());
     expect(save.call.mock.calls.filter((call) => (call as unknown[])[0] === "d2")).toEqual([]);
-    expect(api.sendMailDraft).toHaveBeenCalledWith("d2");
+    expect(api.sendMailDraft).toHaveBeenCalledWith("d2", expect.objectContaining({ body: "" }));
   });
 });

@@ -44,7 +44,7 @@
     <input id="mood" placeholder="What are you doing? e.g. writing a paper, cooking, need the news" aria-label="What are you doing">
     <button class="primary" id="askBtn" type="submit">Pick a station</button>
   </form>
-  <div class="note" id="note"></div>
+  <div class="note" id="note" role="status"></div>
 
   <div id="list"></div>
 </main>
@@ -151,8 +151,13 @@
 
   // "Something calm for writing" → Mimi picks from the list above; the page never guesses.
   function pick(mood) {
-    mood = (mood || "").trim(); if (!mood) return;
+    mood = (mood || "").trim(); if (!mood) {
+      say("Describe what you want to hear or choose a station below.", true);
+      document.getElementById("mood").focus();
+      return;
+    }
     var askBtn = document.getElementById("askBtn");
+    if (askBtn.disabled) return;
     askBtn.disabled = true; say("Asking Mimi…");
     var menu = STATIONS.map(function (s) { return s.id + ": " + s.name + " (" + s.region + ", " + s.kind + ")"; }).join("\n");
     var prompt = "A person says: \"" + mood + "\".\nPick the one radio station from this list that fits best:\n" + menu +

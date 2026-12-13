@@ -21,7 +21,9 @@ test("a starter becomes an app that runs in a sandboxed frame, and appears in th
   await expect(page.getByTestId("app-intro")).toContainText("Paste the text");
   await expect(page.getByTestId("app-chip")).toHaveText("Into French");
   await expect(page.getByTestId("ask-log")).toContainText("Model calls");
-  await expect(page.getByTestId("apps-band")).toContainText("Translator");
+  const shortcut = page.getByTestId("apps-band").getByRole("button", { name: "Translator", exact: true });
+  await expect(shortcut).toHaveText("Translator");
+  await expect(shortcut.locator("svg")).toBeVisible();
 
   // Back to the overview: the card is there, delete asks first.
   await page.getByLabel("Back to apps").click();
@@ -38,4 +40,38 @@ test("describing an app opens a conversation under the mimi-apps skill", async (
   await page.getByTestId("apps-wish").fill("a flashcard drill for French verbs");
   await page.getByTestId("apps-build-go").click();
   await expect(page.getByText("/mimi-apps Build me an app: a flashcard drill for French verbs")).toBeVisible();
+});
+
+test("template discovery, changing models and renaming preserve work, copying starts fresh", async ({ page }) => {
+  await page.goto("/");
+  await page.getByTestId("nav-apps").click();
+  await page.getByRole("button", { name: "Check a budget" }).click();
+  await expect(page.getByTestId("apps-wish")).toHaveValue(/expenses/);
+  const search = page.getByRole("searchbox", { name: "Search apps" });
+  await search.fill("translator");
+  await page.getByLabel("Template category").selectOption("Teaching");
+  await expect(page.getByText("No matches.", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Show all", exact: true }).click();
+  const starter = page.getByTestId("app-starter-translator");
+  await starter.getByText("How it works").click();
+  await expect(starter).toContainText("choose the language");
+  await starter.getByText("Add", { exact: true }).click();
+  const content = page.frameLocator('[data-testid="app-frame"]').locator("textarea");
+  await content.fill("Keep these words.");
+  const model = page.getByTestId("app-model");
+  const target = await model.locator("option").nth(1).getAttribute("value");
+  await model.selectOption({ index: 1 });
+  await expect(model).toHaveValue(target!);
+  await page.getByTestId("app-title").click();
+  await page.getByLabel("App name").fill("Translation desk");
+  await page.getByLabel("App name").press("Enter");
+  await expect(page.getByTestId("app-title")).toHaveText("Translation desk");
+  await expect(content).toHaveValue("Keep these words.");
+  await page.getByTestId("app-duplicate").click();
+  await expect(page.getByTestId("app-title")).toHaveText("Translation desk (copy)");
+  await expect(model).toHaveValue(target!);
+  await expect(content).toHaveValue("");
+  await page.getByTestId("app-improve").click();
+  await page.getByText("Add a copy button for the result").click();
+  await expect(page.getByTestId("app-note-text")).toHaveValue("Add a copy button for the result");
 });

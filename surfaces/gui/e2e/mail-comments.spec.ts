@@ -106,6 +106,7 @@ test("two passages are commented on, Mimi writes one reply from them, and it is 
   // The text is the user's to change, and what is sent is what is on screen.
   await body.fill("Hi Ana, ten works, and thanks for the plan. See you Friday.");
   await page.getByTestId("mail-send").click();
+  await page.getByTestId("confirm-accept").click();
   await expect(page.getByTestId("mail-notice")).toHaveText("Sent.");
   await expect(page.getByTestId("mail-reader")).toHaveCount(0);
   expect(saved.filter((s) => s.url.includes("/drafts/")).at(-1)!.body.body).toBe(
@@ -260,6 +261,7 @@ test("a new message is kept under Drafts until it is sent", async ({ page }, tes
   await expect(page.getByTestId("mail-draft-body")).toHaveValue("Are you free at noon?");
 
   await page.getByTestId("mail-send").click();
+  await page.getByTestId("confirm-accept").click();
   await expect(page.getByTestId("mail-notice")).toHaveText("Sent.");
   await expect(page.getByTestId("mail-list-empty")).toHaveText("No drafts.");
 });
@@ -352,6 +354,7 @@ test("while a message is on its way nothing can be sent twice or changed, and le
   await page.getByTestId("mail-draft-body").fill("See you Friday.");
   const send = page.getByTestId("mail-send");
   await send.click();
+  await page.getByTestId("confirm-accept").click();
   await expect(send).toBeDisabled();
   await expect(send).toHaveText("Sending…");
   await send.click({ force: true }).catch(() => undefined);
@@ -409,6 +412,7 @@ test("a draft says when its send was cut short and when the conversation has mov
   await page.screenshot({ path: testInfo.outputPath("mail-draft-warnings.png") });
   // Neither locks it.
   await page.getByTestId("mail-send").click();
+  await page.getByTestId("confirm-accept").click();
   await expect(page.getByTestId("mail-notice")).toHaveText("Sent, but no copy could be saved in your Sent folder.");
   await page.screenshot({ path: testInfo.outputPath("mail-sent-note.png") });
 });
@@ -429,4 +433,61 @@ test("an email built to break the highlighting costs nothing", async ({ page }) 
   await expect.poll(() => marked(page)).toEqual(["there"]);
   await expect(page.getByTestId("mail-page")).toBeVisible();
   await expect(page.getByText("unexpected error")).toHaveCount(0);
+});
+
+test("review shows the recipients and quote, cancels cleanly and sends only the revised draft", async ({ page }, testInfo) => {
+  const submitted: unknown[] = [];
+  await page.route("**/v1/mail/drafts/*/send", (route) => {
+    submitted.push(route.request().postDataJSON());
+    return route.fallback();
+  });
+  await openMail(page);
+  await openPlan(page);
+  await page.getByTestId("mail-reply-all").click();
+  await page.getByTestId("mail-draft-body").fill("Friday works.\nI will bring the agenda.");
+  await page.setViewportSize({ width: 900, height: 675 });
+  await expect(page.getByTestId("nav-mail")).not.toBeInViewport();
+  await page.getByTestId("mail-send").click();
+  const review = page.getByTestId("mail-review");
+  for (const text of ["ana@example.com", "team@example.com", "Plan for Friday", "bring the agenda", "No attachments"]) {
+    await expect(review).toContainText(text);
+  }
+  await review.locator("summary").click();
+  await expect(review.getByText(/Shall we meet/)).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("mail-review.png") });
+  await page.keyboard.press("Escape");
+  await expect(review).not.toBeVisible();
+  expect(submitted).toHaveLength(0);
+  await page.getByTestId("mail-draft-body").fill("Revised answer.");
+  await page.getByTestId("mail-draft-cc").fill("");
+  await page.getByTestId("mail-send").click();
+  await expect(review).not.toContainText("team@example.com");
+  await expect(review).toContainText("Revised answer.");
+  await page.getByTestId("confirm-accept").click();
+  await expect(page.getByTestId("mail-notice")).toHaveText("Sent.");
+  expect(submitted).toEqual([{ to: "Ana Lopez <ana@example.com>", cc: "", subject: "Re: Plan for Friday", body: "Revised answer." }]);
+});
+
+test("a reply rewritten from the user's text survives a failed save and manual retry", async ({ page }) => {
+  await openMail(page);
+  await openPlan(page);
+  await page.getByTestId("mail-reply").click();
+  const body = page.getByTestId("mail-draft-body");
+  await body.fill("Our room is 235.");
+  let writes = 0;
+  await page.route("**/v1/mail/drafts/*", (route) => {
+    if (route.request().method() === "PUT" && route.request().postDataJSON().body?.startsWith("Hi Ana")) {
+      if (++writes === 1) return route.fulfill({ json: { ok: false, error: "Unable to save." } });
+    }
+    return route.fallback();
+  });
+  await page.getByTestId("mail-rewrite-guidance").fill("Shorter");
+  await page.getByTestId("mail-rewrite").click();
+  await expect(body).toHaveValue("Hi Ana, Our room is 235. Me");
+  await page.getByRole("button", { name: "Retry save" }).click();
+  await expect(page.getByTestId("mail-save-state")).toHaveText("Saved");
+  await page.getByTestId("mail-row").nth(1).click();
+  await openPlan(page);
+  await expect(body).toHaveValue("Hi Ana, Our room is 235. Me");
+  expect(writes).toBe(2);
 });

@@ -36,9 +36,22 @@ def _task(**kw) -> ScheduledTask:
 # -- model / schedule ----------------------------------------------------------
 def test_schedule_human():
     assert Schedule("cron", cron="10 19 * * *").human() == "Every day at ~7:10 PM"
-    assert "Monday" in Schedule("cron", cron="0 9 * * 0").human()
+    assert "Monday" in Schedule("cron", cron="0 9 * * 1").human()
     assert Schedule("cron", cron="0 9 5 * *").human() == "Monthly on day 5 at ~9:00 AM"
     assert Schedule("once", fire_at="2026-07-01T09:00:00").human().startswith("Once at")
+
+
+def test_weekly_labels_match_the_day_the_scheduler_actually_runs():
+    after = datetime(2026, 6, 5, 18, tzinfo=timezone.utc).timestamp()
+    for day in range(8):
+        sched = Schedule("cron", cron=f"0 0 * * {day}", timezone="UTC")
+        fire = compute_next_run(_task(schedule=sched), after=after)
+        weekday = datetime.fromtimestamp(fire, timezone.utc).weekday()
+        name = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][weekday]
+        assert sched.human() == f"Every {name} at ~12:00 AM"
+    assert Schedule("cron", "0 9 * * 1-5").human() == "Weekdays at ~9:00 AM"
+    assert Schedule("cron", "0 9 * * 0,6").human() == "Weekends at ~9:00 AM"
+    assert Schedule("cron", "0 9 * 6 *").human() == "0 9 * 6 *"
 
 
 def test_task_gets_own_thread_id():

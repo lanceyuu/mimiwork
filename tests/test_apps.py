@@ -91,6 +91,18 @@ def test_ask_uses_the_apps_own_model_and_counts_the_call(tmp_path, monkeypatch):
     assert not m.app_ask(app.id, "x" * 40_000)["ok"]
 
 
+def test_a_copy_keeps_its_model_but_does_not_inherit_usage_or_saved_values(tmp_path, monkeypatch):
+    provider = CapturingProvider([AssistantTurn(text=" ", finish_reason="stop")])
+    m = _manager(tmp_path, monkeypatch, provider)
+    original = m.app_store.create(title="T", html=HTML, model="qualitati:mimi-hound")
+    m.app_store.set_state(original.id, {"last": "private text"})
+    copy = m.import_app({"title": "T (copy)", "html": HTML, "model": original.model})["app"]
+    assert copy["id"] != original.id and copy["model"] == original.model
+    assert m.app_store.state(copy["id"]) == {}
+    assert "empty answer" in m.app_ask(copy["id"], "Hello")["error"]
+    assert m.app_store.get(copy["id"]).asks == 0
+
+
 def test_import_export_is_one_share_file(tmp_path, monkeypatch):
     m = _manager(tmp_path, monkeypatch)
     res = m.import_app({"title": "Shared", "icon": "🔁", "description": "d", "html": HTML})

@@ -44,7 +44,7 @@
     </label>
     <button id="go">Translate</button>
     <button id="copy" class="ghost" hidden>Copy</button>
-    <span id="status" class="muted"></span>
+    <span id="status" role="status" class="muted"></span>
   </div>
   <div id="out" class="out muted">The translation appears here.</div>
   <div id="histwrap" hidden style="margin-top:22px"><div class="muted" style="text-transform:uppercase;letter-spacing:.06em;font-size:11.5px;margin-bottom:6px">Recent</div><div id="hist"></div></div>
@@ -52,20 +52,34 @@
 <script>
   const $ = (id) => document.getElementById(id);
   function setStatus(t) { $("status").textContent = t || ""; }
-  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); setStatus("Copied."); } catch {} ta.remove(); }
-  async function run(btn, fn) { btn.disabled = true; setStatus("Asking Mimi…"); try { await fn(); setStatus(""); } catch (e) { setStatus("Could not do that: " + (e.message || e)); } finally { btn.disabled = false; } }
+  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); let copied = false; try { copied = document.execCommand("copy"); } catch {} ta.remove(); setStatus(copied ? "Copied." : "Select the result and copy it manually."); }
+  async function run(btn, fn) {
+    if (btn.disabled) return;
+    if (!$("src").value.trim()) { setStatus("Add the text you want to translate."); $("src").focus(); return; }
+    btn.disabled = true;
+    setStatus("Asking Mimi…");
+    try { await fn(); setStatus(""); }
+    catch (e) { setStatus(e.message || "Mimi could not answer. Try again."); }
+    finally { btn.disabled = false; }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !e.repeat) {
+      e.preventDefault();
+      $("go").click();
+    }
+  });
 
   let history = [];
   Mimi.state.get().then((s) => { history = Array.isArray(s.history) ? s.history : []; renderHistory(); }).catch(() => {});
   function renderHistory() {
     $("histwrap").hidden = history.length === 0; $("hist").innerHTML = "";
-    history.forEach((h) => { const b = document.createElement("button"); b.className = "ghost"; b.style.display = "block"; b.textContent = h.lang + " · " + h.src.slice(0, 60);
+    history.forEach((h) => { const b = document.createElement("button"); b.className = "ghost"; b.style.display = "block"; b.textContent = h.lang + ", " + h.src.slice(0, 60);
       b.onclick = () => { $("src").value = h.src; $("lang").value = h.lang; show(h.out); }; $("hist").appendChild(b); });
   }
   function show(t) { $("out").textContent = t; $("out").classList.remove("muted"); $("copy").hidden = !t; }
   const pick = (name) => { for (const o of $("lang").options) if (o.text.toLowerCase() === name.toLowerCase()) $("lang").value = o.text; };
   $("go").onclick = () => run($("go"), async () => {
-    const src = $("src").value.trim(); const lang = $("lang").value; if (!src) return;
+    const src = $("src").value.trim(); const lang = $("lang").value;
     const out = (await Mimi.ask("Translate the following text into " + lang + ". Keep the meaning, tone and formatting. Reply with the translation only.\n\n" + src)).trim();
     show(out);
     history = [{ src, lang, out }, ...history.filter((h) => h.src !== src || h.lang !== lang)].slice(0, 5);

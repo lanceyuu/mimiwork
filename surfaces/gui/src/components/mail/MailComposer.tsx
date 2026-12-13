@@ -23,6 +23,8 @@ export function MailDraftError({ error, report }: { error: string; report: boole
 export function MailComposer({
   draft,
   busy,
+  saving,
+  onRetry,
   onEdit,
   onSend,
   onDiscard,
@@ -32,6 +34,8 @@ export function MailComposer({
 }: {
   draft: MailDraft;
   busy: MailBusy;
+  saving?: boolean;
+  onRetry?: () => void;
   onEdit: (fields: MailDraftFields) => void;
   onSend: () => void;
   onDiscard: () => void;
@@ -45,10 +49,12 @@ export function MailComposer({
   const t = useT();
   const [guidance, setGuidance] = useState("");
   const [asking, setAsking] = useState(false);
+  const [review, setReview] = useState<MailDraft | null>(null);
   const box = useRef<HTMLElement>(null);
   // It opens beneath the conversation, which can be below the bottom of the window.
   useEffect(() => box.current?.scrollIntoView?.({ block: "nearest" }), []);
-  const locked = busy !== "";
+  const reviewing = review === draft;
+  const locked = busy !== "" || reviewing;
   const field = (name: "to" | "cc" | "subject", label: string) => (
     <label className="mail-field">
       <span>{label}</span>
@@ -95,12 +101,17 @@ export function MailComposer({
         <p className="mail-side-hint">{t("The original message will be quoted beneath your reply.")}</p>
       )}
       <div className="mail-composer-actions">
-        <button className="btn-primary" data-testid="mail-send" disabled={locked || !draft.to.trim()} onClick={onSend}>
-          {busy === "sending" ? t("Sending…") : t("Send")}
+        <button className="btn-primary" data-testid="mail-send" disabled={locked || !draft.to.trim()} onClick={() => setReview(draft)}>
+          {busy === "sending" ? t("Sending…") : t("Review and send")}
         </button>
         <button className="btn sm" data-testid="mail-discard" disabled={locked} onClick={() => setAsking(true)}>
           {t("Discard")}
         </button>
+        <span role="status" className="text-[12px] text-muted" data-testid="mail-save-state">
+          {saving ? t("Saving…") : onRetry
+            ? <button className="link" disabled={locked} onClick={onRetry}>{t("Retry save")}</button>
+            : t("Saved")}
+        </span>
         {onRewrite && (
           <form
             className="mail-rewrite"
@@ -130,6 +141,31 @@ export function MailComposer({
           </button>
         )}
       </div>
+      {reviewing && (
+        <ConfirmDialog
+          title={t("Review message")}
+          destructive={false}
+          confirmLabel={t("Send")}
+          onCancel={() => setReview(null)}
+          onConfirm={() => { setReview(null); onSend(); }}
+        >
+          <div className="mail-review" data-testid="mail-review" tabIndex={0}>
+            {draft.interrupted && <p className="mail-error">{t("A send was interrupted. Check Sent before sending again.")}</p>}
+            {older && <p className="mail-error">{t("This reply answers an earlier message in the conversation. To answer the newest one, discard it and start again.")}</p>}
+            <dl>
+              <dt>{t("To")}</dt><dd data-no-translate>{draft.to}</dd>
+              {draft.cc.trim() && <><dt>{t("Cc")}</dt><dd data-no-translate>{draft.cc}</dd></>}
+              <dt>{t("Subject")}</dt><dd data-no-translate>{draft.subject.trim() || t("No subject")}</dd>
+            </dl>
+            <p className="text-muted">{t("No attachments")}</p>
+            <div className="mail-review-text" data-no-translate>{draft.body.trim() ? draft.body : t("Empty message")}</div>
+            {draft.quote && <details>
+              <summary>{t("Original message")}</summary>
+              <div className="mail-review-text text-muted" data-no-translate>{draft.quote}</div>
+            </details>}
+          </div>
+        </ConfirmDialog>
+      )}
       {asking && (
         <ConfirmDialog
           title={t("Discard this draft?")}
@@ -173,6 +209,8 @@ export function MailDraftPane({
         <MailComposer
           draft={work.draft}
           busy={work.busy}
+          saving={work.saving}
+          onRetry={work.retrySave}
           onEdit={work.edit}
           onSend={() => void work.send()}
           onDiscard={() => void work.discard().then((gone) => gone && onClosed())}

@@ -10,7 +10,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-_DOW = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+# croniter numbers Sunday as 0 or 7, unlike datetime.weekday().
+_DOW = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
 
 def _now() -> float:
@@ -121,8 +122,14 @@ class Schedule:
             t = _human_time(int(hour), int(minute))
         except ValueError:
             return self.cron  # non-trivial cron (ranges/steps) — show as-is
+        if month != "*":
+            return self.cron
         if dom == "*" and dow == "*":
             return f"Every day at ~{t}"
+        if dom == "*" and dow == "1-5":
+            return f"Weekdays at ~{t}"
+        if dom == "*" and dow in ("0,6", "6,0", "6,7"):
+            return f"Weekends at ~{t}"
         if dom == "*" and dow.isdigit():
             return f"Every {_DOW[int(dow) % 7]} at ~{t}"
         if dom.isdigit() and dow == "*":

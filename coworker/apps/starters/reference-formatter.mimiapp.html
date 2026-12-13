@@ -35,19 +35,33 @@
   <p class="lead">Paste the references, pick a style, press Format.</p>
   <textarea id="src" placeholder="Paste references, DOIs, or half-remembered citations…"></textarea>
   <div class="row"><label>Style <select id="style"><option>APA 7</option><option>Chicago author-date</option><option>Harvard</option><option>Vancouver</option></select></label>
-    <button id="go">Format</button><button id="copy" class="ghost" hidden>Copy</button><span id="status" class="muted"></span></div>
+    <button id="go">Format</button><button id="copy" class="ghost" hidden>Copy</button><span id="status" role="status" class="muted"></span></div>
   <div id="out" class="out muted">The formatted list appears here.</div>
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
   function setStatus(t) { $("status").textContent = t || ""; }
-  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); setStatus("Copied."); } catch {} ta.remove(); }
-  async function run(btn, fn) { btn.disabled = true; setStatus("Asking Mimi…"); try { await fn(); setStatus(""); } catch (e) { setStatus("Could not do that: " + (e.message || e)); } finally { btn.disabled = false; } }
+  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); let copied = false; try { copied = document.execCommand("copy"); } catch {} ta.remove(); setStatus(copied ? "Copied." : "Select the result and copy it manually."); }
+  async function run(btn, fn) {
+    if (btn.disabled) return;
+    if (!$("src").value.trim()) { setStatus("Paste at least one reference."); $("src").focus(); return; }
+    btn.disabled = true;
+    setStatus("Asking Mimi…");
+    try { await fn(); setStatus(""); }
+    catch (e) { setStatus(e.message || "Mimi could not answer. Try again."); }
+    finally { btn.disabled = false; }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !e.repeat) {
+      e.preventDefault();
+      $("go").click();
+    }
+  });
 
   let check = false;
   Mimi.state.get().then((s) => { if (s.style) $("style").value = s.style; }).catch(() => {});
   $("go").onclick = () => run($("go"), async () => {
-    const src = $("src").value.trim(); if (!src) return; const style = $("style").value; Mimi.state.set({ style }).catch(() => {});
+    const src = $("src").value.trim(); const style = $("style").value; Mimi.state.set({ style }).catch(() => {});
     const out = await Mimi.ask((check ? "For each reference below, say whether it is complete enough to cite; list what is missing (year, pages, DOI, publisher…). Do not invent details." : "Format every reference below in " + style + " style, alphabetised. Never invent a missing detail: mark it [missing: year] and so on. Reply with the list only.") + "\n\n" + src);
     $("out").textContent = out.trim(); $("out").classList.remove("muted"); $("copy").hidden = false; check = false;
   });

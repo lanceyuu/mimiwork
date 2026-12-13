@@ -73,7 +73,10 @@ export function AppFrame({
   suggestion?: { text: string; nonce: number } | null;
 }) {
   const ref = useRef<HTMLIFrameElement | null>(null);
-  const doc = useMemo(() => frameDocument(app, html), [app.id, app.title, html]);
+  // Changing the iframe document wipes unsaved inputs. Its visible title can
+  // change independently of the name it opened with.
+  const [initialTitle] = useState(app.title);
+  const doc = useMemo(() => frameDocument({ id: app.id, title: initialTitle }, html), [app.id, initialTitle, html]);
 
   useEffect(() => {
     if (!suggestion) return;

@@ -323,6 +323,7 @@ const AUTOMATION_CLEAN = {
   ...AUTOMATION,
   id: "task-2",
   title: "Weekly CRM digest",
+  schedule_raw: { kind: "cron", cron: "0 9 * * 1", fire_at: null, timezone: "local" },
   schedule: "Every Monday at ~9:00 AM",
   last_status: "ok",
   unseen_runs: 0,
@@ -620,7 +621,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
     return out;
   };
   const agentReply = (s: any) => ({ ok: true, system: s, problems: agentProblems(s), mermaid: "flowchart LR" });
-  const APP_HTML = "<!doctype html><html><head></head><body><h1>Hello</h1><script>Mimi.ask('x')</script></body></html>";
+  const APP_HTML = "<!doctype html><html><head></head><body><h1>Hello</h1><textarea></textarea><script>Mimi.ask('x')</script></body></html>";
   // MCP servers (empty by default; the granola OAuth quick-add test populates it).
   const mcpServers: any[] = [];
   // Coding agents page: Claude Code connected, Codex installed but signed out until its
@@ -2159,6 +2160,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
           body: "",
           answers: source?.from ?? "",
           answers_id: source?.message_id ?? "",
+          quote: source ? "Ana wrote:\n> Shall we meet on Friday at ten?" : undefined,
           reply: !!source,
           interrupted: false,
           updated_at: Math.floor(Date.now() / 1000),
@@ -2172,7 +2174,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
       const draft = mail.drafts.find((d) => d.id === b.id);
       if (!draft) return json({ ok: false, error: "This draft no longer exists." });
       const noted = mail.comments[draft.thread_key] ?? { comments: [], note: "" };
-      const said = [...noted.comments.map((c) => c.note), noted.note].filter(Boolean).join(" ");
+      const said = [...noted.comments.map((c) => c.note), noted.note].filter(Boolean).join(" ") || draft.body;
       if (!said) return json({ ok: false, error: "Add a comment or a note first, so Mimi knows what to say." });
       // Stands in for the model: the notes, in a letter, shorter when asked to be.
       const text = b.guidance ? `Hi Ana, ${said} Me` : `Hi Ana,\n\n${said}\n\nBest,\nMe`;
@@ -2187,6 +2189,12 @@ export async function mockApi(page: import("@playwright/test").Page) {
         if (m === "PUT") {
           Object.assign(draft, req.postDataJSON(), { updated_at: Math.floor(Date.now() / 1000) });
           return json({ ok: true });
+        }
+        if (dm[2]) {
+          const reviewed = req.postDataJSON();
+          if (["to", "cc", "subject", "body"].some((key) => reviewed[key] !== draft[key])) {
+            return json({ ok: false, error: "The saved draft changed. Reopen it in Drafts and review it again." });
+          }
         }
         // Discarded, or sent: either way the draft is gone, and a sent reply takes its
         // conversation's comments with it.
@@ -2273,7 +2281,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
       const b = req.postDataJSON();
       const app = {
         id: `app-${(apps.length + 1).toString(16).padStart(8, "0")}`,
-        title: b.title, icon: b.icon || "✨", description: b.description || "", model: null,
+        title: b.title, icon: b.icon || "diamond", description: b.description || "", model: b.model || null,
         builder_session: "", asks: 0, intro: b.intro || "", suggestions: b.suggestions || [],
         has_previous: false, created_at: 1, updated_at: 1, html: b.html,
       };

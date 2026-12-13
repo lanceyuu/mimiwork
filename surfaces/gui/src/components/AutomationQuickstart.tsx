@@ -8,36 +8,13 @@ import {
 import { ConnectorBadge } from "../connectors/ConnectorIcon";
 import { ChannelPicker } from "./SubscriptionsChip";
 import { SelectMenu } from "./SelectMenu";
+import { ScheduleFields, toCron } from "./RunSettings";
+import { resolveConnector } from "../connectors/registry";
 
-// The Automations quickstart (UX-DECISIONS §29): ONE template system. The former onboarding
-// recipe step (§24's role recipes) merged into the page's "Start from a template" grid — every
-// card carries §27's connector-dot vocabulary (brand = connected, grayscale = needs connecting);
-// picking a card expands the configure card below the grid: connect rows (with the lazy cloud
-// sign-in pane), channel-by-name, day × time, and the §25 consent line for write recipes.
-// The `ob-*` testids moved here with the machinery.
-
-// "When" = day choice × free time (owner call 2026-07-11); the cron assembles from the two.
-const DAYS: Record<string, { label: string; dow: string }> = {
-  mon: { label: "Mondays", dow: "1" },
-  tue: { label: "Tuesdays", dow: "2" },
-  wed: { label: "Wednesdays", dow: "3" },
-  thu: { label: "Thursdays", dow: "4" },
-  fri: { label: "Fridays", dow: "5" },
-  sat: { label: "Saturdays", dow: "6" },
-  sun: { label: "Sundays", dow: "0" },
-  weekdays: { label: "Weekdays", dow: "1-5" },
-  daily: { label: "Every day", dow: "*" },
-};
-// §30 connect-state spinner (the app has no other spinner — waits elsewhere are label swaps).
 // Exported for Onboarding page 2's sign-in button (same states, same look).
 export const Spinner = () => (
   <span className="inline-block w-3 h-3 rounded-full border-[1.5px] border-line2 border-t-accent animate-spin" />
 );
-
-const cronFor = (dayKey: string, hhmm: string) => {
-  const [h, m] = hhmm.split(":");
-  return `${Number(m) || 0} ${Number(h) || 9} * * ${DAYS[dayKey]?.dow ?? "*"}`;
-};
 
 interface QuickTemplate {
   key: string;
@@ -45,6 +22,7 @@ interface QuickTemplate {
   blurb: string;
   cadence: string; // the card's footer label
   conns: { name: string; why: string }[]; // [] = no connections needed
+  needsFolder?: boolean;
   needsRepo?: boolean;
   needsChannel?: boolean;
   needsTopics?: boolean; // free-text topics the instructions are built around
@@ -68,7 +46,7 @@ const TEMPLATES: QuickTemplate[] = [
     needsRepo: true,
     needsChannel: true,
     consent: true,
-    day: "mon",
+    day: "monday",
     time: "09:00",
     instructions: ({ repo, channel }) =>
       `Summarize activity since the last digest in the GitHub repository ${repo || "(the connected repository)"}: ` +
@@ -86,7 +64,7 @@ const TEMPLATES: QuickTemplate[] = [
     ],
     needsChannel: true,
     consent: true,
-    day: "mon",
+    day: "monday",
     time: "09:00",
     instructions: ({ channel }) =>
       `Review HubSpot activity since the last digest: deals that changed stage, deals going ` +
@@ -118,7 +96,7 @@ const TEMPLATES: QuickTemplate[] = [
     conns: [],
     needsTopics: true,
     deliver: true,
-    day: "mon",
+    day: "monday",
     time: "08:00",
     instructions: ({ deliver, topics }) =>
       `Prepare my weekly research digest on: ${topics.trim()}. Search the web for papers, ` +
@@ -157,12 +135,13 @@ const TEMPLATES: QuickTemplate[] = [
   {
     key: "cleanup",
     title: "Folder cleanup",
-    blurb: "Sort recent Downloads into tidy folders by type.",
+    blurb: "Organize files by type in a folder you choose.",
+    needsFolder: true,
     cadence: "Weekly",
     conns: [],
-    day: "fri",
+    day: "friday",
     time: "17:30",
-    instructions: () => "Sort my recent Downloads into tidy folders by file type.",
+    instructions: () => "Organize the files directly in this folder into subfolders by file type. Leave existing folders alone. Never overwrite or delete files. Skip any name conflicts and report them.",
   },
 ];
 
@@ -174,6 +153,7 @@ export function AutomationQuickstart({
   onCreate: (payload: {
     title: string;
     instructions: string;
+    workspace?: string;
     cron?: string;
     permissions?: { tool: string; target: string; access: "read" | "write" }[];
   }) => void;
@@ -183,15 +163,13 @@ export function AutomationQuickstart({
 
   const [connectors, setConnectors] = useState<Connector[]>([]);
 
-  // §30 connect states: "opening" while the broker POST is in flight (the browser hasn't
-  // appeared yet), "waiting" once it has — the handoff strip explains the out-of-band finish.
-  const [connFlow, setConnFlow] = useState<{ name: string; phase: "opening" | "waiting" } | null>(
-    null,
-  );
+  const [folder, setFolder] = useState("");
+  const [folderError, setFolderError] = useState("");
+  const [choosing, setChoosing] = useState(false);
   const [recent, setRecent] = useState<RecentChannel[]>([]);
   const [repo, setRepo] = useState("");
   const [channel, setChannel] = useState("");
-  const [day, setDay] = useState("mon");
+  const [day, setDay] = useState("monday");
   const [time, setTime] = useState("09:00");
   const [deliver, setDeliver] = useState<"app" | "slack">("app");
   const [topics, setTopics] = useState("");
@@ -228,12 +206,6 @@ export function AutomationQuickstart({
   const channelLabel = channelName ? `#${channelName}` : channel;
   const channelWorkspace = pickedInfo?.workspace;
 
-  // The poll flipping a row to ✓ is what ends its waiting state.
-  useEffect(() => {
-    if (connFlow && connState(connFlow.name)?.connected) setConnFlow(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectors]);
-
   // §30: the configure card scrolls into view on pick — it expands below the fold on
   // three-row grids and otherwise appears "nowhere".
   const cfgRef = useRef<HTMLDivElement | null>(null);
@@ -246,32 +218,39 @@ export function AutomationQuickstart({
     setDay(t.day);
     setTime(t.time);
     setConsent(true);
-    setConnFlow(null);
+    setDeliver("app");
+    setChannel("");
+    setFolder("");
+    setFolderError("");
   };
 
+  const connectorLabel = (name: string) => connState(name)?.title || resolveConnector(name).entry.label;
+  const slackDelivery = picked?.deliver && deliver === "slack";
+  function missingStep() {
+    if (!picked) return "";
+    const missing = picked.conns.filter((c) => !connState(c.name)?.connected);
+    if (missing.length) return "Connect " + missing.map((c) => connectorLabel(c.name)).join(" and ") + " to continue";
+    if (picked.needsFolder && !folder) return "Choose the folder to organize";
+    if (picked.needsChannel && !channel) return "Pick a channel to post to first";
+    if (picked.needsTopics && !topics.trim()) return "Type the topics to follow first";
+    if (slackDelivery && !connState("slack")?.connected) return "Connect Slack or choose In the app";
+    if (!time) return "Choose a time";
+    return "";
+  }
+  const gateHint = missingStep();
   const create = () => {
-    if (!picked) return;
+    if (!picked || busy || gateHint || choosing) return;
     onCreate({
       title: picked.title,
       instructions: picked.instructions({ repo, channel, deliver, topics }),
-      cron: cronFor(day, time),
+      cron: toCron(time, day),
+      ...(picked.needsFolder ? { workspace: folder } : {}),
       permissions:
         picked.consent && consent && channel
           ? [{ tool: "send_message", target: channel, access: "write" }]
           : [],
     });
   };
-
-  const gateHint = !allConnected
-    ? `Connect ${picked?.conns
-        .filter((c) => !connState(c.name)?.connected)
-        .map((c) => connState(c.name)?.title || c.name)
-        .join(" and ")} to continue`
-    : picked?.needsChannel && !channel
-      ? "Pick a channel to post to first"
-      : picked?.needsTopics && !topics.trim()
-        ? "Type the topics to follow first"
-        : "";
 
   const label = "block text-[12px] text-muted mt-3 mb-1";
   const input =
@@ -284,7 +263,7 @@ export function AutomationQuickstart({
       </div>
       {/* Equal-height cards (owner ask 2026-07-12): 1fr rows + h-full — <button> grid items
           don't stretch like divs. */}
-      <div className="grid grid-cols-3 auto-rows-fr gap-3">
+      <div className="grid auto-rows-fr gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))]">
         {TEMPLATES.map((t) => (
           <button
             key={t.key}
@@ -295,30 +274,31 @@ export function AutomationQuickstart({
                 ? "border-accent ring-2 ring-accentSoft"
                 : "border-line hover:border-lineStrong")
             }
-            onClick={() => pick(t)}
+            aria-pressed={picked === t}
+            disabled={choosing || busy}
+            onClick={() => { if (picked !== t) pick(t); }}
           >
             <span className="text-[13.5px] font-semibold">{t.title}</span>
             <span className="text-[12px] text-muted leading-relaxed flex-1">{t.blurb}</span>
-            <span className="flex items-center gap-1.5 mt-1">
+            <span className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-muted">
               {t.conns.map((c) => {
                 const cs = connState(c.name);
                 const on = !!cs?.connected;
                 return (
                   <span
                     key={c.name}
-                    title={`${cs?.title || c.name} — ${on ? "connected" : "not connected yet"}`}
-                    style={on ? undefined : { filter: "grayscale(1)", opacity: 0.55 }}
+                    className="flex items-center gap-1"
+                    title={on ? "Connected" : "Needs connection"}
                   >
-                    {cs ? (
-                      <ConnectorBadge connector={cs} size={16} title={cs.title} />
-                    ) : (
-                      <span className="inline-block w-4 h-4 rounded-full border border-line2" />
-                    )}
+                    <span aria-hidden style={on ? undefined : { filter: "grayscale(1)" }}>
+                      <ConnectorBadge connector={cs || { logo: c.name }} size={16} />
+                    </span>
+                    {connectorLabel(c.name)}
                   </span>
                 );
               })}
               <span className="text-[11px] text-faint ml-0.5">
-                {t.conns.length === 0 ? `No connections needed · ${t.cadence}` : t.cadence}
+                {t.conns.length === 0 ? `No connections needed, ${t.cadence}` : t.cadence}
               </span>
             </span>
           </button>
@@ -337,20 +317,15 @@ export function AutomationQuickstart({
               Set up
             </span>
             <span className="text-[14px] font-semibold">{picked.title}</span>
-            <span className="ml-auto text-[12px] text-faint max-sm:hidden">
-              {picked.conns.length ? "Connections, delivery & schedule" : "Delivery & schedule"} ·{" "}
-              {picked.cadence}
-            </span>
           </div>
           {picked.conns.map(({ name, why }) => {
             const c = connState(name);
-            const flow = connFlow?.name === name ? connFlow : null;
             return (
               <div key={name} className="border-b border-line last:border-b-0">
-                <div className="flex items-center gap-3 py-2.5">
+                <div className="flex flex-wrap items-center gap-3 py-2.5">
                   {c && <ConnectorBadge connector={c} size={26} title={c.title} />}
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13.5px] font-medium">{c?.title || name}</span>
+                  <span className="flex-1 basis-36">
+                    <span className="block text-[13.5px] font-medium">{connectorLabel(name)}</span>
                     <span className="block text-[11.5px] text-faint">{why}</span>
                   </span>
                   {c?.connected ? (
@@ -364,56 +339,56 @@ export function AutomationQuickstart({
                     </span>
                   )}
                 </div>
-                {/* §30 handoff strip: the flow finishes out-of-band in the browser — say so,
-                    and let Cancel clear the LOCAL state (the browser tab is the user's). */}
-                {flow?.phase === "waiting" && (
-                  <div
-                    className="flex items-start gap-2 bg-accentSoft/50 rounded-lg px-3 py-2 mb-2.5 text-[12px] text-muted"
-                    data-testid="ob-connect-wait"
-                  >
-                    <span>↗</span>
-                    <span className="flex-1 min-w-0">
-                      <b className="text-ink font-medium">
-                        Finish connecting {c?.title || name} in your browser.
-                      </b>{" "}
-                      Approve it there, then come back — this page updates by itself.
-                    </span>
-                    <button
-                      className="text-faint underline hover:text-muted shrink-0"
-                      onClick={() => setConnFlow(null)}
-                      data-testid="ob-connect-cancel"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
               </div>
             );
           })}
 
           {allConnected && (
             <div className={picked.conns.length ? "bg-paper rounded-xl px-4 py-3.5 mt-3" : ""} data-testid="ob-recipe">
+              {picked.needsFolder && (
+                <div className="my-3 text-[13px]">
+                  <button type="button" className="link" disabled={choosing || busy}
+                    onClick={async () => {
+                      setChoosing(true);
+                      setFolderError("");
+                      try {
+                        const { chooseFolder } = await import("../tauri");
+                        const path = await chooseFolder();
+                        if (path) setFolder(path);
+                      } catch {
+                        setFolderError("Could not open the folder picker. Try again.");
+                      } finally {
+                        setChoosing(false);
+                      }
+                    }}>
+                    {choosing ? "Choosing…" : folder ? "Change folder…" : "Choose folder…"}
+                  </button>
+                  {folder && <div className="break-all mt-1" data-no-translate>{folder}</div>}
+                  {folderError && <p role="alert">{folderError}</p>}
+                  <p className="text-muted mt-1">Each run can move files into subfolders here. Existing folders and files with matching names stay in place.</p>
+                </div>
+              )}
               {picked.needsRepo && (
                 <>
-                  <label className={label}>Repository</label>
+                  <label htmlFor="digest-repo" className={label}>Repository</label>
                   <input
                     className={input}
                     placeholder="owner/repo"
                     value={repo}
                     onChange={(e) => setRepo(e.target.value)}
-                    data-testid="ob-repo"
+                    id="digest-repo" data-testid="ob-repo"
                   />
                 </>
               )}
               {picked.needsTopics && (
                 <>
-                  <label className={label}>Topics to follow</label>
+                  <label htmlFor="digest-topics" className={label}>Topics to follow</label>
                   <input
                     className={input}
                     placeholder="e.g. AI in consumer research; qualitative methods"
                     value={topics}
                     onChange={(e) => setTopics(e.target.value)}
-                    data-testid="ob-topics"
+                    id="digest-topics" data-testid="ob-topics"
                   />
                 </>
               )}
@@ -435,23 +410,8 @@ export function AutomationQuickstart({
                   </p>
                 </>
               )}
-              <label className={label}>When</label>
-              <div className="flex gap-2">
-                <div className="flex-1 min-w-0">
-                  <SelectMenu
-                    ariaLabel="Day"
-                    value={day}
-                    options={Object.entries(DAYS).map(([k, v]) => ({ value: k, label: v.label }))}
-                    onChange={setDay}
-                  />
-                </div>
-                <input
-                  className="w-28 px-3 py-2 rounded-lg border border-line bg-panel text-[13.5px] outline-none focus:border-accent"
-                  type="time"
-                  aria-label="Time"
-                  value={time}
-                  onChange={(e) => setTime(e.target.value)}
-                />
+              <div className="tmpl-sched mt-3">
+                <ScheduleFields time={time} freq={day} onTime={setTime} onFreq={setDay} />
               </div>
               {picked.deliver && (
                 <>
@@ -461,7 +421,7 @@ export function AutomationQuickstart({
                     value={deliver}
                     options={[
                       { value: "app", label: "In the app" },
-                      { value: "slack", label: "Slack DM (connect Slack later)" },
+                      { value: "slack", label: "Slack direct message" },
                     ]}
                     onChange={(v) => setDeliver(v as "app" | "slack")}
                   />
@@ -485,6 +445,8 @@ export function AutomationQuickstart({
                     without asking each time. Anything else still asks first.
                   </span>
                 </label>
+              ) : slackDelivery ? (
+                <p className="text-[12.5px] text-muted mt-3">MimiWork will ask before sending each message in Slack.</p>
               ) : picked.conns.length > 0 ? (
                 <p className="text-[12.5px] text-muted mt-3">
                   This automation only <b className="text-ink">reads</b> on schedule — reading
@@ -494,9 +456,10 @@ export function AutomationQuickstart({
             </div>
           )}
 
-          <div className="flex items-center gap-3 mt-4">
+          <div className="flex flex-wrap items-center gap-3 mt-4">
             <button
               className="text-[12.5px] text-faint hover:text-muted"
+              disabled={busy || choosing}
               onClick={() => setPickedKey(null)}
             >
               Cancel
@@ -512,12 +475,7 @@ export function AutomationQuickstart({
                 (gateHint ? "" : "ml-auto ") +
                 "px-5 py-2 rounded-full bg-ink text-panel text-[13px] disabled:opacity-40"
               }
-              disabled={
-                busy ||
-                !allConnected ||
-                (picked.needsChannel && !channel) ||
-                (picked.needsTopics && !topics.trim())
-              }
+              disabled={busy || choosing || !!gateHint}
               onClick={create}
               data-testid="ob-create"
             >

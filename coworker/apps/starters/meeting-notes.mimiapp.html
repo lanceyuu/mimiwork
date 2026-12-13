@@ -34,18 +34,32 @@
   <h1>Meeting-notes summariser</h1>
   <p class="lead">Paste the notes, press Summarise, copy what you need.</p>
   <textarea id="src" placeholder="Paste meeting notes or a transcript…"></textarea>
-  <div class="row"><button id="go">Summarise</button><button id="copy" class="ghost" hidden>Copy</button><span id="status" class="muted"></span></div>
+  <div class="row"><button id="go">Summarise</button><button id="copy" class="ghost" hidden>Copy</button><span id="status" role="status" class="muted"></span></div>
   <div id="out" class="out muted">Decisions, actions and open questions appear here.</div>
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
   function setStatus(t) { $("status").textContent = t || ""; }
-  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); setStatus("Copied."); } catch {} ta.remove(); }
-  async function run(btn, fn) { btn.disabled = true; setStatus("Asking Mimi…"); try { await fn(); setStatus(""); } catch (e) { setStatus("Could not do that: " + (e.message || e)); } finally { btn.disabled = false; } }
+  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); let copied = false; try { copied = document.execCommand("copy"); } catch {} ta.remove(); setStatus(copied ? "Copied." : "Select the result and copy it manually."); }
+  async function run(btn, fn) {
+    if (btn.disabled) return;
+    if (!$("src").value.trim()) { setStatus("Paste the meeting notes to summarize."); $("src").focus(); return; }
+    btn.disabled = true;
+    setStatus("Asking Mimi…");
+    try { await fn(); setStatus(""); }
+    catch (e) { setStatus(e.message || "Mimi could not answer. Try again."); }
+    finally { btn.disabled = false; }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !e.repeat) {
+      e.preventDefault();
+      $("go").click();
+    }
+  });
 
   let ask = "";
   $("go").onclick = () => run($("go"), async () => {
-    const src = $("src").value.trim(); if (!src) return;
+    const src = $("src").value.trim();
     const out = await Mimi.ask((ask || "Summarise these meeting notes under three headings: Decisions, Action items (one per line: what — who — by when, or 'no date'), Open questions. Plain text, no preamble.") + "\n\nNotes:\n" + src);
     $("out").textContent = out.trim(); $("out").classList.remove("muted"); $("copy").hidden = false; ask = "";
   });

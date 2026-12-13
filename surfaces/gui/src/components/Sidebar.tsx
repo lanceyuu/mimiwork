@@ -702,7 +702,7 @@ export function Sidebar(props: Props) {
     apps.length > 0 ? (
       <div data-testid="apps-band">
         <div className="px-1.5 text-[10.5px] text-faint font-semibold mb-1 flex items-center">
-          <span className="flex-1">Apps</span>
+          <span className="flex-1">{t("Apps")}</span>
           <button
             className="text-faint hover:text-ink normal-case tracking-normal"
             aria-label="Build a new app"
@@ -722,8 +722,8 @@ export function Sidebar(props: Props) {
               title={a.description || a.title}
               onClick={() => props.onOpenApp(a.id)}
             >
-              <span className="text-[14px] w-5 text-center shrink-0" aria-hidden>
-                {a.icon}
+              <span className="w-5 flex justify-center shrink-0 text-muted" aria-hidden>
+                <Icon name={chosenIcon(a.icon, "diamond")} size={15} />
               </span>
               <div className="text-[13px] text-ink truncate flex-1">{a.title}</div>
             </button>
@@ -736,7 +736,7 @@ export function Sidebar(props: Props) {
     agentSystems.length > 0 ? (
       <div data-testid="agents-band">
         <div className="px-1.5 text-[10.5px] text-faint font-semibold mb-1 flex items-center">
-          <span className="flex-1">Agents</span>
+          <span className="flex-1">{t("Agents")}</span>
           <button
             className="text-faint hover:text-ink normal-case tracking-normal"
             aria-label="Design a new agent system"

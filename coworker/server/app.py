@@ -1939,8 +1939,8 @@ def create_app(manager: SessionManager) -> FastAPI:
         return manager.mail.delete_draft(draft_id)
 
     @app.post("/v1/mail/drafts/{draft_id}/send")
-    def mail_draft_send(draft_id: str) -> dict[str, Any]:
-        return manager.mail.send_draft(draft_id)
+    def mail_draft_send(draft_id: str, body: dict) -> dict[str, Any]:
+        return manager.mail.send_draft(draft_id, reviewed=body)
 
     # -- apps (Mimi-written HTML tools) -------------------------------------------
     @app.get("/v1/apps")

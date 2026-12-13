@@ -5,7 +5,8 @@
  *  diagram. Runs happen in a chat, where Mimi can ask the user at a review step; this page
  *  polls the newest run and lights up each agent as it works.
  */
-import { useEffect, useState } from "react";
+import { useLibraryItems } from "../useLibraryItems";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   announceAgentSystemsChanged,
   createAgentSystem,
@@ -28,10 +29,18 @@ import { ConfirmDialog } from "../ConfirmDialog";
 import { Icon } from "../Icon";
 import { InlineNotice } from "../InlineNotice";
 import { PanelHead } from "../IntegrationsView";
-import { AgentCanvas } from "./AgentCanvas";
+import { useT } from "../../i18n";
+import { LibrarySearch, matchesSearch } from "../LibrarySearch";
+import { AgentCanvas, STATE_LABELS } from "./AgentCanvas";
 import { HelpTip } from "./HelpTip";
 
 const CARD = "rounded-xl2 border border-line bg-panel";
+const EXAMPLES = [
+  ["Summarize interviews", "Read the interviews in the folder I choose. Group common themes, check each quote against the source and draft a Word report."],
+  ["Review a spreadsheet", "Check my workbook for missing values and inconsistent totals. Have a second agent verify the findings and show me the cells to review."],
+  ["Draft email replies", "Sort incoming requests, draft replies using our policies and flag exceptions for my review. Leave every reply as a draft."],
+];
+
 const GROUPS = ["Flow", "Loops", "Capabilities", "Collaboration"];
 
 const RUN_LABELS: Record<string, string> = {
@@ -48,21 +57,21 @@ interface Props {
 }
 
 export function AgentsView({ onBuild, initialOpenId }: Props) {
-  const [systems, setSystems] = useState<AgentSystem[]>([]);
-  const [patterns, setPatterns] = useState<AgentSystemPattern[]>([]);
+  const t = useT();
+  const wishField = useRef<HTMLTextAreaElement>(null);
+  const [query, setQuery] = useState("");
+  const [adding, setAdding] = useState("");
+  const { items: systems, error: listError, refresh } = useLibraryItems(getAgentSystems, true);
+  const { items: patterns, error: patternError, refresh: loadPatterns } = useLibraryItems(getAgentSystemPatterns);
   const [openId, setOpenId] = useState<string | null>(initialOpenId ?? null);
   const [wish, setWish] = useState("");
   const [problem, setProblem] = useState("");
   const [confirmDel, setConfirmDel] = useState<AgentSystem | null>(null);
 
-  const refresh = () => getAgentSystems().then(setSystems).catch(() => setSystems([]));
-  useEffect(() => {
-    refresh();
-    getAgentSystemPatterns().then(setPatterns).catch(() => setPatterns([]));
-    // Mimi saves systems from a chat; the overview must notice without a click.
-    const h = setInterval(refresh, 5000);
-    return () => clearInterval(h);
-  }, []);
+  const back = useCallback(() => {
+    setOpenId(null);
+    void refresh();
+  }, [refresh]);
   useEffect(() => {
     if (initialOpenId) setOpenId(initialOpenId);
   }, [initialOpenId]);
@@ -73,10 +82,7 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
         key={openId}
         id={openId}
         onOpen={setOpenId}
-        onBack={() => {
-          setOpenId(null);
-          refresh();
-        }}
+        onBack={back}
         onBuild={onBuild}
       />
     );
@@ -90,19 +96,25 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
   };
 
   const addPattern = async (p: AgentSystemPattern) => {
+    if (adding) return;
+    setAdding(p.pattern);
     setProblem("");
     const r = await createAgentSystem(p.system).catch(() => ({ ok: false as const, system: undefined }));
+    setAdding("");
     if (r.ok && r.system) {
       announceAgentSystemsChanged();
       setOpenId(r.system.id);
     } else setProblem(`"${p.title}" could not be added. Try again in a moment.`);
   };
 
+  const found = systems.filter((s) => matchesSearch(query, s.title, s.description, ...s.nodes.map((n) => n.name)));
+  const choices = patterns.filter((p) => matchesSearch(query, p.title, p.group, p.summary, p.when));
+
   return (
     <Shell>
       <PanelHead
-        title="Agents"
-        sub="Teams of agents that share a job you do again and again. Start from a pattern or describe what you need, then choose each agent's model, effort and tools."
+        title={t("Agents")}
+        sub="Create a team for a task you repeat. Describe the job or choose a pattern below."
       />
 
       <div className={CARD + " p-4 mb-5"} data-testid="agents-describe">
@@ -121,64 +133,74 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
             </span>
           </HelpTip>
         </div>
-        <div className="text-[12px] text-faint mb-2">
-          Say what comes in, what should come out, what has to be checked, and where a person should decide. Mimi
-          asks a few questions, picks a pattern and draws the team below.
+        <div className="text-[12px] text-muted mb-2">
+          Mimi will help you design the team in chat. You can edit it before you run it.
         </div>
         <textarea
+          ref={wishField}
+          aria-label="Describe what you need"
           className="tmpl-input tmpl-textarea w-full"
           data-testid="agents-wish"
           rows={3}
-          placeholder="e.g. Answer guest emails: sort them, draft a reply, check it against our policies, and let me approve refunds."
+          placeholder="What should the team read, check and deliver?"
           value={wish}
           onChange={(e) => setWish(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) describe();
           }}
         />
-        <div className="mt-2">
+        <div className="mt-2 flex gap-2 items-center flex-wrap">
           <button className="btn-primary sm" data-testid="agents-describe-go" disabled={!wish.trim()} onClick={describe}>
             Design it with Mimi
           </button>
+          {!wish.trim() && EXAMPLES.map(([label, prompt]) => (
+            <button key={label} className="btn sm" onClick={() => { setWish(prompt); wishField.current?.focus(); }}>
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {systems.length > 0 && (
+      <div className="mb-4">
+        <LibrarySearch label={t("Search agents")} value={query} onChange={setQuery} />
+      </div>
+      {listError && <div role="alert" className="text-[13px] mb-3">
+        Could not load your teams. <button className="link" onClick={refresh}>{t("Retry")}</button>
+      </div>}
+      {patternError && <div role="alert" className="text-[13px] mb-3">
+        Could not load patterns. <button className="link" onClick={loadPatterns}>{t("Retry")}</button>
+      </div>}
+      {problem && <InlineNotice text={problem} onDismiss={() => setProblem("")} />}
+      {query.trim() && !found.length && !choices.length && (
+        <div role="status" className="dim">No matching teams or patterns. Try a task or an agent name.</div>
+      )}
+      {found.length > 0 && (
         <>
           <div className="sa-sub">Your agent systems</div>
           <div className="grid gap-2.5 mb-5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))" }}>
-            {systems.map((s) => (
-              <button
-                key={s.id}
-                className={CARD + " p-3.5 text-left hover:border-accent flex flex-col gap-1.5"}
-                data-testid={`agent-system-card-${s.id}`}
-                onClick={() => setOpenId(s.id)}
-              >
-                <div className="flex items-center gap-2 text-[13.5px] font-medium">
-                  <span className="truncate flex-1">{s.title}</span>
-                  <span
-                    className="text-faint hover:text-danger"
-                    role="button"
-                    aria-label={`Delete ${s.title}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setConfirmDel(s);
-                    }}
-                  >
-                    <Icon name="trash" size={14} />
+            {found.map((s) => (
+              <div key={s.id} className={CARD + " relative hover:border-accent"}>
+                <button
+                  className="p-3.5 pr-10 w-full text-left flex flex-col gap-1.5"
+                  data-testid={`agent-system-card-${s.id}`}
+                  onClick={() => setOpenId(s.id)}
+                >
+                  <span className="text-[13.5px] font-medium truncate w-full">{s.title}</span>
+                  {s.description && <span className="text-[12.5px] text-muted">{s.description}</span>}
+                  <span className="text-[11.5px] text-faint">
+                    {s.nodes.length} {s.nodes.length === 1 ? "agent" : "agents"}
                   </span>
-                </div>
-                {s.description && <div className="text-[12.5px] text-muted">{s.description}</div>}
-                <div className="text-[11.5px] text-faint">
-                  {s.nodes.length} {s.nodes.length === 1 ? "agent" : "agents"}
-                </div>
-              </button>
+                </button>
+                <button className="artifact-icon-btn absolute right-2 top-2" aria-label={`Delete ${s.title}`} onClick={() => setConfirmDel(s)}>
+                  <Icon name="trash" size={14} />
+                </button>
+              </div>
             ))}
           </div>
         </>
       )}
 
-      {patterns.length > 0 && (
+      {choices.length > 0 && (
         <div className="ag-gallery" data-testid="agents-gallery">
           <div className="sa-sub ag-field-head">
             Start from a pattern{" "}
@@ -199,11 +221,10 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
             </HelpTip>
           </div>
           <div className="dim" style={{ marginBottom: 10, fontSize: 12.5 }}>
-            Each one is a working example built on a hotel front desk. Pick one, then change it to fit your work.
+            Choose a hotel front desk example to save an editable copy.
           </div>
-          {problem && <InlineNotice text={problem} onDismiss={() => setProblem("")} />}
           {[...GROUPS, ...new Set(patterns.map((p) => p.group).filter((g) => !GROUPS.includes(g)))].map((g) => {
-            const items = patterns.filter((p) => p.group === g);
+            const items = choices.filter((p) => p.group === g);
             if (!items.length) return null;
             return (
               <div key={g} className="ag-gallery-group">
@@ -214,6 +235,7 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
                       key={p.pattern}
                       className={CARD + " ag-pattern text-left hover:border-accent"}
                       data-testid={`agent-pattern-${p.pattern}`}
+                      disabled={!!adding}
                       onClick={() => void addPattern(p)}
                     >
                       <AgentCanvas system={p.system} readOnly />
@@ -240,7 +262,8 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
           onConfirm={async () => {
             const target = confirmDel;
             setConfirmDel(null);
-            await deleteAgentSystem(target.id).catch(() => {});
+            const result = await deleteAgentSystem(target.id).catch(() => null);
+            if (!result?.ok) return setProblem("Could not delete the team. Try again.");
             announceAgentSystemsChanged();
             refresh();
           }}
@@ -287,7 +310,15 @@ function AgentSystemDetail({
 }) {
   const [system, setSystem] = useState<AgentSystem | null>(null);
   const [problems, setProblems] = useState<AgentSystemProblem[]>([]);
-  const [run, setRun] = useState<AgentSystemRun | null>(null);
+  const t = useT();
+  const [runs, setRuns] = useState<AgentSystemRun[]>([]);
+  const run = runs[0];
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const pending = useRef<Partial<AgentSystem>>({});
+  const writing = useRef(false);
+  const runField = useRef<HTMLTextAreaElement>(null);
   const [models, setModels] = useState<string[]>([]);
   const [labels, setLabels] = useState<Record<string, string>>({});
   const [defaultModel, setDefaultModel] = useState("");
@@ -324,16 +355,18 @@ function AgentSystemDetail({
   // The newest run, polled: it starts in a chat, so this page only learns of it here.
   useEffect(() => {
     let stop = false;
+    let h: ReturnType<typeof setTimeout>;
     const poll = async () => {
       // Each listed run is the full saved run, newest first.
-      const runs = await getAgentSystemRuns(id).catch(() => []);
-      if (!stop) setRun(runs[0] ?? null);
+      const latest = await getAgentSystemRuns(id).catch(() => null);
+      if (stop) return;
+      if (latest) setRuns(latest);
+      h = setTimeout(poll, 3000);
     };
     void poll();
-    const h = setInterval(poll, 3000);
     return () => {
       stop = true;
-      clearInterval(h);
+      clearTimeout(h);
     };
   }, [id]);
 
@@ -345,20 +378,34 @@ function AgentSystemDetail({
     );
   }
 
-  const save = async (parts: Partial<AgentSystem>) => {
+  // A rename and a diagram edit can overlap. Send patches in order and
+  // keep unacknowledged fields available for retry, including across edits.
+  const save = async (parts: Partial<AgentSystem> = {}) => {
+    pending.current = { ...pending.current, ...parts };
+    if (writing.current) return;
+    writing.current = true;
     setSaving("saving");
-    const r = await updateAgentSystem(id, parts).catch(() => null);
-    if (r?.ok && r.system) {
+    while (Object.keys(pending.current).length) {
+      const patch = pending.current;
+      pending.current = {};
+      const r = await updateAgentSystem(id, patch).catch(() => null);
+      if (!r?.ok || !r.system) {
+        pending.current = { ...patch, ...pending.current };
+        writing.current = false;
+        setSaving("failed");
+        return;
+      }
       setProblems(r.problems || []);
-      setSystem((cur) => (cur ? { ...cur, ...parts, updated_at: r.system!.updated_at } : cur));
-      setSaving("saved");
+      setSystem(r.system);
       announceAgentSystemsChanged();
-    } else setSaving("failed");
+    }
+    writing.current = false;
+    setSaving("saved");
   };
 
   const startRun = () => {
     const text = input.trim();
-    if (!text) return;
+    if (!text || !runnable) return;
     onBuild(
       `Run the agent system "${system.title}" (id ${system.id}) with run_agent_system on this input:\n\n${text}`,
     );
@@ -366,12 +413,14 @@ function AgentSystemDetail({
     setInput("");
   };
 
-  const runnable = problems.length === 0;
+  const busy = dirty || saving === "saving" || copying;
+  const unsaved = busy || saving === "failed";
+  const runnable = !unsaved && problems.length === 0;
 
   return (
     <div className="app-page ag-page" data-testid="agent-system-page">
       <div className="app-head">
-        <button className="artifact-icon-btn" onClick={onBack} aria-label="Back to agents" title="Back">
+        <button className="artifact-icon-btn" disabled={busy} onClick={onBack} aria-label="Back to agents" title="Back">
           <Icon name="arrowLeft" size={16} />
         </button>
         <div className="app-head-text">
@@ -381,14 +430,14 @@ function AgentSystemDetail({
               autoFocus
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              onKeyDown={async (e) => {
+              onKeyDown={(e) => {
                 if (e.key === "Escape") setRenaming(false);
-                if (e.key === "Enter" && title.trim()) {
-                  await save({ title: title.trim() });
-                  setRenaming(false);
-                }
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
               }}
-              onBlur={() => setRenaming(false)}
+              onBlur={() => {
+                setRenaming(false);
+                if (title.trim() && title.trim() !== system.title) void save({ title: title.trim() });
+              }}
             />
           ) : (
             <button
@@ -408,36 +457,42 @@ function AgentSystemDetail({
           </div>
         </div>
         <span className="ag-save-state" data-testid="agent-save-state" aria-live="polite">
-          {saving === "saving" ? "Saving…" : saving === "saved" ? "Saved" : saving === "failed" ? "Not saved. Your next change retries." : ""}
+          {saving === "failed" ? (
+            <>Save failed. <button className="link" onClick={() => void save()}>{t("Retry")}</button></>
+          ) : dirty || saving === "saving" ? "Saving…" : saving === "saved" ? "Saved" : ""}
         </span>
         <div className="app-head-actions">
           <button className="btn-primary sm" data-testid="agent-system-run" onClick={() => setRunOpen((v) => !v)}>
-            Run
+            {t("Run")}
           </button>
           <button
             className="btn sm"
             data-testid="agent-system-duplicate"
+            disabled={unsaved}
             onClick={async () => {
+              setCopying(true);
               const { id: _id, created_at: _c, updated_at: _u, builder_session: _b, card: _card, ...rest } = system;
               const r = await createAgentSystem({ ...rest, title: `${system.title} (copy)` }).catch(() => null);
+              setCopying(false);
               if (r?.ok && r.system) {
                 announceAgentSystemsChanged();
                 onOpen(r.system.id);
               } else setNotice({ tone: "error", text: "The copy could not be made. Try again in a moment." });
             }}
           >
-            Duplicate
+            {t("Duplicate")}
           </button>
           <button
             className="btn sm"
             data-testid="agent-system-export"
+            disabled={unsaved}
             title="Save the design as a file to share or keep"
             onClick={async () => setNotice({ tone: "info", text: await exportSystem(system) })}
           >
-            Export
+            {t("Export")}
           </button>
-          <button className="btn sm danger-btn" data-testid="agent-system-delete" onClick={() => setConfirmDel(true)}>
-            <Icon name="trash" size={14} /> Delete
+          <button className="btn sm danger-btn" disabled={busy} data-testid="agent-system-delete" onClick={() => setConfirmDel(true)}>
+            <Icon name="trash" size={14} /> {t("Delete")}
           </button>
         </div>
       </div>
@@ -447,17 +502,19 @@ function AgentSystemDetail({
           <div className="flow-note-head">
             <span>
               What should the agents work on?
-              <span className="dim"> · Mimi runs the system in a chat and asks you at any review step.</span>
+              <span className="dim"> Mimi will pause in chat for any review steps.</span>
             </span>
             <button className="link" onClick={() => setRunOpen(false)}>
-              close
+              {t("Close")}
             </button>
           </div>
           <textarea
             autoFocus
             className="tmpl-input tmpl-textarea flow-note-text"
             data-testid="agent-run-input"
-            placeholder="e.g. paste the guest's email here"
+            ref={runField}
+            aria-label="What should the agents work on?"
+            placeholder="Paste the request, instructions or source text."
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -473,14 +530,63 @@ function AgentSystemDetail({
             >
               Run in a chat
             </button>
-            {!runnable && <span className="text-[12px] text-faint">Fix what is marked on the diagram first.</span>}
+            {!runnable && <span className="text-[12px] text-muted">
+              {saving === "failed" ? "Retry the save before running." : busy ? "Waiting for changes to save…" : "Fix what is marked on the diagram first."}
+            </span>}
           </div>
         </div>
       )}
       {run && (
         <div className={`ag-run-status run-${run.status}`} data-testid="agent-run-status">
-          Last run: {RUN_LABELS[run.status] || run.status.replace(/_/g, " ")}
-          {Object.values(run.node_states || {}).includes("waiting_for_person") && " · waiting for your answer in the chat"}
+          <button aria-expanded={historyOpen} onClick={() => setHistoryOpen((open) => !open)}>
+            <Icon name={historyOpen ? "chevronDown" : "chevronRight"} size={14} />
+            <strong>{RUN_LABELS[run.status] || run.status}</strong>
+            {run.status === "working" && Object.values(run.node_states || {}).includes("waiting_for_person")
+              ? "Waiting for your answer in chat"
+              : <span>{Object.values(run.node_states || {}).filter((s) => s === "done").length} completed</span>}
+            <span className="ml-auto">{t("Run history")} ({runs.length})</span>
+          </button>
+          {historyOpen && (
+            <div className="ag-history">
+              {runs.map((past, i) => (
+                <details key={past.run_id} open={i === 0}>
+                  <summary>
+                    {RUN_LABELS[past.status] || past.status}
+                    {past.started_at ? ", " + new Date(past.started_at * 1000).toLocaleString() : ""}
+                  </summary>
+                  {past.notes?.map((note, index) => <p key={index}>{note}</p>)}
+                  {past.input && (
+                    <>
+                      <p><strong>Input</strong>{"\n"}{past.input}</p>
+                      <button
+                        className="btn sm mb-2"
+                        disabled={!!input.trim()}
+                        onClick={() => {
+                          setInput(past.input!);
+                          setRunOpen(true);
+                          setHistoryOpen(false);
+                          runField.current?.focus();
+                        }}
+                      >
+                        {t("Use this input")}
+                      </button>
+                      {input.trim() && <p>Clear the current input to reuse this one.</p>}
+                    </>
+                  )}
+                  {past.status === "done" && past.result && <p><strong>Result</strong>{"\n"}{past.result}</p>}
+                  {Object.entries(past.node_states || {}).map(([nodeId, state]) => (
+                    <details key={nodeId} className="ag-past-node">
+                      <summary>
+                        {past.node_names?.[nodeId] ?? system.nodes.find((n) => n.id === nodeId)?.name ?? nodeId}
+                        {", "}{state === "queued" && past.status !== "working" ? "Did not run" : STATE_LABELS[state]}
+                      </summary>
+                      <p>{past.outputs?.[nodeId] || "No output recorded."}</p>
+                    </details>
+                  ))}
+                </details>
+              ))}
+            </div>
+          )}
         </div>
       )}
       <div className="ag-stage">
@@ -488,7 +594,8 @@ function AgentSystemDetail({
           system={system}
           problems={problems}
           nodeStates={run?.node_states}
-          onSave={(parts) => void save(parts)}
+          onDirty={() => setDirty(true)}
+          onSave={(parts) => { setDirty(false); void save(parts); }}
           models={models}
           modelLabels={labels}
           defaultModel={defaultModel}
@@ -503,7 +610,8 @@ function AgentSystemDetail({
           onCancel={() => setConfirmDel(false)}
           onConfirm={async () => {
             setConfirmDel(false);
-            await deleteAgentSystem(system.id).catch(() => {});
+            const result = await deleteAgentSystem(system.id).catch(() => null);
+            if (!result?.ok) return setNotice({ text: "Could not delete the team. Try again.", tone: "error" });
             announceAgentSystemsChanged();
             onBack();
           }}

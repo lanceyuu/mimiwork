@@ -6760,6 +6760,7 @@ class SessionManager:
             app = self.app_store.create(
                 title=str(body.get("title") or ""),
                 html=str(body.get("html") or ""),
+                model=str(body.get("model") or "") or None,
                 icon=str(body.get("icon") or "✨"),
                 description=str(body.get("description") or ""),
                 intro=str(body.get("intro") or ""),
@@ -6823,10 +6824,13 @@ class SessionManager:
             )
         except Exception as e:
             return {"ok": False, "error": str(e) or "the model did not answer"}
+        answer = (getattr(turn, "text", None) or "").strip()
+        if not answer:
+            return {"ok": False, "error": "Mimi returned an empty answer. Try again or choose another model."}
         self.app_store.note_ask(app_id)
         # Using an app is the Applications rung of the Five A's (owner ask 2026-09-02).
         self._bank_five_a("Applications")
-        return {"ok": True, "text": (getattr(turn, "text", None) or "").strip()}
+        return {"ok": True, "text": answer}
 
     def app_state(self, app_id: str) -> dict[str, Any]:
         if self.app_store.get(app_id) is None:

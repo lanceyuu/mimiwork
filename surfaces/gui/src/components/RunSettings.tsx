@@ -2,24 +2,73 @@
  *  editor, the flow diagram's node panel and the Apps creator: the three permission
  *  levels, the time-of-day ⇄ cron helpers, and the Model + Permission control. */
 
-// Parse a simple "min hour * * dow" cron back into the time + frequency the editor uses.
-// Falls back to 09:00 / daily for anything it doesn't recognize (e.g. agent-written crons).
+import type { Blueprint } from "../api";
+import { useT } from "../i18n";
+
+const frequencies: Record<string, [string, string]> = {
+  daily: ["Every day", "*"],
+  weekdays: ["Weekdays", "1-5"],
+  weekends: ["Weekends", "0,6"],
+  monday: ["Every Monday", "1"],
+  tuesday: ["Every Tuesday", "2"],
+  wednesday: ["Every Wednesday", "3"],
+  thursday: ["Every Thursday", "4"],
+  friday: ["Every Friday", "5"],
+  saturday: ["Every Saturday", "6"],
+  sunday: ["Every Sunday", "0"],
+};
+
+// Unrepresentable schedules must survive edits to the title, instructions or model.
 export function fromCron(cron?: string | null): { time: string; freq: string } {
   const parts = (cron || "").trim().split(/\s+/);
-  if (parts.length !== 5) return { time: "09:00", freq: "daily" };
-  const [m, h, , , dow] = parts;
-  const hh = String(Math.min(23, Math.max(0, parseInt(h, 10) || 9))).padStart(2, "0");
-  const mm = String(Math.min(59, Math.max(0, parseInt(m, 10) || 0))).padStart(2, "0");
-  const freq = dow === "1-5" ? "weekdays" : dow === "0,6" || dow === "6,0" ? "weekends" : "daily";
-  return { time: `${hh}:${mm}`, freq };
+  const [m, h, date, month, day] = parts;
+  const dow = day === "7" ? "0" : day === "6,0" || day === "6,7" ? "0,6" : day;
+  const freq = Object.keys(frequencies).find((key) => frequencies[key][1] === dow);
+  if (!freq || parts.length !== 5 || date !== "*" || month !== "*" ||
+      !/^\d{1,2}$/.test(m) || !/^\d{1,2}$/.test(h) || +h > 23 || +m > 59) {
+    return { time: "09:00", freq: "keep" };
+  }
+  return { time: `${h.padStart(2, "0")}:${m.padStart(2, "0")}`, freq };
 }
 
-
-// Map a simple time-of-day + frequency selection to a 5-field cron string.
 export function toCron(time: string, freq: string): string {
-  const [h, m] = (time || "09:00").split(":").map((x) => parseInt(x, 10) || 0);
-  const dow = freq === "weekdays" ? "1-5" : freq === "weekends" ? "0,6" : "*";
-  return `${m} ${h} * * ${dow}`;
+  const [h, m] = time.split(":").map(Number);
+  return `${m} ${h} * * ${frequencies[freq][1]}`;
+}
+
+export function ScheduleFields({ schedule, time, freq, onTime, onFreq, allowKeep = false }: {
+  schedule?: Blueprint["schedule"];
+  time: string;
+  freq: string;
+  onTime: (time: string) => void;
+  onFreq: (freq: string) => void;
+  allowKeep?: boolean;
+}) {
+  const t = useT();
+  const zone = schedule?.timezone && schedule.timezone !== "local" ? schedule.timezone : t("local time");
+  const custom = schedule?.kind === "once" ? schedule.fire_at : schedule?.cron;
+  return (
+    <>
+      {freq !== "keep" && (
+        <label className="tmpl-field">
+          <span>{t("At")}</span>
+          <input type="time" className="tmpl-input tmpl-time" value={time} onChange={(e) => onTime(e.target.value)} data-testid="auto-time" />
+        </label>
+      )}
+      <label className="tmpl-field">
+        <span>{t("Repeat")}</span>
+        <select className="tmpl-input tmpl-select" value={freq} onChange={(e) => onFreq(e.target.value)}>
+          {allowKeep && <option value="keep">{t("Keep current schedule")}</option>}
+          {Object.entries(frequencies).map(([key, [label]]) => <option key={key} value={key}>{t(label)}</option>)}
+        </select>
+      </label>
+      <span className="self-end text-[12px] text-muted pb-2" aria-live="polite" data-testid="schedule-preview">
+        {freq === "keep" ? t("Keep current schedule") + (custom ? ", " + custom : "") :
+          time ? t("{day} at {time}").replace("{day}", t(frequencies[freq][0])).replace("{time}", time) : t("Choose a time")}
+        {", "}{zone}
+      </span>
+    </>
+  );
 }
 
 // The three permission levels, in the composer's own words — what you learned in
@@ -90,4 +139,3 @@ export function RunSettings({
     </div>
   );
 }
-

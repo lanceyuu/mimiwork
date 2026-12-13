@@ -87,12 +87,50 @@ test("no-connection template: When is editable and create opens the detail", asy
 
   // No connect rows, no consent — just When (day × time) and an enabled Create.
   await expect(page.getByTestId("ob-consent")).toHaveCount(0);
-  await expect(
-    page.getByTestId("ob-recipe").getByRole("button", { name: "Day" }),
-  ).toContainText("Every day");
+  const recipe = page.getByTestId("ob-recipe");
+  await expect(recipe.getByLabel("Repeat")).toHaveValue("daily");
+  await expect(recipe.getByTestId("schedule-preview")).toContainText("Every day at 08:00");
   await expect(page.getByTestId("ob-create")).toBeEnabled();
   await page.getByTestId("ob-create").click();
 
   await expect(page.getByRole("button", { name: /Run now/ })).toBeVisible();
   await expect(page.getByText("Morning news briefing").first()).toBeVisible();
+});
+
+test("folder cleanup needs a chosen folder and saves the exact midnight schedule", async ({ page }, testInfo) => {
+  await openQuickstart(page);
+  await expect(page.getByTestId("qs-template-github")).toContainText("GitHub");
+  await expect(page.getByTestId("qs-template-github")).toContainText("Slack");
+  await page.getByTestId("qs-template-cleanup").click();
+  const setup = page.getByTestId("qs-configure");
+  const create = setup.getByTestId("ob-create");
+  await expect(create).toBeDisabled();
+  await expect(setup.getByTestId("ob-create-hint")).toContainText("Choose the folder");
+  await setup.getByRole("button", { name: "Choose folder…" }).click();
+  await expect(setup).toContainText("/tmp/picked-folder");
+  await setup.getByLabel("Repeat").selectOption("sunday");
+  await setup.getByTestId("auto-time").fill("");
+  await expect(create).toBeDisabled();
+  await setup.getByTestId("auto-time").fill("00:05");
+  await expect(setup.getByTestId("schedule-preview")).toContainText("Every Sunday at 00:05");
+  await setup.scrollIntoViewIfNeeded();
+  await page.screenshot({path: testInfo.outputPath("folder-setup.png")});
+  const sent = page.waitForRequest(r => r.url().endsWith("/v1/automations") && r.method() === "POST");
+  await create.click();
+  expect((await sent).postDataJSON()).toMatchObject({
+    workspace: "/tmp/picked-folder", cron: "5 0 * * 0", permissions: [],
+  });
+});
+
+test("a chosen folder never carries into a different template", async ({ page }) => {
+  await openQuickstart(page);
+  await page.getByTestId("qs-template-cleanup").click();
+  const setup = page.getByTestId("qs-configure");
+  await setup.getByRole("button", { name: "Choose folder…" }).click();
+  await expect(setup).toContainText("/tmp/picked-folder");
+  await page.getByTestId("qs-template-news").click();
+  await expect(setup).not.toContainText("/tmp/picked-folder");
+  const sent = page.waitForRequest(r => r.url().endsWith("/v1/automations") && r.method() === "POST");
+  await setup.getByTestId("ob-create").click();
+  expect((await sent).postDataJSON()).not.toHaveProperty("workspace");
 });

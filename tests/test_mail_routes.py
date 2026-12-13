@@ -211,12 +211,18 @@ def test_the_screen_can_comment_have_a_reply_written_edit_it_and_send_it(tmp_pat
     assert client.get(draft_url).json()["draft"]["body"] == "Ten works. Thanks."
     assert [d["id"] for d in client.get("/v1/mail/drafts").json()["drafts"]] == [draft["id"]]
 
-    assert client.post(f"{draft_url}/send").json() == {"ok": True, "note": ""}
+    reviewed = client.get(draft_url).json()["draft"]
+    assert ">" in reviewed["quote"]
+    assert not client.post(f"{draft_url}/send", json={}).json()["ok"]
+    for field in ("to", "cc", "subject", "body"):
+        changed = {**reviewed, field: "another value"}
+        assert "review it again" in client.post(f"{draft_url}/send", json=changed).json()["error"]
+    assert client.post(f"{draft_url}/send", json=reviewed).json() == {"ok": True, "note": ""}
     (sent,) = smtp.sent
     assert sent["In-Reply-To"] == "<plan@x>" and sent.get_content().startswith("Ten works. Thanks.\n\nOn ")
     assert client.get("/v1/mail/drafts").json()["drafts"] == []
     assert client.get(comments_url).json() == {"ok": True, "comments": [], "note": ""}
-    assert client.post(f"{draft_url}/send").json() == {"ok": False, "error": "This draft no longer exists."}
+    assert client.post(f"{draft_url}/send", json=reviewed).json() == {"ok": False, "error": "This draft no longer exists."}
 
 
 def test_a_new_message_is_drafted_discarded_and_a_model_that_fails_is_reported_plainly(tmp_path):

@@ -2110,7 +2110,9 @@ export interface AutomationRun {
 
 export async function getAutomations(): Promise<Automation[]> {
   const res = await fetch(`${httpBase()}/v1/automations`);
-  return (await res.json()).tasks ?? [];
+  const data = await res.json();
+  if (!res.ok || !Array.isArray(data?.tasks)) throw new Error("Could not load automations.");
+  return data.tasks;
 }
 
 /** One listing in the community skill store (bundled index over three GitHub
@@ -2429,6 +2431,7 @@ export async function createAutomation(payload: {
 
 export async function getAutomation(id: string): Promise<{ task: Automation; runs: AutomationRun[] }> {
   const res = await fetch(`${httpBase()}/v1/automations/${encodeURIComponent(id)}`);
+  if (!res.ok && res.status !== 404) throw new Error("Could not load this automation.");
   return res.json();
 }
 
@@ -3201,22 +3204,27 @@ export function announceAppsChanged() {
 
 export async function getApps(): Promise<MimiApp[]> {
   const res = await fetch(`${httpBase()}/v1/apps`);
-  return (await res.json()).apps ?? [];
+  const data = await res.json();
+  if (!res.ok || !Array.isArray(data?.apps)) throw new Error("Could not load apps.");
+  return data.apps;
 }
 
 export async function getApp(id: string): Promise<{ ok: boolean; app?: MimiApp; html?: string }> {
   const res = await fetch(`${httpBase()}/v1/apps/${encodeURIComponent(id)}`);
+  if (!res.ok && res.status !== 404) throw new Error("Could not open this app.");
   return res.json();
 }
 
 export async function listAppStarters(): Promise<AppStarter[]> {
   const res = await fetch(`${httpBase()}/v1/apps/builtin`);
   const data = await res.json();
-  return Array.isArray(data) ? data : [];
+  if (!res.ok || !Array.isArray(data)) throw new Error("Could not load templates.");
+  return data;
 }
 
 export async function importApp(payload: {
   title: string;
+  model?: string | null;
   icon?: string;
   description?: string;
   intro?: string;
@@ -3366,13 +3374,17 @@ export interface AgentSystemPattern {
   system: Pick<AgentSystem, "title" | "description" | "pattern" | "nodes" | "edges" | "entry">;
 }
 
-export type AgentNodeState = "queued" | "working" | "done" | "failed" | "waiting_for_person" | "skipped";
+export type AgentNodeState = "queued" | "working" | "done" | "failed" | "stopped" | "waiting_for_person" | "skipped";
 
 export interface AgentSystemRun {
   run_id: string;
   system_id: string;
   status: string;
   node_states: Record<string, AgentNodeState>;
+  node_names?: Record<string, string>;
+  input?: string;
+  result?: string;
+  notes?: string[];
   outputs?: Record<string, string>;
   started_at?: number;
   [key: string]: unknown;
@@ -3407,13 +3419,16 @@ const agentSystemUrl = (id: string) => `${httpBase()}/v1/agent-systems/${encodeU
 
 export async function getAgentSystems(): Promise<AgentSystem[]> {
   const res = await fetch(`${httpBase()}/v1/agent-systems`);
-  return (await res.json()).systems ?? [];
+  const data = await res.json();
+  if (!res.ok || !Array.isArray(data?.systems)) throw new Error("Could not load teams.");
+  return data.systems;
 }
 
 export async function getAgentSystemPatterns(): Promise<AgentSystemPattern[]> {
   const res = await fetch(`${httpBase()}/v1/agent-systems/patterns`);
   const data = await res.json();
-  return Array.isArray(data) ? data : [];
+  if (!res.ok || !Array.isArray(data)) throw new Error("Could not load patterns.");
+  return data;
 }
 
 export async function createAgentSystem(system: Partial<AgentSystem>): Promise<AgentSystemReply> {
@@ -3656,6 +3671,8 @@ export interface MailDraft {
   /** The Message-ID of the message a reply answers. A conversation can have moved on
    *  since the draft was started. */
   answers_id: string;
+  /** Quoted original appended on send, included only when a draft is opened. */
+  quote?: string;
   reply: boolean;
   /** A send of this draft was cut short, so it may or may not have gone. */
   interrupted: boolean;
@@ -3706,8 +3723,8 @@ export function writeMailReply(id: string, guidance = ""): Promise<MailReply & {
 }
 
 /** Send the draft. `note` says so when it went but no copy could be filed in Sent. */
-export function sendMailDraft(id: string): Promise<MailReply & { note?: string }> {
-  return mailPost(mailDraftUrl(id, "/send"));
+export function sendMailDraft(id: string, reviewed: Required<MailDraftFields>): Promise<MailReply & { note?: string }> {
+  return mailPost(mailDraftUrl(id, "/send"), reviewed);
 }
 
 export interface MailSettings extends MailReply {

@@ -322,6 +322,8 @@ export function MailReader({
           <MailComposer
             draft={work.draft}
             busy={work.busy}
+            saving={work.saving}
+            onRetry={work.retrySave}
             onEdit={work.edit}
             onSend={() => void work.send()}
             onDiscard={() => void work.discard().then((gone) => gone && onDrafts())}

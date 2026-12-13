@@ -35,7 +35,7 @@
   <p class="lead">Paste the notes, press Make cards, then click a card to flip it.</p>
   <textarea id="src" placeholder="Paste notes, a chapter summary, a reading…"></textarea>
   <div class="row"><label>Cards <select id="n"><option>6</option><option selected>10</option><option>15</option></select></label>
-    <button id="go">Make cards</button><span id="status" class="muted"></span></div>
+    <button id="go">Make cards</button><span id="status" role="status" class="muted"></span></div>
   <div id="drill" hidden>
     <div class="row"><span id="pos" class="pill"></span><span class="muted">click the card to flip</span></div>
     <div id="card" class="card"></div>
@@ -45,8 +45,22 @@
 <script>
   const $ = (id) => document.getElementById(id);
   function setStatus(t) { $("status").textContent = t || ""; }
-  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); setStatus("Copied."); } catch {} ta.remove(); }
-  async function run(btn, fn) { btn.disabled = true; setStatus("Asking Mimi…"); try { await fn(); setStatus(""); } catch (e) { setStatus("Could not do that: " + (e.message || e)); } finally { btn.disabled = false; } }
+  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); let copied = false; try { copied = document.execCommand("copy"); } catch {} ta.remove(); setStatus(copied ? "Copied." : "Select the result and copy it manually."); }
+  async function run(btn, fn) {
+    if (btn.disabled) return;
+    if (!$("src").value.trim()) { setStatus("Add notes or a reading to make cards."); $("src").focus(); return; }
+    btn.disabled = true;
+    setStatus("Asking Mimi…");
+    try { await fn(); setStatus(""); }
+    catch (e) { setStatus(e.message || "Mimi could not answer. Try again."); }
+    finally { btn.disabled = false; }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !e.repeat) {
+      e.preventDefault();
+      $("go").click();
+    }
+  });
 
   let deck = [], i = 0, flipped = false, hard = false;
   Mimi.state.get().then((s) => { if (Array.isArray(s.deck) && s.deck.length) { deck = s.deck; showDrill(); } }).catch(() => {});
@@ -57,7 +71,7 @@
   $("prev").onclick = () => { i = (i - 1 + deck.length) % deck.length; flipped = false; render(); };
   $("reset").onclick = () => { $("drill").hidden = true; deck = []; Mimi.state.set({ deck: [] }).catch(() => {}); };
   $("go").onclick = () => run($("go"), async () => {
-    const src = $("src").value.trim(); if (!src) return;
+    const src = $("src").value.trim();
     const cards = await Mimi.ask("Write " + $("n").value + " flashcards from the material below" + (hard ? ", favouring application and comparison questions over definitions" : "") + ". Reply with JSON only: an array of objects with keys q (question) and a (answer, one or two sentences).\n\n" + src, { json: true });
     deck = (Array.isArray(cards) ? cards : []).filter((c) => c && c.q && c.a); if (!deck.length) throw new Error("no cards came back");
     Mimi.state.set({ deck }).catch(() => {}); showDrill();

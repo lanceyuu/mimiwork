@@ -43,6 +43,7 @@ export function useAutosave<T>(save: (value: T) => Promise<MailReply>) {
   // Moves whenever what is waiting, or on its way, stops belonging here.
   const era = useRef(0);
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const flush = useCallback((): Promise<boolean> => {
     window.clearTimeout(timer.current);
@@ -54,10 +55,14 @@ export function useAutosave<T>(save: (value: T) => Promise<MailReply>) {
       const next = taken ?? (born === era.current ? waiting.current : null);
       if (!next) return true;
       if (next === waiting.current) waiting.current = null;
+      setSaving(true);
       const reply = await save(next.value).catch(offline);
       if (born !== era.current) return reply.ok;
-      if (!reply.ok && next.turn === turns.current) waiting.current = next;
-      setError(reply.ok ? "" : reply.error || OFFLINE);
+      if (next.turn === turns.current) {
+        if (!reply.ok) waiting.current = next;
+        setSaving(false);
+        setError(reply.ok ? "" : reply.error || OFFLINE);
+      }
       return reply.ok;
     });
     return last.current;
@@ -66,6 +71,7 @@ export function useAutosave<T>(save: (value: T) => Promise<MailReply>) {
   const queue = useCallback(
     (value: T) => {
       turns.current += 1;
+      setSaving(true);
       waiting.current = { value, turn: turns.current };
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => void flush(), SAVE_AFTER_MS);
@@ -78,6 +84,7 @@ export function useAutosave<T>(save: (value: T) => Promise<MailReply>) {
     window.clearTimeout(timer.current);
     waiting.current = null;
     era.current += 1;
+    setSaving(false);
     setError("");
   }, []);
 
@@ -90,7 +97,7 @@ export function useAutosave<T>(save: (value: T) => Promise<MailReply>) {
     },
     [flush],
   );
-  return { queue, flush, drop, error };
+  return { queue, flush, drop, error, saving };
 }
 
 export interface MailNotes {
@@ -167,8 +174,10 @@ export function useMailDraft(
   // What the editor held before Mimi last wrote over it, so it can be put back.
   const [before, setBefore] = useState<string | null>(null);
   const here = useRef(true);
-  const draftId = draft?.id ?? "";
-  const save = useCallback((fields: MailDraftFields) => updateMailDraft(draftId, fields), [draftId]);
+  // A new reply can be created and written in a single action. Carry its id
+  // with the edit so retries target the draft that was actually written.
+  const save = useCallback((value: { id: string; fields: MailDraftFields }) =>
+    updateMailDraft(value.id, value.fields), []);
   const saver = useAutosave(save);
 
   useEffect(() => {
@@ -202,8 +211,9 @@ export function useMailDraft(
   const edit = (fields: MailDraftFields) => {
     if (!draft) return;
     const next = { ...draft, ...fields };
+    setError("");
     setDraft(next);
-    saver.queue({ to: next.to, cc: next.cc, subject: next.subject, body: next.body });
+    saver.queue({ id: draft.id, fields: { to: next.to, cc: next.cc, subject: next.subject, body: next.body } });
   };
 
   /** Start the reply to a message. Gives back the draft, or null with `error` set. */
@@ -246,8 +256,8 @@ export function useMailDraft(
     const body = reply.text;
     setBefore(target.body.trim() ? target.body : null);
     setDraft((now) => (now ? { ...now, body } : now));
-    const kept = await updateMailDraft(target.id, { body }).catch(offline);
-    if (!kept.ok) return fail(kept.error);
+    saver.queue({ id: target.id, fields: { body } });
+    await saver.flush();
     setBusy("");
   };
 
@@ -266,7 +276,8 @@ export function useMailDraft(
     // clears them, and one still waiting to be saved would come back afterwards.
     const saved = await Promise.all([saveNotes(), saver.flush()]);
     if (!saved.every(Boolean)) return fail(OFFLINE);
-    const reply = await sendMailDraft(draft.id).catch(offline);
+    const { to, cc, subject, body } = draft;
+    const reply = await sendMailDraft(draft.id, { to, cc, subject, body }).catch(offline);
     if (!reply.ok) {
       if (!here.current) onSendFailed(reply.error || OFFLINE);
       return fail(reply.error);
@@ -279,12 +290,12 @@ export function useMailDraft(
   /** Delete the draft. Says whether it is gone. */
   const discard = async (): Promise<boolean> => {
     if (!draft) return false;
-    saver.drop();
     const reply = await deleteMailDraft(draft.id).catch(offline);
     if (!reply.ok) {
       fail(reply.error);
       return false;
     }
+    saver.drop();
     setDraft(null);
     setBefore(null);
     return true;
@@ -295,6 +306,8 @@ export function useMailDraft(
     busy,
     error: error || saver.error,
     modelFailed: modelFailed && !!error,
+    saving: saver.saving,
+    retrySave: saver.error ? () => { setError(""); void saver.flush(); } : undefined,
     canRestore: before !== null,
     edit,
     start,

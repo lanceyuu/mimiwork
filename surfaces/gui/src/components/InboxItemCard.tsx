@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useT } from "../i18n";
 import type { InboxItem } from "../api";
 import type { QuestionOption } from "../types";
 import { humanizeApprovalTitle } from "../humanize";
@@ -220,6 +221,49 @@ function QuestionBlock({ spec, onAnswer }: { spec: QSpec; onAnswer: (a: string) 
   );
 }
 
+// A revision needs instructions. A normal one-click answer would submit
+// "Send back with a comment" before the reviewer could enter the comment.
+function DraftReview({ question, respond, chip }: {
+  question: string;
+  respond: (answer: string) => void;
+  chip?: ReactNode;
+}) {
+  const t = useT();
+  const [comment, setComment] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [heading, ...paragraphs] = question.split("\n\n");
+  return (
+    <div data-testid="agent-review">
+      <h3 className="font-semibold text-[14px]">{heading}</h3>
+      <div className="my-2 max-h-[28vh] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-[13px]"
+        data-no-translate tabIndex={0}>{paragraphs.join("\n\n")}</div>
+      {chip}
+      {editing && (
+        <label className="block my-2 text-[13px]">
+          {t("What should change?")}
+          <textarea className={INPUT + " block w-full mt-1"} rows={2} autoFocus
+            value={comment} onChange={(e) => setComment(e.target.value)} />
+        </label>
+      )}
+      <div className="flex items-center flex-wrap gap-2 mt-2">
+        {editing ? (
+          <>
+            <button className={BTN_PRIMARY} disabled={!comment.trim()}
+              onClick={() => respond("Send back: " + comment.trim())}>{t("Send back")}</button>
+            <button className={BTN_BORDERED} onClick={() => setEditing(false)}>{t("Cancel")}</button>
+          </>
+        ) : (
+          <>
+            <button className={BTN_BORDERED} onClick={() => respond("Approve")}>{t("Approve draft")}</button>
+            <button className={BTN_BORDERED} onClick={() => setEditing(true)}>{t("Request changes")}</button>
+          </>
+        )}
+        <button className={BTN_QUIET} onClick={() => respond("Stop the run")}>{t("Stop the run")}</button>
+      </div>
+    </div>
+  );
+}
+
 // -- the question card (single, or grouped as a stepper) ----------------------
 
 function QuestionCard({
@@ -236,6 +280,11 @@ function QuestionCard({
   const [step, setStep] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const spec = specs[Math.min(step, specs.length - 1)];
+  if (!grouped && spec.header === "Review draft" && spec.allowText && !spec.multi &&
+      spec.options.map(o => o.label).join("\n") === "Approve\nSend back with a comment\nStop the run") {
+    return <DraftReview key={item.id + spec.question} question={spec.question} chip={chip}
+      respond={(answer) => onResolve(item.id, answer)} />;
+  }
   const next = step + 1 < specs.length ? specs[step + 1] : null;
   // The answer map is keyed by header (falling back to the question text) — the same key the
   // server's answer_result() hands the agent.

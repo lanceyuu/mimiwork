@@ -772,6 +772,18 @@ def test_write_reply_asks_the_model_with_the_comments_and_sends_nothing(tmp_path
     assert server.commands("STORE") == [] and server.commands("append") == []
 
 
+def test_rewrite_uses_the_current_draft_even_without_comments_and_leaves_it_intact(tmp_path):
+    model = _Model()
+    server, smtp, service = _writer(tmp_path, model=model)
+    _, draft = _reply_draft(service, server)
+    service.update_draft(draft["id"], {"body": "Friday at 11 in room 203."})
+    assert service.write_reply(draft["id"], "warmer")["ok"]
+    (_, request), = model.asked
+    assert "Friday at 11 in room 203." in request and "warmer" in request
+    assert service.draft(draft["id"])["draft"]["body"] == "Friday at 11 in room 203."
+    assert not smtp.sent
+
+
 def test_write_reply_needs_something_to_say_and_a_draft_of_a_reply(tmp_path):
     model = _Model()
     server, _, service = _writer(tmp_path, model=model)
@@ -950,6 +962,8 @@ def test_a_second_send_of_a_draft_already_on_its_way_is_refused(tmp_path):
     first.start()
     assert on_its_way.wait(5)
     assert service.send_draft(draft["id"]) == {"ok": False, "error": "This message is already being sent."}
+    assert not service.update_draft(draft["id"], {"body": "Later update"})["ok"]
+    assert not service.delete_draft(draft["id"])["ok"]
     # A send under way is not a send cut short.
     assert service.draft(draft["id"])["draft"]["interrupted"] is False
     let_go.set()

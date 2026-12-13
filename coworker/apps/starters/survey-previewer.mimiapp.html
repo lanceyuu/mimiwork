@@ -34,19 +34,33 @@
   <h1>Survey question previewer</h1>
   <p class="lead">Paste your questions, one per line, then press Review.</p>
   <textarea id="src" placeholder="One question per line. Add answer options after a colon, e.g. How satisfied are you?: Very / Somewhat / Not at all"></textarea>
-  <div class="row"><input id="lens" type="text" style="flex:1;min-width:200px" placeholder="Look especially for… (optional)"><button id="go">Review</button><span id="status" class="muted"></span></div>
+  <div class="row"><input id="lens" type="text" style="flex:1;min-width:200px" placeholder="Look especially for… (optional)"><button id="go">Review</button><span id="status" role="status" class="muted"></span></div>
   <div id="out"></div>
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
   function setStatus(t) { $("status").textContent = t || ""; }
-  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); setStatus("Copied."); } catch {} ta.remove(); }
-  async function run(btn, fn) { btn.disabled = true; setStatus("Asking Mimi…"); try { await fn(); setStatus(""); } catch (e) { setStatus("Could not do that: " + (e.message || e)); } finally { btn.disabled = false; } }
+  function copyText(t) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); let copied = false; try { copied = document.execCommand("copy"); } catch {} ta.remove(); setStatus(copied ? "Copied." : "Select the result and copy it manually."); }
+  async function run(btn, fn) {
+    if (btn.disabled) return;
+    if (!$("src").value.trim()) { setStatus("Add at least one survey question."); $("src").focus(); return; }
+    btn.disabled = true;
+    setStatus("Asking Mimi…");
+    try { await fn(); setStatus(""); }
+    catch (e) { setStatus(e.message || "Mimi could not answer. Try again."); }
+    finally { btn.disabled = false; }
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !e.repeat) {
+      e.preventDefault();
+      $("go").click();
+    }
+  });
 
   $("go").onclick = () => run($("go"), async () => {
-    const src = $("src").value.trim(); if (!src) return; const lens = $("lens").value.trim();
+    const src = $("src").value.trim(); const lens = $("lens").value.trim();
     const items = await Mimi.ask("Review these survey questions as a survey methodologist" + (lens ? ", looking especially for " + lens : "") + ". For each, reply with JSON only: an array of objects with keys question (as given), issue (one sentence, or 'none'), better (a rewritten question, or the same if fine), options (array of answer options to show, may be empty).\n\n" + src, { json: true });
-    if (!Array.isArray(items)) throw new Error("no review came back");
+    if (!Array.isArray(items) || !items.length) throw new Error("no review came back");
     $("out").innerHTML = items.map((it, n) => "<div style='border:1px solid var(--line);border-radius:12px;padding:14px;margin:10px 0'><div class='muted'>Q" + (n + 1) + "</div><div style='font-weight:600;margin:2px 0 6px'>" + esc(it.better || it.question) + "</div>" + (Array.isArray(it.options) && it.options.length ? "<div style='display:flex;flex-direction:column;gap:4px;margin-bottom:8px'>" + it.options.map((o) => "<label><input type='radio' disabled> " + esc(o) + "</label>").join("") + "</div>" : "") + (it.issue && it.issue !== "none" ? "<div class='muted'>Was: “" + esc(it.question) + "” — " + esc(it.issue) + "</div>" : "<div class='muted'>Reads well as is.</div>") + "</div>").join("");
   });
   function esc(s) { return String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
