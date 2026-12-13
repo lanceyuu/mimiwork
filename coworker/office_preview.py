@@ -19,12 +19,41 @@ from __future__ import annotations
 
 import base64
 import html
+import re
 from pathlib import Path
 from typing import Any
 
 # Pictures are inlined as data URLs; past this much the preview would choke the
 # JSON channel, so the remaining pictures become a placeholder.
 MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024
+
+
+def revision_instructions(text: str) -> str:
+    """Ask the editing turn for anchors the preview can verify, without another model call."""
+    header = text.partition("\n")[0]
+    pins = header.startswith("Feedback on `") and text.endswith(
+        "Keep the original. Link the revised copy and tell me what changed for each comment."
+    )
+    revise = header.startswith('Please revise the file "') and text.endswith(
+        "Keep the original and save a revised copy. Check the requested changes and give me a link to the revised file."
+    )
+    if not (pins or revise):
+        return ""
+    match = re.search(r'\.(docx|pptx)[`"](?:$|[ .:])', header, re.I)
+    if not match:
+        return ""
+    unit = "Paragraph" if match[1].lower() == "docx" else "Slide"
+    return (
+        "Link just the revised file using [Review changes](artifact:path). "
+        "After the link give one line per comment in the original order, keeping the comment numbers. "
+        "Count an unnumbered request as one comment. Use these exact English labels and punctuation, "
+        "with the summaries and questions in the user's language. For a change use this format, "
+        f"'1. {unit} 4, brief summary “exact new words from the revised file”'. "
+        f"Use the actual {unit.lower()} number in the revised file, counting from 1. "
+        "Quote a distinctive passage that includes the change. For an unresolved comment use "
+        "'2. Question, what do you need to know?'. Never invent a change or quotation. "
+        "For a change without new text, give the location and summary without a quote for manual review."
+    )
 
 
 def _esc(text: str) -> str:

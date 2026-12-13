@@ -199,3 +199,44 @@ def test_a_clean_document_has_no_legend(docx_path):
     got = docx_to_html(docx_path)
     assert got["changes"] == {"insertions": 0, "deletions": 0, "comments": 0}
     assert "doc-changes" not in got["html"]
+
+
+@pytest.mark.parametrize("ext,anchor", [("docx", "Paragraph"), ("pptx", "Slide")])
+def test_numbered_feedback_asks_for_verifiable_changes_in_the_same_turn(tmp_path, monkeypatch, ext, anchor):
+    from fastapi.testclient import TestClient
+    from helpers import CapturingProvider
+
+    from coworker.server import SessionManager, create_app
+
+    provider = CapturingProvider()
+    manager = SessionManager(workspace=tmp_path, data_dir=tmp_path / "data", provider=provider)
+    monkeypatch.setattr(manager, "_maybe_autotitle", lambda *args: None)
+    request = (
+        f"Feedback on `original.{ext}`:\n1. Update the total\n\n"
+        "Keep the original. Link the revised copy and tell me what changed for each comment."
+    )
+    with TestClient(create_app(manager)) as client:
+        with client.websocket_connect("/ws/session/review") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            ws.send_json({"type": "user_message", "text": request})
+            while (event := ws.receive_json())["type"] != "turn_done":
+                if event["type"] == "turn_start":
+                    assert event["data"]["display"] == request
+    asked = [m["content"] for call in provider.calls for m in call if m["role"] == "user"]
+    assert len(asked) == 1
+    assert request in asked[0] and f"1. {anchor} 4," in asked[0] and "2. Question," in asked[0]
+    user = next(m for m in manager.session_messages("review") if m["role"] == "user")
+    assert user["_display"] == request
+
+
+def test_only_the_office_review_requests_get_location_instructions():
+    from coworker.office_preview import revision_instructions
+
+    text = (
+        'Please revise the file "Annual report.docx".\n\nChanges I want:\nCorrect the total.\n\n'
+        'Keep the original and save a revised copy. Check the requested changes and give me a link to the revised file.'
+    )
+    assert "Paragraph" in revision_instructions(text)
+    assert not revision_instructions(text.replace(".docx", ".txt"))
+    assert not revision_instructions(text.replace("give me a link", "tell me"))
+    assert not revision_instructions("Feedback on `deck.pptx`:\n1. Describe it")

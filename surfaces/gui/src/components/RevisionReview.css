@@ -1,0 +1,27 @@
+.revision-review {
+  flex: 0 1 auto;
+  min-height: 36px;
+  max-height: min(41vh, 360px);
+  overflow: auto;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+  border-bottom: 1px solid var(--line);
+  padding: 9px 18px;
+  overflow-wrap: anywhere;
+}
+.revision-review select { max-width: 100%; background: var(--paper); margin-bottom: 6px; }
+.revision-review summary { cursor: pointer; }
+.revision-review summary span, .revision-copy { margin-left: 6px; color: var(--muted); }
+.revision-review ol { margin: 0; padding: 0; list-style: none; }
+.revision-review li { padding: 7px 0; }
+.revision-review li + li { border-top: 1px solid var(--line); }
+.revision-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 12px; font-size: 12px; font-weight: 500; }
+.revision-actions button:last-child:not(:only-of-type) { margin-left: auto; }
+.revision-actions .link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.revision-review button:disabled { opacity: .5; cursor: default; }
+.revision-done, .revision-quote { color: var(--accent); }
+.revision-review p { margin: 3px 0 0; }
+.revision-hint, .revision-answer { color: var(--muted); }
+.artifact-doc .revision-target { outline: 2px solid var(--accent); outline-offset: 3px; }

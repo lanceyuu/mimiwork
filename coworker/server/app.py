@@ -2751,6 +2751,13 @@ def create_app(manager: SessionManager) -> FastAPI:
                             f'load_skill("{skill}") and follow its instructions.'
                             + (f"\n\n{text}" if text else "")
                         )
+                    elif text.startswith(("Feedback on `", 'Please revise the file "')):
+                        from ..office_preview import revision_instructions
+
+                        instructions = revision_instructions(text)
+                        if instructions:
+                            display = text
+                            text += "\n\n" + instructions
                     await _apply_model(model)
                     # A second window can switch accounts while the first
                     # window's model change is being broadcast.

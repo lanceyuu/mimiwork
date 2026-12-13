@@ -2772,7 +2772,10 @@ class SessionManager:
                     from ..office_preview import pptx_to_html
 
                     r = pptx_to_html(target)
-                    return {"ok": True, "path": path, "kind": "slides", "content": r["html"], "slides": r["slides"]}
+                    return {
+                        "ok": True, "path": path, "abs_path": str(target),
+                        "kind": "slides", "content": r["html"], "slides": r["slides"],
+                    }
             except Exception as exc:  # a damaged file: the OS handoff still works
                 return {"ok": True, "path": path, "kind": "office", "error_note": str(exc)}
             return {"ok": True, "path": path, "kind": "office"}

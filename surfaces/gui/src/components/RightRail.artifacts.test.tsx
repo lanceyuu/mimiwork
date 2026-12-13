@@ -238,6 +238,22 @@ describe("opening a produced file", () => {
     expect(screen.queryByTestId("artifact-feedback")).toBeNull();
   });
 
+  it("keeps a file comment when credit approval is declined and clears it after a successful retry", async () => {
+    const onFeedback = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(<RightRail {...rail} onFeedback={onFeedback} />);
+    fireEvent.click(await screen.findByText("brief.docx", { selector: ".artifact-name" }));
+    await screen.findByTestId("artifact-docx");
+    fireEvent.click(screen.getByTestId("artifact-comment"));
+    fireEvent.change(screen.getByTestId("artifact-draft-text"), { target: { value: "Compare the totals" } });
+    fireEvent.click(screen.getByTestId("artifact-draft-add"));
+    fireEvent.click(screen.getByTestId("artifact-send-all"));
+    expect(onFeedback).toHaveBeenCalledWith(expect.stringContaining("Compare the totals"), undefined);
+    expect(screen.getByTestId("artifact-pin-row").textContent).toContain("Compare the totals");
+    fireEvent.click(screen.getByTestId("artifact-send-all"));
+    expect(onFeedback.mock.calls[1]).toEqual(onFeedback.mock.calls[0]);
+    expect(screen.queryByTestId("artifact-pin-row")).toBeNull();
+  });
+
   it("keeps unsent comments when Word accepts only some of the notes", async () => {
     render(<RightRail {...rail} onFeedback={vi.fn()} />);
     fireEvent.click(await screen.findByText("brief.docx", { selector: ".artifact-name" }));

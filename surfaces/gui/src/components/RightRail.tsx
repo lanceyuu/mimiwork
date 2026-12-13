@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 // Emits the asset URL only; the worker itself loads lazily with the pdfjs chunk.
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
@@ -11,11 +11,13 @@ import {
   type ArtifactInfo,
   type RecoveryPoint,
 } from "../api";
-import type { TodoItem } from "../types";
+import type { Item, TodoItem } from "../types";
 import { clockTime } from "../time";
 import { useT } from "../i18n";
 import { CodeView } from "./CodeView";
 import { ReferencesView } from "./ReferencesView";
+import { RevisionReview } from "./RevisionReview";
+import { REVIEW_REQUEST, revisionsFor, type Revision } from "./officeRevision";
 import { AccessSection } from "./AccessSection";
 import type { ComputerAccess } from "../useComputerAccess";
 import { FoldersSection } from "./FoldersSection";
@@ -64,6 +66,7 @@ interface Props {
   active: boolean;
   sessionId: string;
   refreshKey: number;
+  items?: Item[];
   toolNames: string[];
   todo: TodoItem[];
   running: boolean;
@@ -86,7 +89,7 @@ interface Props {
   // knows the file, so "make the background white" is all it takes (owner ask 2026-09-02).
   // Several pinned comments go together, with a screenshot of the preview and its
   // numbered markers, so a vision-capable model sees where each one points.
-  onFeedback?: (text: string, attachments?: Attachment[]) => void;
+  onFeedback?: (text: string, attachments?: Attachment[]) => boolean | void;
   onRevise?: (path: string) => void;
   // Building an app in this conversation: the rail shows it running beside the chat,
   // Coze-style, and reloads whenever Mimi saves. Open the app's own page from here.
@@ -103,6 +106,7 @@ function SessionRail({
   active,
   sessionId,
   refreshKey,
+  items,
   toolNames,
   todo,
   running,
@@ -213,6 +217,10 @@ function SessionRail({
   const [preview, setPreview] = useState<{ request: string; target: string; content: ArtifactContent | null } | null>(null);
   const visible = preview && preview.request === requestPath ? preview : null;
   const targetPath = visible?.target || requestPath || "";
+  const reviews = useMemo(
+    () => selected && items ? revisionsFor(items, artifacts, selected.path, targetPath) : [],
+    [items, artifacts, selected, targetPath],
+  );
 
   const refreshArtifacts = () => getArtifacts(sessionId).then(setArtifacts).catch(() => setArtifacts([]));
   const refreshRecovery = () => getRecoveryPoints(sessionId).then(setRecoveryPoints).catch(() => setRecoveryPoints([]));
@@ -443,6 +451,8 @@ function SessionRail({
           sessionId={sessionId}
           artifact={selected}
           targetPath={targetPath}
+          reviews={reviews}
+          running={running}
           content={visible?.content ?? null}
           feedback={feedbackByPath.get(targetPath) ?? EMPTY_FEEDBACK}
           updateFeedback={(change) => {
@@ -457,7 +467,7 @@ function SessionRail({
           onBack={() => { openRequest.current++; setSelected(null); }}
           onFeedback={onFeedback}
           onOpenEntry={(path) =>
-            openArtifact({
+            openArtifact(artifacts.find((f) => f.abs_path === path || f.path === path) ?? {
               path,
               name: path.split("/").pop() || path,
               kind: kindFromPath(path),
@@ -671,6 +681,8 @@ function ArtifactViewer({
   artifact,
   targetPath,
   content,
+  reviews,
+  running,
   feedback,
   updateFeedback,
   onReload,
@@ -682,13 +694,15 @@ function ArtifactViewer({
   artifact: ArtifactInfo;
   targetPath: string;
   content: ArtifactContent | null;
+  reviews: Revision[];
+  running: boolean;
   feedback: FileFeedback;
   updateFeedback: (change: Partial<FileFeedback> | ((current: FileFeedback) => Partial<FileFeedback>)) => void;
   onReload: () => Promise<void>;
   onBack: () => void;
   // Folder listings: open a child entry in the viewer (files and subfolders alike).
   onOpenEntry?: (path: string) => void;
-  onFeedback?: (text: string, attachments?: Attachment[]) => void;
+  onFeedback?: Props["onFeedback"];
 }) {
   const t = useT();
   // Word and PDF previews gain a References tab. While it shows, it replaces the preview
@@ -753,7 +767,8 @@ function ArtifactViewer({
     if (!onFeedback || !pins.length) return;
     updateFeedback({ sending: true });
     const frameDoc = content?.kind === "html" ? frameRef.current?.contentDocument : null;
-    const shot = frameDoc
+    const office = content?.kind === "docx" || content?.kind === "slides";
+    const shot = office && pins.every((p) => p.x < 0) ? null : frameDoc
       ? await screenshotPreview(
           frameDoc.documentElement,
           pins.map((p) => ({ n: p.n, x: p.fx ?? -1, y: p.fy ?? -1 })),
@@ -763,13 +778,18 @@ function ArtifactViewer({
     // The conversation may have switched while the screenshot was being prepared.
     // Sending through App's current socket would put this feedback in another chat.
     if (!previewRef.current) return;
-    const lines = pins.map((p) => `${p.n}. ${p.pin ? `(${p.pin}) ` : ""}${p.text}`).join("\n");
+    const path = office ? targetPath : artifact.path;
+    const lines = pins.map((p) => {
+      const body = office ? p.text.replace(/\n/g, "\n   ") : p.text;
+      return `${p.n}. ${p.pin ? `(${p.pin}) ` : ""}${body}`;
+    }).join("\n");
     const head =
       pins.length === 1
-        ? `Feedback on \`${artifact.path}\`${shot ? " (marker 1 in the attached screenshot)" : ""}:`
-        : `Feedback on \`${artifact.path}\` — ${pins.length} comments${shot ? "; the numbers match the markers in the attached screenshot" : ""}:`;
-    onFeedback(`${head}\n${lines}`, shot ? [{ kind: "image", name: "preview-with-comments.jpg", mime: "image/jpeg", data_url: shot }] : undefined);
-    removePins(pins);
+        ? `Feedback on \`${path}\`${shot ? " (marker 1 in the attached screenshot)" : ""}:`
+        : `Feedback on \`${path}\` — ${pins.length} comments${shot ? "; the numbers match the markers in the attached screenshot" : ""}:`;
+    const message = `${head}\n${lines}` + (office ? `\n\n${REVIEW_REQUEST}` : "");
+    const accepted = onFeedback(message, shot ? [{ kind: "image", name: "preview-with-comments.jpg", mime: "image/jpeg", data_url: shot }] : undefined);
+    if (accepted !== false) removePins(pins);
   };
   const addWordComments = async () => {
     const targets = pins.filter((p) => p.paragraph != null);
@@ -871,6 +891,21 @@ function ArtifactViewer({
           </button>
         </div>
       )}
+      {!showRefs && reviews.length > 0 && (content?.kind === "docx" || content?.kind === "slides") && (
+        <RevisionReview
+          reviews={reviews}
+          sessionId={sessionId}
+          html={content.content || ""}
+          word={content.kind === "docx"}
+          preview={previewRef}
+          busy={running || sending}
+          onOpen={onOpenEntry}
+          onFollowUp={onFeedback && !draft ? (text, at) => updateFeedback({
+            draft: { x: -1, y: -1, pin: at ? `${isWord ? "paragraph" : "slide"} ${at}` : "" },
+            draftText: text + "\n",
+          }) : undefined}
+        />
+      )}
       {!showRefs && (pins.length > 0 || (draft && draft.x < 0)) && (
         <div className="artifact-feedback" data-testid="artifact-feedback">
           {pins.length > 0 && (
@@ -902,6 +937,7 @@ function ArtifactViewer({
           )}
           {draft && draft.x < 0 && (
             <div className="artifact-pin-draft-inline">
+              {draft.pin && <div className="dim text-[11.5px] mb-1">{draft.pin}</div>}
               <textarea
                 autoFocus
                 className="tmpl-input tmpl-textarea"
@@ -925,7 +961,7 @@ function ArtifactViewer({
           )}
           {pins.length > 0 && (
             <div className="artifact-feedback-actions">
-              <button className="btn-primary sm" data-testid="artifact-send-all" disabled={sending} onClick={() => void sendAll()}>
+              <button className="btn-primary sm" data-testid="artifact-send-all" disabled={sending || running} onClick={() => void sendAll()}>
                 {sending ? "Preparing…" : `Send ${pins.length === 1 ? "to Mimi" : `all ${pins.length} to Mimi`}`}
               </button>
               {content?.kind === "docx" && pins.some((p) => p.paragraph != null) && (
