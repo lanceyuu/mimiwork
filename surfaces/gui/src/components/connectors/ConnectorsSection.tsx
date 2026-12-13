@@ -81,7 +81,7 @@ export function ConnectorsSection({ initialDetail }: { initialDetail?: string | 
         </button>
         {!c ? (
           <div className="text-[13px] text-muted">Loading…</div>
-        ) : !c.connected ? (
+        ) : !c.connected && !c.vault_locked ? (
           /* Pre-connect page (§38). When a connect completes, the poll flips
              c.connected and this same route re-renders as the connected page. */
           <AvailableDetail c={c} onChanged={refresh} />

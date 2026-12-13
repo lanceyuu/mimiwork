@@ -9,6 +9,7 @@ import { useT } from "../../i18n";
 import { ConnectorBadge } from "../../connectors/ConnectorIcon";
 import { ConnectSetup } from "../ManageTabs";
 import { AddConnectionModal } from "./AddConnectionModal";
+import { LockedAccount, LockedStorageNotice } from "./LockedAccount";
 import type { DetailProps } from "./ConnectorsSection";
 import { ToolsDisclosure } from "./ToolsDisclosure";
 import { FOOT, GRP, GRP_H, PILL_ACCENT, ROW, TAG_ACCENT, XBTN } from "./ui";
@@ -16,6 +17,7 @@ import { FOOT, GRP, GRP_H, PILL_ACCENT, ROW, TAG_ACCENT, XBTN } from "./ui";
 export function AccountsDetail({ c, slack: _slack, onChanged }: DetailProps) {
   const [adding, setAdding] = useState(false);
   const accounts = (c.accounts ?? []) as AccountRow[];
+  const locked = c.vault_locked || accounts.some((a) => a.vault_locked);
 
   return (
     <div data-testid="accounts-detail">
@@ -26,7 +28,9 @@ export function AccountsDetail({ c, slack: _slack, onChanged }: DetailProps) {
             {c.title}
           </h2>
           <div className="text-[12.5px] text-muted flex items-center gap-1.5">
-            {c.connected ? (
+            {locked ? (
+              <LockedStorageNotice c={c} onRetry={onChanged} />
+            ) : c.connected ? (
               <>
                 <span className="w-2 h-2 rounded-full bg-ok" />
                 <span data-testid="accounts-status">
@@ -38,20 +42,22 @@ export function AccountsDetail({ c, slack: _slack, onChanged }: DetailProps) {
             )}
           </div>
         </div>
-        <button
+        {!c.vault_locked && <button
           className={PILL_ACCENT}
           data-testid="add-account-btn"
           onClick={() => setAdding((v) => !v)}
         >
           ＋ Add account
-        </button>
+        </button>}
       </div>
 
       {accounts.length > 0 && (
         <>
           <div className={GRP_H + " !mt-0"}>Accounts</div>
           <div className={GRP} data-testid="accounts-group">
-            {accounts.map((a) => (
+            {accounts.map((a) => c.vault_locked || a.vault_locked ? (
+              <LockedAccount key={a.account_id} connector={c.name} address={a.account_id} isDefault={a.default} onChanged={onChanged} />
+            ) : (
               <Row key={a.account_id} connector={c.name} a={a} onChanged={onChanged} />
             ))}
           </div>
@@ -60,7 +66,7 @@ export function AccountsDetail({ c, slack: _slack, onChanged }: DetailProps) {
 
       {c.browser_auth ? (
         adding && <AddConnectionModal c={c} onChanged={onChanged} onClose={() => setAdding(false)} />
-      ) : (adding || !c.connected) && (
+      ) : (adding || (!c.connected && !c.vault_locked)) && (
         <>
           <div className={GRP_H + (accounts.length ? "" : " !mt-0")}>
             {c.managed ? "Add manually" : "Add an account"}
@@ -79,12 +85,12 @@ export function AccountsDetail({ c, slack: _slack, onChanged }: DetailProps) {
         </>
       )}
 
-      <ToolsDisclosure c={c} onChanged={onChanged} />
-      <div className={FOOT + " mt-2"}>
+      {!c.vault_locked && <ToolsDisclosure c={c} onChanged={onChanged} />}
+      {!locked && <div className={FOOT + " mt-2"}>
         {c.browser_auth
           ? "To reconnect, choose Add account and sign in with the same Google account."
           : "Each account stays separate — tool results and approvals name the account they used."}
-      </div>
+      </div>}
     </div>
   );
 }

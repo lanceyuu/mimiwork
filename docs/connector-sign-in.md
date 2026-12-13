@@ -3,7 +3,7 @@
 Open **Settings → Connectors**, choose **Connect**, then **Sign in with Slack** or **Sign in with Google**. Approve access in the system browser and return to MimiWork. The connection appears automatically. Closing the sign-in dialog cancels the attempt.
 
 - **Google Drive** can search, browse and read files. Choose **Add account** to connect another address or renew access to an existing one. The first account stays the default until you change it.
-- **Gmail** lets agents search and read messages, save drafts and send email with approval. Choose **Add account** for another mailbox. You can connect Gmail and Drive separately, even for the same Google address. The Mail inbox uses the separate **Email (IMAP)** connector.
+- **Gmail** lets agents search and read messages. Your approval settings control whether an agent asks before saving a draft or sending email. Choose **Add account** for another mailbox. You can connect Gmail and Drive separately, even for the same Google address. The Mail inbox uses the separate **Email (IMAP)** connector.
 - **Slack** looks up channels and sends messages and files as the signed-in person. The optional channel history setting lets you choose recent messages as private references in Mail. Existing users can reconnect to grant this access. Receiving direct messages, responding to mentions and handling Inbox approvals require a Slack bot. To use a bot, disconnect browser Slack and choose **Manual** for Socket Mode.
 
 ## One-time setup for MimiWork maintainers
@@ -21,6 +21,8 @@ Create a dedicated app at [Slack apps](https://api.slack.com/apps) using [the Mi
 
 ### Google Drive and Gmail
 
+See the [Google review packet](google-workspace-review.md) for the permission justifications, current review status and recording steps. A verified app name and logo can appear alongside a warning while data access is under review.
+
 1. Enable the [Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) and [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) in the MimiWork project. Configure the consent screen. Under **Audience**, add each test account while the app is in testing.
 2. Under **Data access**, add [Drive read-only access](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) with `https://www.googleapis.com/auth/drive.readonly` and [Gmail access](https://developers.google.com/workspace/gmail/api/auth/scopes) with `https://www.googleapis.com/auth/gmail.readonly` and `https://www.googleapis.com/auth/gmail.compose`. Each sign-in requests only that connector's scopes. Complete the applicable restricted-scope verification requirements before broad distribution.
 3. Create a [Desktop app OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app) under [Google Auth Platform, Clients](https://console.cloud.google.com/auth/clients). Use the client ID and the accompanying Desktop client secret if issued. The desktop callback uses a temporary port on `127.0.0.1`.
@@ -37,12 +39,18 @@ The state folder defaults to `~/.config/coworker` on macOS and Linux and `%APPDA
 
 **Anyone with the desktop app can inspect its packaged client settings.** Supply only installed-app credentials. Keep confidential web client secrets, Slack signing secrets, personal access tokens and refresh tokens out of these settings. MimiWork generates a fresh PKCE verifier and state for each sign-in and stores granted access locally in its [credential file](../PRIVACY.md). Disconnect removes local access. To revoke the provider grant, use the provider's account settings.
 
+## Protect Google access during upgrades
+
+Install the project's current dependencies before starting the sidecar. Google's access and refresh tokens are encrypted when saved. On macOS the key lives in the login Keychain. Linux needs an unlocked Secret Service default collection. Windows uses DPAPI for the signed-in user. An unavailable key prevents opening the grant or saving a replacement. Unlock secure storage and retry. If the key is permanently lost, remove the affected connection and sign in again.
+
+Existing credentials are upgraded when a profile is first read, which can happen when listing connectors. Version 0.6.55 cannot read the upgraded credentials. Set `COWORKER_STATE_DIR` to a separate, empty directory for development and review. Provide client settings there or through the environment. Avoid sharing the credential file between versions or machines. Keep older backups and any manually configured environment values secure.
+
 ## Check a configured installation
 
 - Start each sign-in and decline access. The dialog should offer another attempt and keep existing accounts.
 - Test Slack with and without channel history. In Mail, select a message from a test channel only after granting access. Check the workspace and username, ask Mimi to prepare a message to a test channel and decline the send approval. No message should be posted.
 - Sign in to Drive, search for a known file, then add a second account. Confirm the original default is unchanged. Check a read again after the first access token expires.
-- Sign in to Gmail, add another mailbox and check the default address and privacy filters. Confirm that a draft or send requires approval. Decline the action. Verify that renewing one mailbox leaves the other signed in.
+- Sign in to Gmail, add another mailbox and check the default address and privacy filters. In the mode that asks before external actions, verify that a draft or send prompts for approval. Decline the action. Verify that renewing one mailbox leaves the other signed in.
 - Disconnect each service and check that its tools disappear on the next message in an existing conversation.
 
 For automated checks without a live account, run `pytest tests/test_connector_browser_signin.py tests/test_slack_oauth.py tests/test_drive_oauth.py tests/test_gmail_oauth.py` and, from `surfaces/gui`, `npx playwright test e2e/connector-browser-sign-in.spec.ts e2e/gmail-page.spec.ts`.

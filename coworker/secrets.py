@@ -4,8 +4,8 @@ Design (from OpenClaw): secrets **never enter the model's context, prompts, or t
 The store holds profiles keyed by `connector[:account]`; values may be literals OR
 `${ENV_VAR}` references resolved at read time from the process env / `~/.config/coworker/.env`.
 
-v1 is a `0600` JSON file behind this interface; the interface is what callers depend on, so
-a Keychain / age-encrypted backend can swap in later without touching them.
+The user-only JSON file stores Gmail and Drive grants as encrypted envelopes.
+Only the selected profile is opened or upgraded. Other credentials stay untouched.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
+
+from . import google_grants
 
 _REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _IS_WINDOWS = sys.platform == "win32"
@@ -147,10 +149,13 @@ def write_private_text(path: str | Path, content: str) -> Path:
 class SecretStore:
     """File-backed secret store. Reads resolve `${VAR}` refs; status never leaks values."""
 
+    # Separate callers construct their own stores for the same file. Lazy
+    # upgrades must not race a refresh or disconnect in another instance.
+    _lock = threading.Lock()
+
     def __init__(self, path: Optional[str | Path] = None) -> None:
         self.path = Path(path).expanduser() if path else state_dir() / "secrets.json"
         self._dotenv_path = self.path.parent / ".env"
-        self._lock = threading.Lock()
 
     # -- reads ------------------------------------------------------------------
     def get(self, profile: str) -> Optional[dict[str, Any]]:
@@ -158,6 +163,20 @@ class SecretStore:
         data = self._read().get(profile)
         if data is None:
             return None
+        try:
+            if google_grants.legacy(profile, data):
+                with self._lock:
+                    store = self._read()
+                    data = store.get(profile)
+                    if data is None:
+                        return None
+                    if google_grants.legacy(profile, data):
+                        store[profile] = google_grants.seal(profile, data)
+                        self._write(store)
+            data = google_grants.unseal(profile, data)
+        except (google_grants.VaultUnavailable, OSError):
+            # Never fall back to plaintext if a vault or migration write fails.
+            data = google_grants.locked_view(data)
         return self.resolve(data)
 
     def resolve(self, value: Any) -> Any:
@@ -201,7 +220,36 @@ class SecretStore:
     def put(self, profile: str, data: dict[str, Any]) -> None:
         with self._lock:
             store = self._read()
-            store[profile] = data
+            # A missing or changed key must not turn a reconnect into an
+            # implicit deletion of a grant the user may yet recover.
+            google_grants.unseal(profile, store.get(profile, {}))
+            store[profile] = google_grants.seal(profile, data)
+            self._write(store)
+
+    def put_google_account(
+        self, connector: str, account_id: str, data: dict[str, Any]
+    ) -> None:
+        """Save a grant and update its pointer together, retaining Gmail filters."""
+        if connector not in {"gmail", "google_drive"} or not account_id:
+            raise ValueError("Invalid Google account")
+        key = f"{connector}:account:{account_id}"
+        default = f"{connector}:default"
+        with self._lock:
+            store = self._read()
+            pointer = store.get(default, {})
+            # If migration could not open the legacy default, leave both
+            # profiles intact even if the vault becomes available mid-flow.
+            if google_grants.has_grant(pointer):
+                raise google_grants.VaultUnavailable()
+            google_grants.unseal(key, store.get(key, {}))
+            store[key] = google_grants.seal(key, data)
+            pointer.setdefault("default_account", account_id)
+            pointer.setdefault("enabled", True)
+            if connector == "gmail":
+                pointer["type"] = "oauth"
+            else:
+                pointer.setdefault("type", data.get("type") or "token")
+            store[default] = pointer
             self._write(store)
 
     def migrate_account(
@@ -215,13 +263,21 @@ class SecretStore:
         """
         with self._lock:
             store = self._read()
-            if default_key not in store or self.resolve(store[default_key]) != expected:
+            if default_key not in store:
                 return
-            account = dict(store[default_key])
-            account.pop("default_account", None)
-            account.setdefault("account", account_id)
-            store[account_key] = account
-            store[default_key] = pointer
+            try:
+                account = dict(google_grants.unseal(default_key, store[default_key]))
+                if self.resolve(account) != expected:
+                    return
+                account.pop("default_account", None)
+                if default_key == "gmail:default":
+                    account.pop("filters", None)
+                account.setdefault("account", account_id)
+                google_grants.unseal(account_key, store.get(account_key, {}))
+                store[account_key] = google_grants.seal(account_key, account)
+                store[default_key] = google_grants.seal(default_key, pointer)
+            except google_grants.VaultUnavailable:
+                return
             self._write(store)
 
     def replace_if_unchanged(
@@ -230,9 +286,15 @@ class SecretStore:
         """A slow token refresh must never undo a disconnect or a newer sign-in."""
         with self._lock:
             store = self._read()
-            if profile not in store or self.resolve(store[profile]) != expected:
+            if profile not in store:
                 return False
-            store[profile] = data
+            try:
+                current = google_grants.unseal(profile, store[profile])
+                if self.resolve(current) != expected:
+                    return False
+                store[profile] = google_grants.seal(profile, data)
+            except google_grants.VaultUnavailable:
+                return False
             self._write(store)
             return True
 

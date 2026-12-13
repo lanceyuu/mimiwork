@@ -625,6 +625,7 @@ export interface GmailAccount {
   managed: boolean;
   scopes: string;
   needs_reauth: boolean;
+  vault_locked?: boolean;
 }
 
 // "Never show agents" — enforced locally in the tool layer; agents see silent
@@ -642,6 +643,7 @@ export interface AccountRow {
   name: string; // display identity captured at connect (workspace name, email, …)
   default: boolean;
   managed: boolean;
+  vault_locked?: boolean;
 }
 
 export interface Connector {
@@ -661,6 +663,7 @@ export interface Connector {
   fields: ConnectorField[];
   instructions: string[];
   connected: boolean;
+  vault_locked?: boolean; // Saved credentials exist but none can currently be opened.
   account: string | null;
   enabled: boolean;
   brand_color: string; // hex brand color, e.g. "#611f69" (fallback gray "#6b7280")

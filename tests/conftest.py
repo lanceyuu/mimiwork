@@ -8,9 +8,12 @@ end-to-end with no network, tokens, or the Slack app console. See
 
 from __future__ import annotations
 
+import os
+
 import pytest
 import pytest_asyncio
 
+from coworker import google_grants
 from coworker.testing.fake_slack import FakeSlack
 
 
@@ -22,6 +25,11 @@ def _isolated_state_dir(tmp_path, monkeypatch):
     as burst noise in the ocw-connect-telemetry-events table)."""
     monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "coworker-state"))
     monkeypatch.delenv("COWORKER_API_TOKEN", raising=False)
+    # Use real authenticated encryption with an ephemeral per-test key.
+    # No test should read or populate a developer's OS credential store.
+    key = os.urandom(32)
+    monkeypatch.setattr(google_grants, "_WINDOWS", False)
+    monkeypatch.setattr(google_grants, "_key", lambda create: key)
     # Managers seed the bundled skills into the (isolated) state dir on init — 2.4MB
     # per manager-building test, and exact-catalog assertions would drown in 18 extra
     # rows. Seeding behavior itself is tested explicitly with this re-enabled

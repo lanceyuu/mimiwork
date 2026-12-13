@@ -12,6 +12,9 @@ dependencies = [
     "anthropic>=0.40",  # native Claude Messages API provider
     "google-genai>=1.0",  # native Gemini provider
     "google-auth>=2.23",  # Vertex credentials (service account / ADC / MaaS bearer)
+    "cryptography>=42",  # authenticated encryption for local Google grants
+    "pyobjc-framework-Security>=10; sys_platform == 'darwin'",
+    "SecretStorage>=3.3,<4; sys_platform == 'linux'",
     "textual>=1.0",
     "fastapi>=0.110",
     "aiohttp>=3.9",  # loopback callbacks for desktop OAuth, Slack Socket Mode transport

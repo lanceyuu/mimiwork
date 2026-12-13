@@ -13,6 +13,82 @@ const common = {
   instructions: [], tools: [], allowed_users: [], connected: false, enabled: false,
 };
 
+for (const [name, title] of [["gmail", "Gmail"], ["google_drive", "Google Drive"]]) {
+  test(`${title} keeps locked accounts visible until the user confirms removal`, async ({ page }, testInfo) => {
+    const email = "work@example.org";
+    const account = name === "gmail"
+      ? { email, needs_reauth: true }
+      : { account_id: email, name: email };
+    let removed = false;
+    await page.route("**/v1/connectors", (route) => route.fulfill({ json: { connectors: [{
+      ...common, name, title, logo: name, vault_locked: !removed,
+      account: removed ? null : email,
+      accounts: removed ? [] : [{ ...account, vault_locked: true, default: true }],
+    }] } }));
+    await page.route(`**/v1/connectors/${name}/accounts/work%40example.org/disconnect`, (route) => {
+      expect(route.request().method()).toBe("POST");
+      removed = true;
+      return route.fulfill({ json: { ok: true, remaining_accounts: 0 } });
+    });
+    await openConnectors(page);
+    const row = page.getByTestId(`connector-${name}`);
+    await expect(row).toContainText("Storage locked");
+    await expect(row).not.toContainText("Ready");
+    await row.click();
+    const detail = page.getByTestId(name === "gmail" ? "gmail-detail" : "accounts-detail");
+    await expect(detail.getByRole("status")).toContainText("Unlock your computer’s secure storage");
+    await expect(detail).not.toContainText("Sign in again");
+    await expect(detail).toContainText(email);
+    await detail.screenshot({ path: testInfo.outputPath(`${name}-locked.png`) });
+    const disconnect = detail.getByRole("button", { name: "Disconnect" });
+    await disconnect.click();
+    await expect(page.getByRole("alertdialog")).toContainText(email);
+    await page.getByTestId("confirm-cancel").click();
+    expect(removed).toBe(false);
+    await disconnect.click();
+    await page.getByTestId("confirm-accept").click();
+    await expect(page.getByTestId("available-connect")).toBeVisible();
+    expect(removed).toBe(true);
+  });
+}
+
+test("retrying a locked Gmail account restores its controls without signing in again", async ({ page }, testInfo) => {
+  let locked = true;
+  await page.route("**/v1/connectors", (route) => route.fulfill({ json: { connectors: [{
+    ...common, name: "gmail", title: "Gmail", logo: "gmail", connected: true, enabled: true,
+    accounts: [
+      { email: "work@example.org", default: true },
+      { email: "study@example.org", default: false, needs_reauth: locked, vault_locked: locked },
+    ],
+  }] } }));
+  await openConnectors(page);
+  const row = page.getByTestId("connector-gmail");
+  await expect(row).toContainText("Some accounts locked");
+  await row.click();
+  const study = page.getByTestId("gmail-account-study@example.org");
+  await expect(study).toContainText("Locked");
+  await expect(study).not.toContainText("Sign in again");
+  await expect(study).not.toContainText("Make default");
+  await expect(page.getByTestId("gmail-account-work@example.org")).toContainText("Default");
+  await page.getByTestId("gmail-detail").screenshot({ path: testInfo.outputPath("gmail-partly-locked.png") });
+  locked = false;
+  await page.getByTestId("gmail-detail").getByRole("button", { name: "Refresh" }).click();
+  await expect(study).toContainText("Make default", { timeout: 3000 });
+  await expect(page.getByTestId("gmail-detail")).not.toContainText("Unlock");
+});
+
+test("a locked legacy Drive profile without an account ID only offers retry", async ({ page }) => {
+  await page.route("**/v1/connectors", (route) => route.fulfill({ json: { connectors: [{
+    ...common, name: "google_drive", title: "Google Drive", logo: "google_drive",
+    vault_locked: true, accounts: [],
+  }] } }));
+  await openConnectors(page);
+  await page.getByTestId("connector-google_drive").click();
+  const detail = page.getByTestId("accounts-detail");
+  await expect(detail.getByRole("button")).toHaveText("Refresh");
+  await expect(detail).toContainText("Unlock your computer’s secure storage");
+});
+
 test("Slack connects in the browser and offers sending without listener controls", async ({ page }) => {
   let connected = false;
   await page.route("**/v1/connectors", (route) => route.fulfill({ json: { connectors: [{
@@ -97,7 +173,7 @@ test("Gmail lets a mailbox renew access after a denied attempt without changing 
   await expect(page.getByTestId("gmail-account-work@example.org")).toContainText("Default");
 });
 
-test("Drive waits for each new browser sign-in even when the first account is connected", async ({ page }) => {
+test("Drive waits for each new browser sign-in even when the first account is connected", async ({ page }, testInfo) => {
   let count = 0;
   let attempts = 0;
   await page.route("**/v1/connectors", (route) => route.fulfill({ json: { connectors: [{
@@ -124,6 +200,8 @@ test("Drive waits for each new browser sign-in even when the first account is co
   await page.getByTestId("available-connect").click();
   const modal = page.getByTestId("add-connection-modal");
   await expect(modal.locator("input")).toHaveCount(0);
+  await expect(modal.getByTestId("browser-sign-in")).toHaveAccessibleDescription(/read-only.*cloud model.*Local chat/);
+  await modal.getByRole("dialog").screenshot({ path: testInfo.outputPath("drive-sign-in.png") });
   await modal.getByRole("button", { name: "Sign in with Google" }).click();
   await expect(page.getByTestId("account-work@example.org")).toBeVisible();
   await page.getByTestId("add-account-btn").click();

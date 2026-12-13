@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { type Connector, type SlackStatus } from "../../api";
 import { ConnectorBadge } from "../../connectors/ConnectorIcon";
+import { useT } from "../../i18n";
 import { AddConnectionModal } from "./AddConnectionModal";
 import { CHIP_OK, CHIP_OFF, CHIP_WARN, GRP, GRP_H, FOOT, PILL_QUIET, ROW } from "./ui";
 import { Icon } from "../Icon";
@@ -22,14 +23,15 @@ export function ConnectorsList({
   onOpen: (name: string) => void;
   onChanged: () => void;
 }) {
+  const t = useT();
   const [filter, setFilter] = useState("");
   const [showAll, setShowAll] = useState(false);
   const [connecting, setConnecting] = useState<string | null>(null);
 
   const q = filter.trim().toLowerCase();
   const match = (c: Connector) => !q || c.title.toLowerCase().includes(q) || c.name.includes(q);
-  const connected = connectors.filter((c) => c.connected && match(c));
-  const available = connectors.filter((c) => !c.connected && c.available && match(c));
+  const saved = connectors.filter((c) => (c.connected || c.vault_locked) && match(c));
+  const available = connectors.filter((c) => !c.connected && !c.vault_locked && c.available && match(c));
   const shown = showAll || q ? available : available.slice(0, AVAILABLE_FOLD);
   const connectingC = connecting ? connectors.find((c) => c.name === connecting) : null;
 
@@ -46,11 +48,13 @@ export function ConnectorsList({
 
       {/* No cloud strip here anymore (§26): the sidebar's account row is the permanent
           sign-in home, and the connect modals keep their inline sign-in panes. */}
-      {connected.length > 0 && (
+      {saved.length > 0 && (
         <>
-          <div className={GRP_H + " !mt-0"}>Connected · {connected.length}</div>
+          <div className={GRP_H + " !mt-0"}>
+            {saved.some((c) => c.vault_locked) ? t("Saved connections") : t("Connected")} ({saved.length})
+          </div>
           <div className={GRP}>
-            {connected.map((c) => (
+            {saved.map((c) => (
               <button
                 key={c.name}
                 data-testid={`connector-${c.name}`}
@@ -62,7 +66,9 @@ export function ConnectorsList({
                   <span className="font-medium text-[13.5px]">{c.title}</span>
                   <span className="block text-[12px] text-muted">{statusLine(c)}</span>
                 </span>
-                {healthChip(c, slack)}
+                {c.vault_locked || c.accounts?.some((a) => a.vault_locked)
+                  ? <span className={CHIP_WARN}>{t(c.vault_locked ? "Storage locked" : "Some accounts locked")}</span>
+                  : healthChip(c, slack)}
                 <span className="text-faint text-[15px] shrink-0">›</span>
               </button>
             ))}
@@ -134,7 +140,7 @@ function statusLine(c: Connector): string {
   if ((c.accounts?.length ?? 0) > 1) return `${c.accounts!.length} accounts`;
   if ((c.portals?.length ?? 0) > 1) return `${c.portals!.length} portals`;
   if (c.auth === "none") return "Built in";
-  return c.account || "Connected";
+  return c.account || (c.vault_locked ? "" : "Connected");
 }
 
 function healthChip(c: Connector, slack: SlackStatus | null) {

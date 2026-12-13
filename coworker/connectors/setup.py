@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..google_grants import VaultUnavailable
 from ..secrets import SecretStore
 from .browser_oauth import provider_for
 from .catalog_copy import about_for, access_for
@@ -200,6 +201,10 @@ def connector_list(secrets: SecretStore) -> list[dict[str, Any]]:
             default_row = next((r for r in rows if r["account_id"] == default_id), None)
             entry["account"] = (default_row or {}).get("name") or None
             entry["managed_profile"] = bool((default_row or {}).get("managed"))
+        if d.name in {"gmail", "google_drive"}:
+            rows = entry.get("accounts", [])
+            if profile.get("vault_locked") or (rows and all(r.get("vault_locked") for r in rows)):
+                entry.update(vault_locked=True, connected=False, enabled=False)
         if d.name == "hubspot":
             # Multi-portal: each `hubspot:portal:*` profile is one portal; the
             # :default profile is the default pointer + hidden-fields policy.
@@ -245,6 +250,7 @@ def _gmail_account_list(secrets: SecretStore) -> list[dict[str, Any]]:
                 "default": email == default,
                 "managed": bool(profile.get("managed")),
                 "mode": "browser" if profile.get("mode") == "browser" else "",
+                **({"vault_locked": True} if profile.get("vault_locked") else {}),
                 "scopes": profile.get("scope") or "",
                 # Expired with no way to renew silently → the GUI offers Reauthorize.
                 "needs_reauth": bool(
@@ -386,14 +392,20 @@ def connect_connector(
         from . import gmail_accounts
 
         profile.setdefault("account", "default")
-        return gmail_accounts.managed_connect_account(secrets, profile)
+        try:
+            return gmail_accounts.managed_connect_account(secrets, profile)
+        except VaultUnavailable as exc:
+            return {"ok": False, "error": str(exc)}
     if d.account_field:
         # Account-patterned connector: connecting ADDS an account (a second
         # submit with different creds is a second account, not an overwrite).
         from . import accounts as _accounts
 
         account_id = _accounts.derive_account_id(d, profile)
-        result = _accounts.add_account(secrets, name, account_id, profile)
+        try:
+            result = _accounts.add_account(secrets, name, account_id, profile)
+        except VaultUnavailable as exc:
+            return {"ok": False, "error": str(exc)}
         if not result.get("ok"):
             return result
         if name == "notion":

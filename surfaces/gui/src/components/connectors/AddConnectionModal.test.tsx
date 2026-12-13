@@ -54,6 +54,33 @@ it("describes Gmail access in the selected language without showing Drive or Sla
   expect(screen.getByTestId("browser-sign-in").textContent).toBe("Se connecter avec Google");
 });
 
+it.each([
+  ["en", "cloud model", "sign-in tokens", "Privacy policy"],
+  ["zh", "云端模型", "登录令牌", "隐私政策"],
+  ["no", "modell i skyen", "tilgangstokenene", "Personvernerklæring"],
+  ["fr", "modèle dans le cloud", "jetons d’accès", "Politique de confidentialité"],
+] as const)("explains Google data sharing and retention before sign-in in %s", (lang, provider, tokens, policy) => {
+  setLang(lang);
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const open = vi.fn();
+  vi.stubGlobal("open", open);
+  for (const [name, title] of [["google_drive", "Google Drive"], ["gmail", "Gmail"]]) {
+    const c = { ...slack, name, title, logo: name };
+    const { unmount } = render(<AddConnectionModal c={c} onChanged={vi.fn()} onClose={vi.fn()} />);
+    const button = screen.getByTestId("browser-sign-in");
+    const disclosure = document.getElementById(button.getAttribute("aria-describedby")!)!;
+    expect(disclosure.textContent).toContain(provider);
+    expect(disclosure.textContent).toContain("QualiTaTi");
+    expect(disclosure.textContent).toContain(tokens);
+    expect(disclosure.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: policy }));
+    expect(open).toHaveBeenCalledWith("https://qualitati.com/privacy-policy#mimiwork-google", "_blank", "noopener,noreferrer");
+    expect(fetch).not.toHaveBeenCalled();
+    unmount();
+  }
+});
+
 it("cancels the correct Slack attempt even if the user switches panes before launch finishes", async () => {
   let finish!: (value: Response) => void;
   const pending = new Promise<Response>((resolve) => { finish = resolve; });
@@ -61,6 +88,7 @@ it("cancels the correct Slack attempt even if the user switches panes before lau
   vi.stubGlobal("fetch", fetch);
   const onChanged = vi.fn();
   render(<AddConnectionModal c={slack} onChanged={onChanged} onClose={vi.fn()} />);
+  expect(screen.queryByText("Privacy policy")).toBeNull();
   fireEvent.click(screen.getByText("Sign in with Slack"));
   fireEvent.click(screen.getByTestId("modal-pane-manual"));
   finish({ ok: true, json: async () => ({ ok: true, flow_id: "abc" }) } as Response);

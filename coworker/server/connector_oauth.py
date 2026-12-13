@@ -19,6 +19,7 @@ from aiohttp import web
 from ..connectors import accounts, gmail_accounts
 from ..connectors.browser_oauth import SignInError, provider_for
 from ..connectors.descriptors import get_descriptor
+from ..google_grants import VaultUnavailable
 from ..secrets import SecretStore
 
 _SLACK_PORT = 43851
@@ -168,7 +169,7 @@ class ConnectorSignIns:
             flow.status = "connected"
         except asyncio.TimeoutError:
             flow.status, flow.error = "failed", "Sign-in timed out. Please try again."
-        except SignInError as exc:
+        except (SignInError, VaultUnavailable) as exc:
             flow.status, flow.error = "failed", str(exc)
         except Exception:
             # Network and parsing exceptions can include tokens or authorization codes.

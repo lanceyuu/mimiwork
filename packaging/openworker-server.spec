@@ -68,7 +68,11 @@ driver = os.path.join(os.path.dirname(find_spec("playwright").origin), "driver")
 binaries += [(os.path.join(driver, "node.exe" if IS_WINDOWS else "node"), "playwright/driver")]
 hiddenimports += ["playwright.async_api", "PIL.ImageGrab"]
 if sys.platform == "darwin":
-    hiddenimports += ["AppKit", "Quartz"]
+    # PyInstaller only warns about missing hidden imports. An older local
+    # build environment would otherwise ship unusable Google connections.
+    if find_spec("Security") is None:
+        raise RuntimeError("Install pyobjc-framework-Security in the build environment.")
+    hiddenimports += ["AppKit", "Quartz", "Security"]
 
 for pkg in ("coworker", "aisuite", "mcp", "ddgs", "croniter", "docstring_parser"):
     hiddenimports += collect_submodules(pkg)

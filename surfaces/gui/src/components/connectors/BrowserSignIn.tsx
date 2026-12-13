@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   cancelBrowserConnect,
   getBrowserConnect,
@@ -6,6 +6,7 @@ import {
   type Connector,
 } from "../../api";
 import { useT } from "../../i18n";
+import { openExternal } from "../../tauri";
 import { PILL_ACCENT } from "./ui";
 
 export function BrowserSignIn({ c, canUseManual, onConnected }: {
@@ -15,6 +16,7 @@ export function BrowserSignIn({ c, canUseManual, onConnected }: {
 }) {
   const t = useT();
   const slack = c.name === "slack";
+  const disclosureId = useId();
   const [history, setHistory] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState("");
@@ -72,19 +74,34 @@ export function BrowserSignIn({ c, canUseManual, onConnected }: {
   }
   return (
     <div className="px-5 py-4 space-y-3">
-      <p className="text-[13px] text-muted leading-relaxed">
-        {slack
-          ? t("MimiWork can find channels and send messages and files as you.")
-          : c.name === "gmail"
-            ? t("MimiWork can search and read your Gmail, save drafts and send messages with your approval.")
-            : t("MimiWork can search and read your Google Drive files. Your files stay unchanged.")}
-      </p>
+      {slack ? (
+        <p className="text-[13px] text-muted leading-relaxed">
+          {t("MimiWork can find channels and send messages and files as you.")}
+        </p>
+      ) : (
+        <div className="space-y-2 text-[13px] leading-relaxed">
+          <div id={disclosureId} className="space-y-2 text-muted">
+            <p className="text-ink">
+              {c.name === "gmail"
+                ? t("MimiWork agents can search and read your Gmail to summarize messages and prepare replies. Your permission settings control whether they ask before saving drafts or sending email.")
+                : t("MimiWork agents can search, download and read your Google Drive files to summarize documents or draft replies. Drive access is read-only.")}
+            </p>
+            <p>{t("If you use a cloud model, MimiWork may send relevant content to its provider directly or through QualiTaTi to complete your task.")}</p>
+            <p>{t("Disconnecting removes the sign-in tokens stored on this device. Local chat and activity history may still contain excerpts.")}</p>
+          </div>
+          <button type="button" className="text-accent hover:underline"
+            onClick={() => openExternal("https://qualitati.com/privacy-policy#mimiwork-google")}>
+            {t("Privacy policy")}
+          </button>
+        </div>
+      )}
       {slack && <label className="flex items-start gap-2 text-[12px]">
         <input type="checkbox" checked={history} disabled={waiting} onChange={(e) => setHistory(e.target.checked)} />
         {t("Allow reading public and private channel history for Mail. You choose which messages to use.")}
       </label>}
       <button
         className={PILL_ACCENT + " w-full !py-2"}
+        aria-describedby={slack ? undefined : disclosureId}
         onClick={signIn}
         disabled={waiting}
         data-testid="browser-sign-in"

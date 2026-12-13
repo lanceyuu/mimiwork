@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from ..google_grants import UNLOCK_MESSAGE
 from ..secrets import SecretStore
 from .descriptors import ConnectorDescriptor, get_descriptor
 
@@ -126,6 +127,9 @@ def add_account(
     account_id = _norm(account_id)
     if not account_id:
         return {"ok": False, "error": "account id missing"}
+    if connector == "google_drive":
+        secrets.put_google_account(connector, account_id, profile)
+        return {"ok": True, "account": account_id}
     secrets.put(prefix(connector) + account_id, profile)
     pointer = secrets.get(default_key(connector)) or {}
     pointer.setdefault("default_account", account_id)
@@ -139,9 +143,12 @@ def set_default(
     secrets: SecretStore, connector: str, account_id: str
 ) -> dict[str, Any]:
     account_id = _norm(account_id)
-    if not secrets.get(prefix(connector) + account_id):
+    profile = secrets.get(prefix(connector) + account_id)
+    if not profile:
         return {"ok": False, "error": "account not connected"}
     pointer = secrets.get(default_key(connector)) or {}
+    if connector == "google_drive" and (profile.get("vault_locked") or pointer.get("vault_locked")):
+        return {"ok": False, "error": UNLOCK_MESSAGE}
     pointer["default_account"] = account_id
     pointer.setdefault("type", "token")
     pointer.setdefault("enabled", True)
@@ -157,6 +164,8 @@ def disconnect_account(
     account_id = _norm(account_id)
     if not secrets.get(prefix(connector) + account_id):
         return {"ok": False, "error": "account not connected"}
+    if connector == "google_drive" and (secrets.get(default_key(connector)) or {}).get("vault_locked"):
+        return {"ok": False, "error": UNLOCK_MESSAGE}
     secrets.delete(prefix(connector) + account_id)
     remaining = [a for a, _ in list_accounts(secrets, connector)]
     if remaining:
@@ -179,6 +188,11 @@ def account_rows(secrets: SecretStore, connector: str) -> list[dict[str, Any]]:
             "name": str(profile.get("account") or account_id),
             "default": account_id == default,
             "managed": bool(profile.get("managed")),
+            **(
+                {"vault_locked": True}
+                if connector == "google_drive" and profile.get("vault_locked")
+                else {}
+            ),
         }
         for account_id, profile in list_accounts(secrets, connector)
     ]

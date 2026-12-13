@@ -13,10 +13,13 @@ records locally. Outputs are saved in a conversation workspace or a folder you
 choose. You can grant additional folders read-only or read-write access. The
 interface connects to a backend running on your computer.
 
-Provider keys and connection tokens are held in a local credential file protected
-using operating-system file permissions. This file is not an encrypted vault.
-Your device's security and any backup or folder-sync services you use also affect
-these local copies.
+Operating-system file permissions protect the local credential file. This
+version also encrypts the Google Drive and Gmail access and refresh tokens
+it saves, using your operating system's secure storage. It upgrades older Google
+tokens when it reads them and can access secure storage. This protection applies
+to the tokens. Account names, earlier backups, manually supplied environment
+values, other provider credentials, chats and saved files rely on separate
+protections. Check your device, backup and folder-sync settings.
 
 ## When information leaves your computer
 
@@ -50,19 +53,25 @@ You choose each connection separately. MimiWork opens the provider's sign-in
 page in your browser. The desktop app uses a temporary local callback and
 stores the resulting tokens in its local credential file.
 
-- Google Drive allows MimiWork to search and read files.
-- Gmail allows MimiWork to search and read email and, with your approval,
-  save drafts and send messages. You can connect multiple mailboxes. The
+- Google Drive allows MimiWork to search, download and read files. Access is read-only.
+- Gmail allows MimiWork to search and read email, save drafts and send messages.
+  Your permission settings control whether agents ask before saving or sending.
+  You can connect multiple mailboxes. The
   separate Mail inbox uses the email account you set up through IMAP.
 - Slack allows channel lookup and approved messages and file uploads as you.
   You can opt in to reading public and private channel history for Mail.
 
-When you ask MimiWork to use connected content, relevant excerpts or tool
-results can go to the model you select. This includes Slack messages and
-Drive excerpts you select for a reply. Disconnect an account in Connectors to
-remove its local credentials. You can also revoke access in the provider's
-account settings. Copies already saved in conversations, drafts or exported
-files remain until you remove them.
+MimiWork uses your Google email address to identify the connected account.
+When you ask MimiWork to use connected content, relevant search results,
+messages and file contents can go to your selected model provider, directly
+or through QualiTaTi. Review the [Google data notice](https://qualitati.com/privacy-policy#mimiwork-google)
+for how Google’s Limited Use rules apply to this information.
+
+Disconnect an account in Connectors to remove its local credentials. You can
+also revoke access in the provider's account settings, including
+[Google account connections](https://myaccount.google.com/connections).
+Local chats and activity previews may contain excerpts. Saved chats, drafts
+and exported files remain until you remove them where they are stored.
 
 ## Browser and computer use
 

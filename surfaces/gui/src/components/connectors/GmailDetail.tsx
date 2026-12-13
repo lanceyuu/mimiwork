@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AddConnectionModal } from "./AddConnectionModal";
+import { LockedAccount, LockedStorageNotice } from "./LockedAccount";
 import {
   disconnectGmailAccount,
   setGmailDefaultAccount,
@@ -27,7 +28,9 @@ export function GmailDetail({ c, slack: _slack, onChanged }: DetailProps) {
         <div className="min-w-0 flex-1">
           <h2 className="text-[20px] font-semibold tracking-tight leading-tight">Gmail</h2>
           <div className="text-[12.5px] text-muted flex items-center gap-1.5">
-            {c.connected ? (
+            {c.vault_locked || accounts.some((a) => a.vault_locked) ? (
+              <LockedStorageNotice c={c} onRetry={onChanged} />
+            ) : c.connected ? (
               <>
                 <span className="w-2 h-2 rounded-full bg-ok" />
                 <span data-testid="gmail-status">
@@ -39,20 +42,22 @@ export function GmailDetail({ c, slack: _slack, onChanged }: DetailProps) {
             )}
           </div>
         </div>
-        <button
+        {!c.vault_locked && <button
           className={PILL_ACCENT}
           data-testid="add-account-btn"
           onClick={() => setConnecting({})}
         >
           ＋ Add account
-        </button>
+        </button>}
       </div>
 
       {accounts.length > 0 && (
         <>
           <div className={GRP_H + " !mt-0"}>Accounts</div>
           <div className={GRP} data-testid="gmail-accounts">
-            {accounts.map((a) => (
+            {accounts.map((a) => c.vault_locked || a.vault_locked ? (
+              <LockedAccount key={a.email} connector={c.name} address={a.email} isDefault={a.default} onChanged={onChanged} />
+            ) : (
               <AccountRow
                 key={a.email}
                 a={a}
@@ -64,7 +69,7 @@ export function GmailDetail({ c, slack: _slack, onChanged }: DetailProps) {
         </>
       )}
 
-      <FiltersGroup c={c} onChanged={onChanged} />
+      {!c.vault_locked && <FiltersGroup c={c} onChanged={onChanged} />}
 
       {connecting && (
         <AddConnectionModal
@@ -77,11 +82,11 @@ export function GmailDetail({ c, slack: _slack, onChanged }: DetailProps) {
         />
       )}
 
-      <ToolsDisclosure c={c} onChanged={onChanged} />
-      <div className={FOOT + " mt-2"}>
+      {!c.vault_locked && <ToolsDisclosure c={c} onChanged={onChanged} />}
+      {!c.vault_locked && <div className={FOOT + " mt-2"}>
         Filters are enforced on this computer, before an agent sees results. Hidden counts show
         on the tool card and in Activity — never the content.
-      </div>
+      </div>}
     </div>
   );
 }

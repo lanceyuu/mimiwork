@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from ..google_grants import UNLOCK_MESSAGE
 from ..secrets import SecretStore
 
 PREFIX = "gmail:account:"
@@ -36,11 +37,6 @@ def migrate_legacy_default(secrets: SecretStore) -> None:
     if not default.get("access_token"):
         return
     email = _norm(default.get("account")) or "default"
-    account = {
-        k: v for k, v in default.items() if k not in ("default_account", "filters")
-    }
-    account.setdefault("account", email)
-    secrets.put(PREFIX + email, account)
     pointer: dict[str, Any] = {
         "type": "oauth",
         "enabled": bool(default.get("enabled", True)),
@@ -48,7 +44,7 @@ def migrate_legacy_default(secrets: SecretStore) -> None:
     }
     if default.get("filters"):
         pointer["filters"] = default["filters"]
-    secrets.put(DEFAULT_KEY, pointer)
+    secrets.migrate_account(DEFAULT_KEY, default, PREFIX + email, email, pointer)
 
 
 def list_accounts(secrets: SecretStore) -> list[tuple[str, dict[str, Any]]]:
@@ -93,20 +89,18 @@ def managed_connect_account(
     email = _norm(profile.get("account"))
     if not email:
         return {"ok": False, "error": "google account email missing from callback"}
-    secrets.put(PREFIX + email, profile)
-    pointer = secrets.get(DEFAULT_KEY) or {}
-    pointer.setdefault("default_account", email)
-    pointer["type"] = "oauth"
-    pointer.setdefault("enabled", True)
-    secrets.put(DEFAULT_KEY, pointer)
+    secrets.put_google_account("gmail", email, profile)
     return {"ok": True, "account": email}
 
 
 def set_default(secrets: SecretStore, email: str) -> dict[str, Any]:
     email = _norm(email)
-    if not secrets.get(PREFIX + email):
+    profile = secrets.get(PREFIX + email)
+    if not profile:
         return {"ok": False, "error": "account not connected"}
     pointer = secrets.get(DEFAULT_KEY) or {}
+    if profile.get("vault_locked") or pointer.get("vault_locked"):
+        return {"ok": False, "error": UNLOCK_MESSAGE}
     pointer["default_account"] = email
     pointer.setdefault("type", "oauth")
     pointer.setdefault("enabled", True)
@@ -121,6 +115,8 @@ def disconnect_account(secrets: SecretStore, email: str) -> dict[str, Any]:
     email = _norm(email)
     if not secrets.get(PREFIX + email):
         return {"ok": False, "error": "account not connected"}
+    if (secrets.get(DEFAULT_KEY) or {}).get("vault_locked"):
+        return {"ok": False, "error": UNLOCK_MESSAGE}
     secrets.delete(PREFIX + email)
     remaining = [e for e, _ in list_accounts(secrets)]
     pointer = secrets.get(DEFAULT_KEY) or {}
@@ -162,6 +158,8 @@ def set_filters(
     if labels is not None:
         current["labels"] = sorted({str(l).strip() for l in labels if str(l).strip()})
     pointer = secrets.get(DEFAULT_KEY) or {}
+    if pointer.get("vault_locked"):
+        return {"ok": False, "error": UNLOCK_MESSAGE}
     pointer["filters"] = current
     pointer.setdefault("type", "oauth")
     pointer.setdefault("enabled", True)

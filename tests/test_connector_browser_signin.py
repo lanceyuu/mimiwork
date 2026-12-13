@@ -270,3 +270,39 @@ def test_a_local_google_registration_does_not_inherit_the_packaged_clients_secre
     }
     (tmp_path / ".env").write_text("MIMIWORK_GOOGLE_CLIENT_ID=custom\n")
     assert drive_oauth.client_config(store) == {"client_id": "custom"}
+
+
+@pytest.mark.parametrize("path", [_DRIVE, _GMAIL])
+async def test_browser_reconnect_cannot_replace_a_locked_account(desktop, path, monkeypatch):
+    from coworker import google_grants
+
+    manager, api, opened = desktop
+    name = path.split("/")[-2]
+    email = "original@example.org"
+    manager.secrets.put_google_account(name, email, {"access_token": "old-private"})
+    if name == "gmail":
+        gmail_accounts.set_filters(manager.secrets, senders=["@hidden.example"])
+    before = manager.secrets.path.read_bytes()
+    # The vault can generate keys but no longer has the one used to seal the
+    # original account. Reconnecting must preserve the recoverable grant.
+    with monkeypatch.context() as patch:
+        patch.setattr(google_grants, "_key", lambda create: b"z" * 32)
+        patch.setattr(
+            browser_oauth.provider_for(name),
+            "exchange",
+            lambda *args: {"account": email, "access_token": "new-private"},
+        )
+        status, params = await _start(api, opened, path)
+        async with httpx.AsyncClient(trust_env=False) as browser:
+            response = await browser.get(
+                params["redirect_uri"], params={"state": params["state"], "code": "private-code"}
+            )
+        poll = (await api.get(status)).json()
+        assert response.status_code == 400
+        assert poll["status"] == "failed"
+        assert poll["error"] == "Unlock your computer’s secure storage and try again."
+        assert "secure storage" in response.text and "private-code" not in response.text
+        assert manager.secrets.path.read_bytes() == before
+    assert manager.secrets.get(f"{name}:account:{email}")["access_token"] == "old-private"
+    if name == "gmail":
+        assert gmail_accounts.get_filters(manager.secrets)["senders"] == ["@hidden.example"]
