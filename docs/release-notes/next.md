@@ -1,13 +1,7 @@
-MimiWork can now choose a model for your message, work in a browser and help with a window you share. It’s also easier to check an agent’s work, schedule a task and review an email.
+New Mimi chats start in **Auto**. Each day you get **5 free Wolf tasks** and **3 free Werewolf tasks**. The model picker shows how many you have left. Existing chats keep your choice.
 
-- **Agents.** Start from an example, search saved agents and reopen a run to see each step. If one agent fails, you can still read the others’ results. Ask for changes, approve a draft or stop a review.
-- **Automations.** Preview the day and time before saving. Keep a custom schedule when you rename a task or edit its instructions. Folder cleanup asks you to choose the folder first.
-- **Mail.** Rewrite a reply you’ve already started. Review recipients, the subject, the message and the quoted original before sending. If the saved draft changes, MimiWork asks you to review it again.
-- **Apps.** Search templates and saved apps. Rename an app without losing your work, or copy it to start with a clean history.
-- **Chat.** Changing conversations while messages load keeps each chat’s messages and approvals together.
-
-- **Try Werewolf free once a week.** Choose Werewolf or let Mimi Auto use it for a complex task. One text and tools task covers up to 12 model calls in 60 minutes, within an estimated US$1 model budget. The allowance resets Monday at 00:00 UTC. When a step falls outside the allowance, Mimi can continue on Hound within the daily limit. Subsequent paid Werewolf requests use credits.
-- **Control spending in Mimi Auto.** Auto asks for permission to use paid models for each message. If credits run out, it retries the unfinished step on a free model and keeps completed work.
-- **Use a website or a desktop app.** In Cowork, open **+**, then **Browser and computer**. Each chat gets its own temporary browser. Closing it cancels pending actions. On Mac and Windows you can share a single window and review each screenshot and action.
-- **Check the work.** Mimi can recalculate supported spreadsheet formulas, preserve PowerPoint originals, read evidence in Office tables and flag unsupported citations or missing files before finishing.
-- **Follow the new walkthrough.** The tutorial includes screenshots and practice files. Interview research also keeps participant responses separate from supervision messages.
+- **See what a chat costs.** The free allowances reset at midnight UTC. Each eligible text and local tools task covers up to 12 model calls, 60 minutes and an estimated US$1 in model costs, ending at the daily reset. MimiWork asks before spending credits on a chat message. Check Activity for the final cost.
+- **Work across mailboxes.** Add multiple email accounts, view them together and check the sending address, recipients and attachments before sending. Give Mimi your decisions on individual points and it will turn them into one reply in your writing style.
+- **Connect Slack and Google Drive.** With a registered desktop client, you can sign in through your browser. This release requires [one-time setup for each service](https://github.com/lanceyuu/mimiwork/blob/v0.6.55/docs/connector-sign-in.md). Manual setup remains available. Choose which Drive excerpts or Slack messages to share with the writing model.
+- **Compare agent patterns.** Larger diagrams make the steps easier to see. Open a pattern for a closer look. Coding agents and Settings → Models also have updated model choices.
+- **Review document changes.** Word and PowerPoint reviews link comments to the text that changed and keep unresolved feedback visible.

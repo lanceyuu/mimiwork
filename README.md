@@ -196,12 +196,12 @@ help me analyse interviews?" gets you a conversation.
 
 Open **Settings ▸ Models**. Two ways in:
 
-- **Sign in with QualiTaTi** — no keys; the Mimi models spend your existing credits. The
-  card shows the four tiers — **Mimi Puppy** (free, fastest), **Mimi Hound** (free, robust),
-  **Mimi Wolf** (powerful), **Mimi Werewolf** (frontier) — each with a **Test** button that makes a real call.
-  While you're here: pick your **model region** (*Default · US*, cheaper — or *Strict
-  GDPR · Paris*, data stays in Europe), and know that the **Activity** page shows
-  exactly what each call cost, from the server's own ledger.
+- **Sign in with QualiTaTi** to start new chats with **Mimi Auto**. The model picker shows
+  how many free tasks you have left. Each account gets **5 Wolf tasks** and **3 Werewolf tasks**
+  per day, resetting at midnight UTC. Each free chat task covers text and local tools for up to
+  12 model calls, 60 minutes and an estimated US$1 in model costs, ending at the daily reset.
+  MimiWork asks before using credits for a chat message. Check **Activity** for the final cost.
+  You can also choose Puppy or Hound and set your model region in **Settings → Models**.
 - **Paste your own key** — OpenAI, Anthropic, Gemini, Kimi, DeepSeek, Mistral and more,
   or fully local via Ollama. Switch anytime from the composer.
 </details>
