@@ -2,8 +2,21 @@
 // session's whole life (supersedes the 2026-07-04 lock that hid it after the first turn).
 // A mid-session switch drops a persisted info marker into the transcript, and later
 // messages ride the new model.
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
+
+type ModelMessage = {
+  model: string;
+  auto_credits?: boolean;
+  daily_day?: string;
+  daily_models?: string[];
+  weekly_week?: string;
+  weekly_models?: string[];
+};
+
+function sentMessages(page: Page) {
+  return (page as Page & { userMessages: ModelMessage[] }).userMessages;
+}
 
 test("mid-session model switch shows the marker and later turns use the new model", async ({
   page,
@@ -72,7 +85,7 @@ test("Mimi Auto sends one credit opt-in and returns to a fixed tier on request",
   await box.fill("Thanks");
   await box.press("Enter");
   await expect(page.getByText("Echo: Thanks", { exact: false }).first()).toBeVisible();
-  const sent = (page as unknown as { userMessages: {model: string; auto_credits?: boolean}[] }).userMessages;
+  const sent = sentMessages(page);
   expect(sent.map((m) => [m.model, m.auto_credits])).toEqual([
     [auto, true], [auto, undefined], [tiers[1], undefined],
   ]);
@@ -81,7 +94,7 @@ test("Mimi Auto sends one credit opt-in and returns to a fixed tier on request",
 test("a legacy Werewolf-only allowance works at zero credits and the next message stays free on Auto", async ({ page }, testInfo) => {
   const tiers = ["puppy", "hound", "wolf", "werewolf"].map((name) => "qualitati:mimi-" + name);
   const auto = "qualitati:mimi-auto";
-  const sent = (page as unknown as { userMessages: {model: string; weekly_week?: string; auto_credits?: boolean}[] }).userMessages;
+  const sent = sentMessages(page);
   await page.route("**/v1/settings", (r) => r.fulfill({
     json: {
       model: "anthropic:claude-opus-4-8", models: ["anthropic:claude-opus-4-8", ...tiers],
@@ -116,18 +129,19 @@ test("a legacy Werewolf-only allowance works at zero credits and the next messag
   await box.fill("Continue");
   await box.press("Enter");
   await expect(page.getByText("Echo: Continue", { exact: false }).first()).toBeVisible();
-  expect(sent.map((m) => [m.weekly_week, m.auto_credits])).toEqual([
-    ["2026-12-07", undefined], [undefined, undefined],
+  expect(sent.map((m) => [m.weekly_week, m.weekly_models, m.auto_credits])).toEqual([
+    ["2026-12-07", ["mimi-werewolf"], undefined], [undefined, undefined, undefined],
   ]);
+  expect(sent.every((m) => !m.daily_day && !m.daily_models)).toBe(true);
   await page.locator(".composer .dd .pill").filter({ hasText: "Mimi Auto" }).click();
   await page.locator(".dd-item").filter({ hasText: "Mimi Werewolf" }).click();
   await expect(page.getByText("Mimi Werewolf uses account credits.").first()).toBeVisible();
 });
 
-test("Auto and manual selections show and send only the available weekly models", async ({ page }, testInfo) => {
+test("Auto and manual selections show and send only the available daily models", async ({ page }, testInfo) => {
   const tiers = ["puppy", "hound", "wolf", "werewolf"].map((name) => "qualitati:mimi-" + name);
   const auto = "qualitati:mimi-auto";
-  const sent = (page as unknown as { userMessages: {model: string; weekly_models?: string[]}[] }).userMessages;
+  const sent = sentMessages(page);
   await page.route("**/v1/settings", (r) => r.fulfill({
     json: {
       model: "anthropic:claude-opus-4-8", models: ["anthropic:claude-opus-4-8", ...tiers],
@@ -136,15 +150,15 @@ test("Auto and manual selections show and send only the available weekly models"
     },
   }));
   const limits = {
-    week: "2026-12-07", resets_at: "2026-12-14T00:00:00Z", max_calls: 12, max_minutes: 60, budget_usd: 1,
+    day: "2026-12-13", resets_at: "2026-12-14T00:00:00Z", max_calls: 12, max_minutes: 60, budget_usd: 1,
   };
   await page.route("**/v1/qualitati/status?site=global", (r) => r.fulfill({
     json: {
       ok: true, signed_in: true, profile: { credits: 320 },
       free_tier: {
         cap: 200, remaining: 50, resets_at: limits.resets_at,
-        wolf_weekly: { ...limits, limit: 5, remaining: sent.length >= 2 ? 4 : 5 },
-        werewolf_weekly: { ...limits, limit: 3, remaining: sent.length >= 3 ? 0 : 1 },
+        wolf_daily: { ...limits, limit: 5, remaining: sent.length >= 2 ? 4 : 5 },
+        werewolf_daily: { ...limits, limit: 3, remaining: sent.length >= 3 ? 0 : 1 },
       },
     },
   }));
@@ -161,32 +175,34 @@ test("Auto and manual selections show and send only the available weekly models"
     await expect(page.getByText("Echo: " + message, { exact: false }).first()).toBeVisible();
   };
   await choose("Mimi Auto");
-  await expect(page.getByText("Wolf 5/5 free this week", { exact: true })).toBeVisible();
-  await expect(page.getByText("Werewolf 1/3 free this week")).toBeVisible();
+  await expect(page.getByText("Wolf 5/5 free today", { exact: true })).toBeVisible();
+  await expect(page.getByText("Werewolf 1/3 free today")).toBeVisible();
   await expect(page.getByText("Account credits: 320")).toBeVisible();
   await send("Summarize my notes");
   await picker.click();
-  await expect(page.locator(".dd-item").filter({ hasText: "Mimi Wolf" })).toContainText("5/5 free this week");
-  await expect(page.locator(".dd-item").filter({ hasText: "Mimi Werewolf" })).toContainText("1/3 free this week");
+  await expect(page.locator(".dd-item").filter({ hasText: "Mimi Wolf" })).toContainText("5/5 free today");
+  await expect(page.locator(".dd-item").filter({ hasText: "Mimi Werewolf" })).toContainText("1/3 free today");
   await page.screenshot({path: testInfo.outputPath("model-allowances.png")});
   await page.setViewportSize({ width: 900, height: 740 });
-  const balances = page.locator(".dd-menu .dd-badge").filter({ hasText: /free this week/ });
+  const balances = page.locator(".dd-menu .dd-badge").filter({ hasText: /free today/ });
   await expect(balances).toHaveCount(2);
   for (const badge of await balances.all()) await expect(badge).toBeInViewport({ ratio: 1 });
   await page.screenshot({path: testInfo.outputPath("model-allowances-narrow.png")});
   await page.locator(".dd-item").filter({ hasText: "Mimi Wolf" }).click();
-  await expect(picker).toContainText("5/5 free this week");
+  await expect(picker).toContainText("5/5 free today");
   await send("Compare these accounts");
-  await expect(picker).toContainText("4/5 free this week");
+  await expect(picker).toContainText("4/5 free today");
   await choose("Mimi Werewolf");
-  await expect(picker).toContainText("1/3 free this week");
+  await expect(picker).toContainText("1/3 free today");
   await send("Cross-check the reports");
   await expect(picker).toContainText("0/3 free, uses credits");
+  await expect(page.getByText("Free tasks reset daily at 00:00 UTC.")).toBeVisible();
   await expect(picker.locator(".dd-badge")).toBeInViewport({ ratio: 1 });
   await page.screenshot({path: testInfo.outputPath("model-allowances-used.png")});
   await choose("Mimi Auto");
   await send("Continue with free models");
-  expect(sent.map((m) => [m.model, m.weekly_models])).toEqual([
+  expect(sent.every((m) => m.daily_day === limits.day && !m.weekly_week && !m.weekly_models)).toBe(true);
+  expect(sent.map((m) => [m.model, m.daily_models])).toEqual([
     [auto, ["mimi-wolf", "mimi-werewolf"]], [tiers[2], ["mimi-wolf"]],
     [tiers[3], ["mimi-werewolf"]], [auto, ["mimi-wolf"]],
   ]);
@@ -195,32 +211,32 @@ test("Auto and manual selections show and send only the available weekly models"
 test("a new Mimi chat starts on Auto and keeps a manual draft while its free count is unknown", async ({ page }, testInfo) => {
   const auto = "qualitati:mimi-auto";
   const tiers = ["puppy", "hound", "wolf", "werewolf"].map((name) => "qualitati:mimi-" + name);
-  const sent = (page as unknown as { userMessages: {model: string; weekly_models?: string[]}[] }).userMessages;
+  const sent = sentMessages(page);
   await page.route("**/v1/health", (r) => r.fulfill({ json: { status: "ok", default_workspace: null, model: auto } }));
   await page.route("**/v1/settings", (r) => r.fulfill({ json: {
     model: tiers[0], chat_model: auto, models: tiers, auto_models: { [auto]: tiers },
     model_ready: true, onboarded: true, model_labels: { [auto]: "Mimi Auto" },
   } }));
   const limits = {
-    week: "2026-12-07", resets_at: "2026-12-14T00:00:00Z", max_calls: 12, max_minutes: 60, budget_usd: 1,
+    day: "2026-12-13", resets_at: "2026-12-14T00:00:00Z", max_calls: 12, max_minutes: 60, budget_usd: 1,
   };
   let online = true;
   await page.route("**/v1/qualitati/status?site=global", (r) => r.fulfill({ json: {
     ok: true, signed_in: true, free_tier: online ? {
       cap: 200, remaining: 150, resets_at: limits.resets_at,
-      wolf_weekly: { ...limits, limit: 5, remaining: 5 },
-      werewolf_weekly: { ...limits, limit: 3, remaining: 3 },
+      wolf_daily: { ...limits, limit: 5, remaining: 5 },
+      werewolf_daily: { ...limits, limit: 3, remaining: 3 },
     } : null,
   } }));
   await page.goto("/");
   const picker = page.locator(".composer .dd .pill");
   await expect(picker).toContainText("Mimi Auto");
-  await expect(page.getByText("Werewolf 3/3 free this week")).toBeVisible();
+  await expect(page.getByText("Werewolf 3/3 free today")).toBeVisible();
   await picker.click();
   const menu = page.locator(".dd-menu.dd-with-badges");
-  await expect(menu).toContainText("5/5 free this week");
-  await expect(menu).toContainText("3/3 free this week");
-  await menu.screenshot({path: testInfo.outputPath("weekly-models.png")});
+  await expect(menu).toContainText("5/5 free today");
+  await expect(menu).toContainText("3/3 free today");
+  await menu.screenshot({path: testInfo.outputPath("daily-models.png")});
   online = false;
   await menu.locator(".dd-item").filter({hasText: "Mimi Wolf"}).click();
   await expect(picker).toContainText("Check allowance");
@@ -231,7 +247,8 @@ test("a new Mimi chat starts on Auto and keeps a manual draft while its free cou
   expect(sent).toHaveLength(0);
   online = true;
   await page.locator(".composer-wrap").getByRole("button", {name: "Retry", exact: true}).click();
-  await expect(picker).toContainText("5/5 free this week");
+  await expect(picker).toContainText("5/5 free today");
   await box.press("Enter");
-  await expect.poll(() => sent[0]?.weekly_models).toEqual(["mimi-wolf"]);
+  await expect.poll(() => sent[0]?.daily_models).toEqual(["mimi-wolf"]);
+  expect(sent[0]?.daily_day).toBe(limits.day);
 });

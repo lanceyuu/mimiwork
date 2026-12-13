@@ -3388,8 +3388,8 @@ class SessionManager:
                 cost = -int(entry.get("delta_credits") or 0)
             cost = max(0, int(cost or 0))
             source = str(entry.get("source") or "")
-            weekly = source == "mimiwork_weekly"
-            free = weekly or source.endswith("_free")
+            free_task = source in {"mimiwork_weekly", "mimiwork_daily"}
+            free = free_task or source.endswith("_free")
             spent += cost
             free_calls += 1 if free else 0
             rows.append(
@@ -3398,7 +3398,7 @@ class SessionManager:
                     "at": entry.get("created_at"),
                     "credits": cost,
                     "free": free,
-                    "model": (str(meta.get("alias") or "").removesuffix("-weekly") if weekly else "")
+                    "model": (str(meta.get("alias") or "").removesuffix("-weekly").removesuffix("-daily") if free_task else "")
                     or meta.get("model") or "",
                     "route": meta.get("route") or "",
                     "tokens_in": int(meta.get("tokens_in") or 0),

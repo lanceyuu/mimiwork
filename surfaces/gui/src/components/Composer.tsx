@@ -17,7 +17,7 @@ import {
 } from "../api";
 import { formatTokens, totalTokens } from "../usage";
 import { formatSaved, worthShowing, type TimeSaved } from "../timesaved";
-import { weeklyAllowance, weeklyLabel } from "../mimiAllowance";
+import { allowanceLabel, resetLabel, taskAllowance } from "../mimiAllowance";
 import { Dropdown, type Option } from "./Dropdown";
 import { Icon } from "./Icon";
 import { Toggle } from "./Toggle";
@@ -144,7 +144,7 @@ interface Props {
   onForceStop?: () => void;
   onModeChange: (mode: string) => void;
   onModelChange: (model: string) => void;
-  // Puppy and Hound share a daily limit. The weekly task counts belong to this site.
+  // Puppy and Hound share a daily limit. The task counts belong to this site.
   accountCredits?: number | null;
   freeTier?: QualitatiStatus["free_tier"];
   onRefreshAllowance?: () => void;
@@ -572,13 +572,16 @@ function SessionComposer(props: Props) {
 
   const needsModel = props.modelReady === false;
   const autoChoices = props.autoModels?.[props.model];
-  const manualWeekly = /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(props.model);
-  const weekly = weeklyAllowance(props.model, props.freeTier);
-  const autoWeekly = autoChoices?.filter((id) => weeklyAllowance(id, props.freeTier));
+  const manualTaskModel = /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(props.model);
+  const pool = taskAllowance(props.model, props.freeTier);
+  const autoPools = autoChoices?.flatMap((id) => {
+    const offer = taskAllowance(id, props.freeTier);
+    return offer ? [{ id, offer }] : [];
+  });
   const offersPaid = autoChoices?.some((id) => /:mimi-(wolf|werewolf)$/.test(id));
-  // Without a catalogue, a manual weekly selection would become an ordinary
+  // Without a catalogue, a manual selection would become an ordinary
   // paid request. Leave the draft intact until we know which label applies.
-  const waitForAllowance = manualWeekly && !props.freeTier && !props.running && !needsModel;
+  const waitForAllowance = manualTaskModel && !props.freeTier && !props.running && !needsModel;
   // This checkbox belongs to one send. Keep it out of saved drafts, and
   // consume it synchronously so even a second Enter cannot reuse consent.
   const creditPermission = useRef<HTMLInputElement | null>(null);
@@ -848,10 +851,10 @@ function SessionComposer(props: Props) {
         description: tier && tier.remaining > 0 ? `${tier.remaining} ${t("free requests left today")}, ${shared}` : undefined,
       };
     }
-    const allowance = weeklyAllowance(m, tier);
+    const allowance = taskAllowance(m, tier);
     return {
       value: m, label,
-      badge: { text: weeklyLabel(m, tier, t), tone: !tier ? undefined : allowance?.remaining ? "free" : "paid" },
+      badge: { text: allowanceLabel(m, tier, t), tone: !tier ? undefined : allowance?.remaining ? "free" : "paid" },
       description: name === "wolf" ? t("Detailed analysis") : t("Complex tasks with several steps"),
     };
   });
@@ -1192,7 +1195,7 @@ function SessionComposer(props: Props) {
           )}
         </div>
       </div>
-      {(manualWeekly || offersPaid) && !props.running && !needsModel && props.connected && (
+      {(manualTaskModel || offersPaid) && !props.running && !needsModel && props.connected && (
         <div className="max-w-3xl mx-auto flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pt-2 text-[12px] text-muted">
           {waitForAllowance && (
             <span role="status">
@@ -1202,21 +1205,21 @@ function SessionComposer(props: Props) {
               </button>
             </span>
           )}
-          {weekly && weekly.remaining > 0 && (
-            <span>
+          {pool && pool.remaining > 0 && (
+            <span title={resetLabel(pool, t)}>
               {t("Text and tools only. Hound can continue within the daily allowance.")}{" "}
               {t("Up to {calls} model calls in {minutes} min. Cost limit applies.")
-                .replace("{calls}", String(weekly.max_calls)).replace("{minutes}", String(weekly.max_minutes))}
+                .replace("{calls}", String(pool.max_calls)).replace("{minutes}", String(pool.max_minutes))}
             </span>
           )}
-          {manualWeekly && props.freeTier && !weekly?.remaining && (
+          {manualTaskModel && props.freeTier && !pool?.remaining && (
             <span>{props.model.endsWith(":mimi-wolf") ? t("Mimi Wolf uses account credits.") : t("Mimi Werewolf uses account credits.")}</span>
           )}
-          {weekly?.remaining === 0 && <span>{t("Free tasks reset Monday at 00:00 UTC.")}</span>}
-          {autoWeekly?.map((id) => (
-            <span key={id} className="tabular-nums" title={t("Free tasks reset Monday at 00:00 UTC.")}>
+          {pool?.remaining === 0 && <span>{resetLabel(pool, t)}</span>}
+          {autoPools?.map(({ id, offer }) => (
+            <span key={id} className="tabular-nums" title={resetLabel(offer, t)}>
               {id.endsWith(":mimi-wolf") ? "Wolf" : "Werewolf"}{" "}
-              {weeklyLabel(id, props.freeTier, t, true)}
+              {allowanceLabel(id, props.freeTier, t, true)}
             </span>
           ))}
           {offersPaid && <label className="inline-flex items-center gap-1.5 cursor-pointer" title={t("Several steps may use credits.")}>
@@ -1240,7 +1243,7 @@ function SessionComposer(props: Props) {
           )}
           {props.branch && <span className="truncate">⎇ {props.branch}</span>}
           <FreeTierChip model={props.model} freeTier={props.freeTier} accountCredits={props.accountCredits} />
-          {(manualWeekly || offersPaid) && typeof props.accountCredits === "number" && (
+          {(manualTaskModel || offersPaid) && typeof props.accountCredits === "number" && (
             <span className="tabular-nums truncate">{t("Account credits")}: {props.accountCredits}</span>
           )}
           <span className="ml-auto" />
@@ -1557,7 +1560,7 @@ function AttachChip({ a, onRemove }: { a: Attachment; onRemove: () => void }) {
 }
 
 
-/** The daily limit need not exhaust the two independent weekly allowances. */
+/** The daily limit need not exhaust the two independent task allowances. */
 function FreeTierBanner({
   model,
   choices,
@@ -1582,8 +1585,8 @@ function FreeTierBanner({
   const werewolf = wolf.replace(/mimi-wolf$/, "mimi-werewolf");
   const canUseWolf = !choices || choices.includes(wolf);
   // Prefer a free task to a paid switch, respecting the models enabled for this account.
-  const suggestWerewolf = choices?.includes(werewolf) && freeTier.werewolf_weekly?.remaining &&
-    !(canUseWolf && freeTier.wolf_weekly?.remaining);
+  const suggestWerewolf = choices?.includes(werewolf) && taskAllowance(werewolf, freeTier)?.remaining &&
+    !(canUseWolf && taskAllowance(wolf, freeTier)?.remaining);
   const target = suggestWerewolf ? werewolf : canUseWolf ? wolf : null;
   return (
     <div
@@ -1595,8 +1598,8 @@ function FreeTierBanner({
         {t("Today's free allowance for Mimi Puppy and Mimi Hound is used up")}
         {at ? `, ${t("resets at")} ${at}` : ""}
         <span className="block text-[11.5px] mt-0.5">
-          {target && (weeklyAllowance(target, freeTier)?.remaining
-            ? `${suggestWerewolf ? "Mimi Werewolf" : "Mimi Wolf"} ${weeklyLabel(target, freeTier, t)}.`
+          {target && (taskAllowance(target, freeTier)?.remaining
+            ? `${suggestWerewolf ? "Mimi Werewolf" : "Mimi Wolf"} ${allowanceLabel(target, freeTier, t)}.`
             : t("Mimi Wolf uses account credits."))}
           {typeof accountCredits === "number" ? ` ${t("Account credits")}: ${accountCredits}.` : ""}
         </span>

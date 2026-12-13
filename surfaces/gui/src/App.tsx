@@ -63,7 +63,7 @@ import { InboxItemCard } from "./components/InboxItemCard";
 import { isTauri, platformOS, startWindowDrag } from "./tauri";
 import { Icon } from "./components/Icon";
 import { nextPose } from "./mimiPose";
-import { weeklyRequest } from "./mimiAllowance";
+import { allowanceRequest } from "./mimiAllowance";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingBlock, Transcript } from "./components/Transcript";
 import { Composer, type ComposerDraft } from "./components/Composer";
@@ -243,19 +243,19 @@ export function App() {
   const accountSite = siteOfModel(model) ?? "global";
   const freeTier = allowance.site === accountSite ? allowance.free_tier : null;
   const currentSite = useRef(accountSite);
-  const allowanceRequest = useRef(0);
+  const allowanceSequence = useRef(0);
   // The banner follows the site of the selected model: Puppy on 质见中国 has its own allowance.
   const refreshFreeTier = useCallback(() => {
     const site = currentSite.current;
-    const request = ++allowanceRequest.current;
+    const request = ++allowanceSequence.current;
     qualitatiStatus(site)
       .then((st) => {
-        if (request !== allowanceRequest.current) return;
+        if (request !== allowanceSequence.current) return;
         setAllowance({ site, free_tier: st.free_tier });
         setAccountCredits(typeof st.profile?.credits === "number" ? st.profile.credits : null);
       })
       .catch(() => {
-        if (request !== allowanceRequest.current) return;
+        if (request !== allowanceSequence.current) return;
         setAllowance({});
         setAccountCredits(null);
       });
@@ -270,17 +270,17 @@ export function App() {
       window.removeEventListener("focus", refreshFreeTier);
     };
   }, [accountSite, model, refreshFreeTier]);
-  // Retire last week's count at rollover even when the minute poll is still pending.
-  const weeklyReset = freeTier?.werewolf_weekly?.resets_at;
+  // Retire the old counts at rollover even when the minute poll is still pending.
+  const allowanceReset = freeTier?.werewolf_daily?.resets_at ?? freeTier?.werewolf_weekly?.resets_at;
   useEffect(() => {
-    const delay = Date.parse(weeklyReset ?? "") - Date.now();
+    const delay = Date.parse(allowanceReset ?? "") - Date.now();
     if (!(delay > 0) || delay > 7 * 86400_000) return;
     const timer = setTimeout(() => {
       setAllowance({});
       refreshFreeTier();
     }, delay);
     return () => clearTimeout(timer);
-  }, [weeklyReset, refreshFreeTier]);
+  }, [allowanceReset, refreshFreeTier]);
   // When the in-flight turn began (ms) — the waiting line counts up from it, so a long
   // tool step reads as "still going, 3m in" rather than "hung?" (owner report 2026-09-04).
   const [runningSince, setRunningSince] = useState<number | null>(null);
@@ -926,7 +926,7 @@ export function App() {
               const dispatch = (tier?: QualitatiStatus["free_tier"]) => {
                 if (visit.current.id !== sessionId || sessionRef.current !== session) return;
                 const scheduled = sessionId.startsWith("__run__");
-                const offer = weeklyRequest(scheduled ? "" : selected, tier);
+                const offer = allowanceRequest(scheduled ? "" : selected, tier);
                 if (!offer) {
                   prefillComposer(shown, req.attachments);
                   setAppNotice("Check the free allowance before sending.");
@@ -935,7 +935,7 @@ export function App() {
                 visit.current.firstTurn ??= shown;
                 setItems((prev) => [...prev, { kind: "user", text: shown, attachments: req.attachments, ts: Date.now() / 1000 }]);
                 session.userMessage(req.text, req.attachments, scheduled ? req.model : selected || undefined,
-                  req.skill, false, offer.week, offer.models);
+                  req.skill, false, offer);
               };
               const site = siteOfModel(selected);
               if (site && !sessionId.startsWith("__run__")) {
@@ -1317,7 +1317,7 @@ export function App() {
   }, [surface, sessionId, browserRefreshKey, markUnattended]);
 
   const send = (text: string, attachments?: Attachment[], skill?: string, autoCredits = false, selected = model) => {
-    const offer = weeklyRequest(running ? "" : selected, siteOfModel(selected) === allowance.site ? freeTier : null);
+    const offer = allowanceRequest(running ? "" : selected, siteOfModel(selected) === allowance.site ? freeTier : null);
     if (!offer) {
       setAppNotice("Check the free allowance before sending.");
       refreshFreeTier();
@@ -1329,7 +1329,7 @@ export function App() {
     visit.current.firstTurn ??= shown;
     setItems((p) => [...p, { kind: "user", text: shown, attachments, ts: Date.now() / 1000 }]);
     // The visible model rides along with the message (single source of truth per turn).
-    sessionRef.current?.userMessage(text, attachments, selected, skill, autoCredits, offer.week, offer.models,
+    sessionRef.current?.userMessage(text, attachments, selected, skill, autoCredits, offer,
       running && /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(selected));
     followLatest(); // sending always re-engages stream-following, wherever the user had scrolled
   };
@@ -1437,14 +1437,14 @@ export function App() {
     });
   };
   const retry = () => {
-    const offer = weeklyRequest(model, freeTier);
+    const offer = allowanceRequest(model, freeTier);
     if (!offer) {
       setAppNotice("Check the free allowance before sending.");
       refreshFreeTier();
       return;
     }
     setRunning(true);
-    sessionRef.current?.retry(model, model.endsWith(":mimi-auto") ? undefined : offer.week);
+    sessionRef.current?.retry(model, model.endsWith(":mimi-auto") ? undefined : offer);
   };
   const changeMode = (m: string) => {
     setMode(m);

@@ -2833,13 +2833,14 @@ export class Session {
    * exactly what the user sees — immune to set_model races across reconnects (a new cowork
    * session always reconnects once to adopt its scratch dir, which could drop a queued
    * set_model and leave the engine on a stale/resumed model; found 2026-07-04). */
-  userMessage(text: string, attachments?: unknown[], model?: string, skill?: string, autoCredits = false, weeklyWeek?: string, weeklyModels?: string[], steerOnly = false) {
+  userMessage(text: string, attachments?: unknown[], model?: string, skill?: string, autoCredits = false, offer?: AllowanceRequest, steerOnly = false) {
     this.send({
       type: "user_message",
       text,
       ...(model ? { model } : {}),
       ...(autoCredits ? { auto_credits: true } : {}),
-      ...(weeklyWeek ? { weekly_week: weeklyWeek, weekly_models: weeklyModels } : {}),
+      ...(offer?.day ? { daily_day: offer.day, daily_models: offer.models } : {}),
+      ...(offer?.week ? { weekly_week: offer.week, weekly_models: offer.models } : {}),
       ...(steerOnly ? { steer_only: true } : {}),
       ...(attachments?.length ? { attachments } : {}),
       // Force-run (SKILLS-SPEC §4.1): the composer's /skill pick rides as its own field;
@@ -2886,8 +2887,12 @@ export class Session {
 
   // Re-run a turn that ended in a provider error — no new user message; the server
   // guards on the history tail so a stray frame is a no-op.
-  retry(model?: string, weeklyWeek?: string) {
-    this.send({ type: "retry", model, ...(weeklyWeek ? { weekly_week: weeklyWeek } : {}) });
+  retry(model?: string, offer?: AllowanceRequest) {
+    this.send({
+      type: "retry", model,
+      ...(offer?.day ? { daily_day: offer.day } : {}),
+      ...(offer?.week ? { weekly_week: offer.week } : {}),
+    });
   }
 
   setMode(mode: string) {
@@ -2929,11 +2934,14 @@ export function siteOfModel(model: string | null | undefined): QualitatiSite | n
   return provider === "qualitati" ? "global" : provider === "qualitati_cn" ? "cn" : null;
 }
 
+export type AllowanceRequest = { day?: string; week?: string; models?: string[] };
 export type WeeklyAllowance = {
   week: string; remaining: number; resets_at: string;
   limit?: number; // The first Werewolf-only catalogue omitted the limit (one task).
   max_calls: number; max_minutes: number; budget_usd: number;
 };
+
+export type DailyAllowance = Omit<WeeklyAllowance, "week"> & { day: string; limit: number };
 
 export type QualitatiStatus = {
   ok: boolean;
@@ -2944,9 +2952,11 @@ export type QualitatiStatus = {
   username?: string;
   error?: string;
   profile?: { username?: string; email?: string; credits?: number; plan?: string };
-  // Puppy and Hound share daily requests. Each higher tier has its own weekly tasks.
+  // Puppy and Hound share daily requests. Higher tiers have separate task counts.
   free_tier?: {
     model?: string; cap: number; remaining: number; resets_at: string;
+    wolf_daily?: DailyAllowance;
+    werewolf_daily?: DailyAllowance;
     wolf_weekly?: WeeklyAllowance;
     werewolf_weekly?: WeeklyAllowance;
   } | null;

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import secrets
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from .qualitati import SITES
@@ -14,8 +16,69 @@ AUTO_LABELS = {
 }
 FREE = ("mimi-puppy", "mimi-hound")
 PAID = ("mimi-wolf", "mimi-werewolf")
-WEEKLY_MODELS = {s["provider"] + ":" + tier for s in SITES.values() for tier in PAID}
+TASK_MODELS = {s["provider"] + ":" + tier for s in SITES.values() for tier in PAID}
 _TIERS = FREE + PAID
+
+
+@dataclass(frozen=True)
+class FreeTask:
+    """One gateway reservation for the entire turn, including verification and retries."""
+
+    period: str
+    task_id: str
+    selection: str
+    models: tuple[str, ...]
+
+    @classmethod
+    def from_frame(cls, frame: dict[str, Any], *, retry: bool = False) -> FreeTask | None:
+        daily = "daily_day" in frame or "daily_models" in frame
+        weekly = "weekly_week" in frame or "weekly_models" in frame
+        if not daily and not weekly:
+            return None
+        selection = frame.get("model")
+        if (daily and weekly or not isinstance(selection, str)
+                or (selection not in TASK_MODELS and (retry or selection not in AUTO_LABELS))):
+            raise ValueError("Invalid task selection")
+        period = "daily" if daily else "weekly"
+        stamp = frame.get("daily_day" if daily else "weekly_week")
+        # Use the gateway's day even across a local timezone change. It checks expiry.
+        if not isinstance(stamp, str) or date.fromisoformat(stamp).isoformat() != stamp:
+            raise ValueError("Invalid task date")
+        if weekly and date.fromisoformat(stamp).weekday():
+            raise ValueError("Invalid start of week")
+        key = f"{period}_models"
+        manual = selection not in AUTO_LABELS
+        if key in frame:
+            models = frame[key]
+            if (retry or not isinstance(models, list) or not 1 <= len(models) <= len(PAID)
+                    or any(tier not in PAID for tier in models) or len(set(models)) != len(models)
+                    or (manual and models != [selection.partition(":")[2]])):
+                raise ValueError("Invalid task models")
+        elif manual:
+            models = [selection.partition(":")[2]]
+        elif weekly:
+            # The original weekly desktop offered Auto a single Werewolf task.
+            models = ["mimi-werewolf"]
+        else:
+            raise ValueError("Missing daily task models")
+        return cls(period, f"{stamp}/{secrets.token_hex(16)}", selection, tuple(models))
+
+    def save(self, message: dict[str, Any]) -> None:
+        message["_free_task"] = {
+            "period": self.period, "id": self.task_id, "selection": self.selection, "models": list(self.models),
+        }
+
+    @classmethod
+    def restore(cls, message: dict[str, Any], selection: str) -> FreeTask | None:
+        saved = message.get("_free_task")
+        if saved:
+            if saved["selection"] == selection:
+                return cls(saved["period"], saved["id"], selection, tuple(saved["models"]))
+        elif message.get("_weekly_model") == selection and message.get("_weekly_task"):
+            # Sessions saved before the daily rollout may be awaiting a tool approval.
+            return cls("weekly", message["_weekly_task"], selection,
+                       tuple(message.get("_weekly_models", ["mimi-werewolf"])))
+        return None
 
 
 def idle_model(selection: str) -> str:
@@ -107,17 +170,17 @@ class AutoRoute:
     choices: tuple[str, ...]
     promoted: bool = False
     paid_exhausted: bool = False
-    weekly_models: tuple[str, ...] = ()
-    weekly_exhausted: bool = False
+    task_models: tuple[str, ...] = ()
+    task_exhausted: bool = False
 
     @classmethod
     def for_turn(
-        cls, selection: str, available: list[str], allow_credits: bool, weekly_models: tuple[str, ...] = (),
+        cls, selection: str, available: list[str], allow_credits: bool, task_models: tuple[str, ...] = (),
     ) -> AutoRoute:
         prefix = selection.split(":")[0] + ":"
         # Intersect with explicit tiers even when a client supplies a custom model ID.
-        tiers = _TIERS if allow_credits is True else FREE + tuple(t for t in PAID if t in weekly_models)
-        return cls(tuple(prefix + tier for tier in tiers if prefix + tier in available), weekly_models=weekly_models)
+        tiers = _TIERS if allow_credits is True else FREE + tuple(t for t in PAID if t in task_models)
+        return cls(tuple(prefix + tier for tier in tiers if prefix + tier in available), task_models=task_models)
 
     def initial(self, content: Any) -> tuple[str, str]:
         level, reason = _difficulty(content)
@@ -128,7 +191,7 @@ class AutoRoute:
             reason = "within the daily allowance"
         return chosen, reason
 
-    def fall_back_to_free(self, current: str, *, weekly: bool = False) -> str | None:
+    def fall_back_to_free(self, current: str, *, task_unavailable: bool = False) -> str | None:
         """Prefer Hound. Puppy shares the allowance, so never retry a free-tier refusal."""
         if current not in self.choices or current.partition(":")[2] not in PAID:
             return None
@@ -137,14 +200,14 @@ class AutoRoute:
             return None
         # A later verification nudge or network retry must stay free too.
         self.choices = free
-        self.weekly_exhausted = weekly
-        self.paid_exhausted = not weekly
+        self.task_exhausted = task_unavailable
+        self.paid_exhausted = not task_unavailable
         return free[-1]
 
     def correction(self, current: str, last: dict[str, Any]) -> tuple[str, str] | None:
-        # A verification pass on a weekly Wolf task cannot also consume a
+        # A verification pass on a free Wolf task cannot also consume a
         # Werewolf task or change the turn from free to paid.
-        if current.partition(":")[2] in self.weekly_models:
+        if current.partition(":")[2] in self.task_models:
             return None
         if self.promoted or last.get("role") != "user":
             return None

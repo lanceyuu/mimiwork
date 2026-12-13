@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import text_turn, tool_turn
 
-from coworker.auto_model import AutoRoute, available_models
+from coworker.auto_model import AutoRoute, FreeTask, available_models
 from coworker.engine import TurnEngine
 from coworker.permissions import PermissionEngine
 from coworker.providers import ModelCapabilities, ProviderClient
@@ -478,13 +478,19 @@ def test_a_screen_capture_stays_revocable_until_the_free_retry_and_never_enters_
 
 WEEK = "2026-12-07"
 WEEKLY = WEREWOLF + "-weekly"
+DAY = "2026-12-13"
+
+
+def _weekly(engine, *tiers):
+    return FreeTask.from_frame({"model": engine.selected_model, "weekly_week": WEEK,
+                                **({"weekly_models": list(tiers)} if tiers else {})})
 
 
 @pytest.mark.parametrize("paid", [True, False])
 def test_auto_spends_the_weekly_task_only_for_advanced_work_and_uses_one_id_for_all_steps(tmp_path, paid):
     engine = _engine(tmp_path, text_turn("OK"), text_turn("[Missing](artifact:missing.docx)"), text_turn("No file."))
-    _events(engine.run("Hello", weekly_week=WEEK, auto_credits=paid))
-    events = _events(engine.run("Write a systematic review", weekly_week=WEEK, auto_credits=paid))
+    _events(engine.run("Hello", free_task=_weekly(engine), auto_credits=paid))
+    events = _events(engine.run("Write a systematic review", free_task=_weekly(engine), auto_credits=paid))
     assert engine.provider.models == [PUPPY, WEEKLY, WEEKLY]
     first, second, third = engine.provider.settings
     assert "mimi_weekly_task" not in str(first)
@@ -513,7 +519,7 @@ def test_rejected_weekly_step_moves_to_hound_without_replaying_work_or_billing(t
         return "Abstracts may contain at most 200 words."
 
     engine.registry.register(read_excerpt)
-    events = _events(engine.run("Write a systematic review", weekly_week=WEEK, auto_credits=model == AUTO))
+    events = _events(engine.run("Write a systematic review", free_task=_weekly(engine), auto_credits=model == AUTO))
     weekly = WOLF + "-weekly" if model == WOLF else WEEKLY
     assert engine.provider.models == [weekly, weekly, HOUND]
     assert reads == [HOUND]
@@ -521,7 +527,7 @@ def test_rejected_weekly_step_moves_to_hound_without_replaying_work_or_billing(t
     assert engine.provider.settings[-1]["extra_body"] == {"mimi_free_only": True}
     assert events[-1].data["status"] == "completed"
     assert engine.selected_model == model and engine.background_model == HOUND
-    assert not engine._weekly_task
+    assert not engine._free_task
     _events(engine.run("Write a systematic review", auto_credits=model == AUTO))
     assert engine.provider.models[-1] == (WOLF if model == WOLF else WEREWOLF)
     assert "mimi_weekly_task" not in str(engine.provider.settings[-1])
@@ -531,7 +537,7 @@ def test_rejected_weekly_step_moves_to_hound_without_replaying_work_or_billing(t
 def test_retry_of_a_weekly_manual_message_keeps_the_same_task_after_reopening(tmp_path, model):
     engine = _engine(tmp_path, RuntimeError("Unknown provider failure"))
     engine.switch_model(model)
-    _events(engine.run("Review this note", weekly_week=WEEK))
+    _events(engine.run("Review this note", free_task=_weekly(engine)))
     reopened = _engine(tmp_path)
     reopened.switch_model(model)
     reopened.messages = list(engine.messages)
@@ -587,7 +593,7 @@ def test_existing_mimi_accounts_start_on_auto_and_can_still_choose_a_fixed_defau
 ])
 def test_auto_uses_only_the_weekly_tiers_with_tasks_remaining(tmp_path, task, eligible, expected):
     engine = _engine(tmp_path)
-    _events(engine.run(task, weekly_week=WEEK, weekly_models=tuple(eligible)))
+    _events(engine.run(task, free_task=_weekly(engine, *eligible)))
     assert engine.provider.models == [expected]
     assert "_weekly_models" not in str(engine.provider.inputs)
     assert ("mimi_weekly_task" in str(engine.provider.settings)) == expected.endswith("-weekly")
@@ -597,16 +603,14 @@ def test_auto_uses_only_the_weekly_tiers_with_tasks_remaining(tmp_path, task, el
 
 def test_a_free_wolf_correction_consumes_only_one_task_and_no_second_allowance(tmp_path):
     engine = _engine(tmp_path, text_turn("[Missing](artifact:lost.md)"), text_turn("I cannot find it."))
-    _events(engine.run("Check my workbook", weekly_week=WEEK,
-                       weekly_models=("mimi-wolf", "mimi-werewolf"), auto_credits=True))
+    _events(engine.run("Check my workbook", free_task=_weekly(engine, "mimi-wolf", "mimi-werewolf"), auto_credits=True))
     assert engine.provider.models == [WOLF + "-weekly"] * 2
     assert engine.provider.settings[0]["extra_body"] == engine.provider.settings[1]["extra_body"]
 
 
 def test_a_weekly_offer_for_one_tier_never_labels_a_different_paid_call_free(tmp_path):
     engine = _engine(tmp_path)
-    events = _events(engine.run("Write a systematic review", weekly_week=WEEK,
-                                weekly_models=("mimi-wolf",), auto_credits=True))
+    events = _events(engine.run("Write a systematic review", free_task=_weekly(engine, "mimi-wolf"), auto_credits=True))
     assert engine.provider.models == [WEREWOLF]
     assert "mimi_weekly_task" not in str(engine.provider.settings)
     assert any("uses credits" in e.data.get("text", "") for e in events)
@@ -642,7 +646,7 @@ def test_switching_to_wolf_after_an_error_requires_a_fresh_billing_choice(tmp_pa
     denied = _events(engine.retry())
     assert engine.provider.models == [HOUND]
     assert any("allowance" in event.data.get("error", "") for event in denied)
-    _events(engine.retry(weekly_week=WEEK))
+    _events(engine.retry(free_task=_weekly(engine)))
     assert engine.provider.models == [HOUND, WOLF + "-weekly"]
 
 
@@ -679,3 +683,84 @@ def test_auto_adoption_keeps_mail_drafts_off_a_former_paid_default(tmp_path, mon
     manager.model = WOLF
     assert manager.chat_default_model() == AUTO
     assert manager._mail_reply_model() == HOUND
+
+@pytest.mark.parametrize("model,request_text,tier", [
+    (WOLF, "Check my workbook", WOLF),
+    (AUTO, "Write a systematic review", WEREWOLF),
+    (AUTO, "Check my workbook", WOLF),
+    (WEREWOLF, "Review this note", WEREWOLF),
+])
+def test_daily_tasks_keep_their_id_across_tools_and_reopened_retries(tmp_path, model, request_text, tier):
+    engine = _engine(tmp_path, tool_turn("read_excerpt", {}), RuntimeError("Unknown provider failure"))
+    engine.switch_model(model)
+    task = FreeTask.from_frame({"model": model, "daily_day": DAY, "daily_models": [tier.partition(":")[2]]})
+    _events(engine.run(request_text, free_task=task))
+    assert engine.provider.models == [tier + "-daily"] * 2
+    assert engine.provider.settings[0]["extra_body"] == {"mimi_daily_task": task.task_id}
+    assert task.task_id.startswith(DAY + "/") and len(task.task_id) == 43
+    assert task.task_id not in str(engine.provider.inputs)
+    assert "_free_task" not in str(engine.provider.inputs)
+    reopened = _engine(tmp_path)
+    reopened.switch_model(model)
+    reopened.messages = list(engine.messages)
+    _events(reopened.retry())
+    assert reopened.provider.models == [tier + "-daily"]
+    assert reopened.provider.settings[0] == engine.provider.settings[0] == engine.provider.settings[1]
+
+
+def test_daily_task_refusal_can_only_fall_back_to_a_free_request(tmp_path):
+    refusal = RuntimeError('Error code: 409 - {"detail": {"code": "DAILY_TASK_UNAVAILABLE"}}')
+    engine = _engine(tmp_path, refusal, text_turn("Finished"))
+    task = FreeTask.from_frame({"model": AUTO, "daily_day": DAY, "daily_models": ["mimi-wolf"]})
+    _events(engine.run("Check my workbook", free_task=task, auto_credits=True))
+    assert engine.provider.models == [WOLF + "-daily", HOUND]
+    assert engine.provider.settings[-1]["extra_body"] == {"mimi_free_only": True}
+
+
+def test_the_socket_keeps_daily_tasks_on_their_site_and_rejects_mixed_offers(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    manager.secrets.put("provider:qualitati_cn", {"api_key": "test-key"})
+    with TestClient(create_app(manager)) as client:
+        with client.websocket_connect("/ws/session/daily") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            request = {"model": CN, "daily_day": DAY, "daily_models": ["mimi-wolf"]}
+            for change in [
+                {"daily_day": "2026-02-31"}, {"daily_day": False}, {"daily_day": ""},
+                {"weekly_week": WEEK}, {"weekly_models": []}, {"daily_models": []},
+                {"daily_models": ["mimi-wolf", "mimi-wolf"]}, {"daily_models": ["mimi-hound"]},
+                {"model": WEREWOLF}, {"model": HOUND}, {"daily_models": [["mimi-wolf"]]},
+            ]:
+                assert _send(ws, **{**request, **change})[0]["type"] == "input_rejected"
+            assert _send(ws, model=CN, daily_day=DAY)[0]["type"] == "input_rejected"
+            events = _send(ws, text="Check my workbook", **request)
+            assert events[-1]["type"] == "turn_done"
+            assert manager.provider.models == ["qualitati_cn:mimi-wolf-daily"]
+
+
+def test_a_pre_daily_session_reuses_its_original_reservation(tmp_path):
+    engine = _engine(tmp_path, RuntimeError("Unknown provider failure"))
+    engine.switch_model(WEREWOLF)
+    _events(engine.run("Review this note"))
+    previous = next(m for m in engine.messages if m["role"] == "user")
+    old_id = WEEK + "/" + "f" * 32
+    previous.update(_weekly_model=WEREWOLF, _weekly_task=old_id)
+    _events(engine.retry(free_task=FreeTask.from_frame({"model": WEREWOLF, "daily_day": DAY}, retry=True)))
+    assert engine.provider.models[-1] == WEEKLY
+    assert engine.provider.settings[-1]["extra_body"] == {"mimi_weekly_task": old_id}
+
+
+def test_a_more_complex_follow_up_cannot_claim_a_second_tier_on_retry(tmp_path):
+    engine = _engine(tmp_path, tool_turn("read_excerpt", {}), RuntimeError("Unknown provider failure"))
+    task = FreeTask.from_frame({"model": AUTO, "daily_day": DAY, "daily_models": ["mimi-wolf", "mimi-werewolf"]})
+
+    def read_excerpt() -> str:
+        """Read a short passage."""
+        engine.queue_steering("Write a systematic review")
+        return "Found it."
+
+    engine.registry.register(read_excerpt)
+    _events(engine.run("Check my workbook", free_task=task))
+    assert any(m.get("content") == "Write a systematic review" for m in engine.messages)
+    _events(engine.retry())
+    assert engine.provider.models == [WOLF + "-daily"] * 3
+    assert all(call["extra_body"] == {"mimi_daily_task": task.task_id} for call in engine.provider.settings)

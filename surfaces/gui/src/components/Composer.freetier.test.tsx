@@ -24,7 +24,7 @@ describe("Composer / Mimi Puppy allowance banner", () => {
     const { rerender } = render(<Composer {...props({ freeTier: { cap: 500, remaining: 300, resets_at: "2026-09-05T00:00:00+00:00" } })} />);
     expect(screen.getByTestId("free-tier-banner").textContent).toContain("300 free requests left today");
     expect(screen.getByTestId("free-tier-banner").getAttribute("title")).toContain("daily limit: 500");
-    // Hound shares the allowance. Wolf uses its own weekly tasks.
+    // Hound shares the allowance. Wolf uses its own daily tasks.
     rerender(<Composer {...props({ model: "qualitati:mimi-hound", freeTier: { cap: 500, remaining: 300, resets_at: "2026-09-05T00:00:00+00:00" } })} />);
     expect(screen.getByTestId("free-tier-banner").textContent).toContain("Mimi Hound: 300 free requests left today");
     expect(screen.getByTestId("free-tier-banner").getAttribute("title")).toContain("shared with Mimi Puppy");
@@ -59,34 +59,34 @@ describe("Composer / Mimi Puppy allowance banner", () => {
 
 });
 
-describe("Weekly model labels", () => {
+describe("Daily model labels", () => {
   const wolf = "qualitati:mimi-wolf";
   const werewolf = "qualitati:mimi-werewolf";
   const models = [wolf, werewolf, "qualitati_cn:mimi-wolf", "other:mimi-wolf"];
   const limits = {
-    week: "2026-12-07", resets_at: "2026-12-14T00:00:00Z", max_calls: 12, max_minutes: 60, budget_usd: 1,
+    day: "2026-12-13", resets_at: "2026-12-14T00:00:00Z", max_calls: 12, max_minutes: 60, budget_usd: 1,
   };
   const freeTier = {
     cap: 500, remaining: 0, resets_at: limits.resets_at,
-    wolf_weekly: { ...limits, remaining: 5, limit: 5 },
-    werewolf_weekly: { ...limits, remaining: 2, limit: 3 },
+    wolf_daily: { ...limits, remaining: 5, limit: 5 },
+    werewolf_daily: { ...limits, remaining: 2, limit: 3 },
   };
   it("offers a remaining Werewolf task before a paid Wolf when today's requests run out", () => {
     const onModelChange = vi.fn();
     render(<Composer {...props({
-      models, onModelChange, freeTier: { ...freeTier, wolf_weekly: { ...limits, remaining: 0, limit: 5 } },
+      models, onModelChange, freeTier: { ...freeTier, wolf_daily: { ...limits, remaining: 0, limit: 5 } },
     })} />);
-    expect(screen.getByRole("alert").textContent).toContain("Mimi Werewolf 2/3 free this week");
+    expect(screen.getByRole("alert").textContent).toContain("Mimi Werewolf 2/3 free today");
     fireEvent.click(screen.getByRole("button", { name: "Switch to Mimi Werewolf" }));
     expect(onModelChange).toHaveBeenCalledWith(werewolf);
   });
   it("uses each account's own remaining tasks, including the selected label and daily limit shortcut", () => {
     const { rerender } = render(<Composer {...props({ models, freeTier })} />);
-    expect(screen.getByRole("alert").textContent).toContain("Mimi Wolf 5/5 free this week");
+    expect(screen.getByRole("alert").textContent).toContain("Mimi Wolf 5/5 free today");
     expect(screen.getByRole("alert").textContent).not.toContain("uses account credits");
     rerender(<Composer {...props({ model: wolf, models, freeTier })} />);
-    fireEvent.click(screen.getByRole("button", { name: /Mimi Wolf 5\/5 free this week/ }));
-    expect(screen.getByText("2/3 free this week")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Mimi Wolf 5\/5 free today/ }));
+    expect(screen.getByText("2/3 free today")).toBeTruthy();
     expect(screen.getByText("Check allowance").closest(".dd-item")?.textContent).toContain("质见中国");
     expect(screen.getByText("mimi-wolf").closest(".dd-item")?.querySelector(".dd-badge")).toBeNull();
   });
@@ -111,11 +111,11 @@ describe("Weekly model labels", () => {
 
   it("uses the gateway limits and marks exhausted or legacy paid choices clearly", () => {
     const p = props({ model: wolf, models });
-    const { rerender } = render(<Composer {...p} freeTier={{ ...freeTier, wolf_weekly: undefined }} />);
+    const { rerender } = render(<Composer {...p} freeTier={{ ...freeTier, wolf_daily: undefined }} />);
     expect(screen.getByRole("button", { name: /Mimi Wolf Uses credits/ })).toBeTruthy();
-    rerender(<Composer {...p} freeTier={{ ...freeTier, wolf_weekly: { ...limits, remaining: 0, limit: 8 } }} />);
+    rerender(<Composer {...p} freeTier={{ ...freeTier, wolf_daily: { ...limits, remaining: 0, limit: 8 } }} />);
     expect(screen.getByRole("button", { name: /Mimi Wolf 0\/8 free, uses credits/ })).toBeTruthy();
-    expect(screen.getByText("Free tasks reset Monday at 00:00 UTC.")).toBeTruthy();
+    expect(screen.getByText("Free tasks reset daily at 00:00 UTC.")).toBeTruthy();
   });
 });
 

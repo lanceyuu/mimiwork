@@ -169,10 +169,11 @@ def test_the_route_serves_the_shaped_payload(tmp_path, monkeypatch):
     assert body["balance"]["available"] == 524
 
 
-def test_activity_counts_weekly_calls_as_free_and_names_the_mimi_tier(tmp_path, monkeypatch):
+@pytest.mark.parametrize("period", ["daily", "weekly"])
+def test_activity_counts_free_tasks_and_names_the_mimi_tier(tmp_path, monkeypatch, period):
     _urlopen(monkeypatch, {"entries": [{
-        "source": "mimiwork_weekly", "delta_credits": 0,
-        "metadata": {"model": "provider-model", "alias": "mimi-wolf-weekly"},
+        "source": f"mimiwork_{period}", "delta_credits": 0,
+        "metadata": {"model": "provider-model", "alias": f"mimi-wolf-{period}"},
     }]})
     history = _manager(tmp_path).qualitati_credits()
     assert history["free_calls"] == 1 and history["spent"] == 0

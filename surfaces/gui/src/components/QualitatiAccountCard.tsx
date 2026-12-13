@@ -41,7 +41,7 @@ import { openExternal } from "../tauri";
 import { ReportProblem } from "./ReportProblem";
 import { Icon } from "./Icon";
 import { useT } from "../i18n";
-import { weeklyLabel } from "../mimiAllowance";
+import { allowanceLabel } from "../mimiAllowance";
 
 // Password policy mirrors QualiTaTi's server rule (auth.validate_password_complexity) so the
 // form can say no BEFORE a round trip; the server's own message is still shown if it disagrees.
@@ -255,7 +255,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
           <div className="text-[13.5px] font-semibold">{cn ? "质见中国账户" : "QualiTaTi account"}</div>
           <div className="text-[12px] text-muted">
             {state.signed_in
-              ? t("Puppy and Hound share a daily allowance. Weekly tasks are for chat.")
+              ? t("Puppy and Hound share a daily allowance. Free tasks apply to chat.")
               : cn ? "登录质见中国账户即可使用 Mimi 模型，无需 API key。"
               : "Sign in to use Mimi models and see your free allowances. No API key needed."}
           </div>
@@ -367,7 +367,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
             {tiers.map((tier, i) => {
               const inPicker = (settings?.models ?? []).includes(tier.id);
               const result = tested[tier.id];
-              const weekly = /:mimi-(wolf|werewolf)$/.test(tier.id);
+              const taskModel = /:mimi-(wolf|werewolf)$/.test(tier.id);
               return (
                 <div
                   key={tier.id}
@@ -381,7 +381,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                     <div className="text-[13px] text-ink font-medium">
                       {tier.label}{" "}
                       <span className="text-[11.5px] font-normal text-muted tabular-nums">
-                        {weekly ? weeklyLabel(tier.id, state.free_tier, t) :
+                        {taskModel ? allowanceLabel(tier.id, state.free_tier, t) :
                           state.free_tier?.remaining === 0 ? t("Daily limit reached") : t("Daily free allowance")}
                       </span>
                     </div>
@@ -416,7 +416,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                   <button
                     className="text-[12px] px-2.5 py-1 rounded-lg border border-line hover:border-lineStrong shrink-0 disabled:opacity-40"
                     data-testid={`qualitati-model-test-${tier.id}`}
-                    title={weekly ? t("Testing this model may use credits.") : undefined}
+                    title={taskModel ? t("Testing this model may use credits.") : undefined}
                     disabled={testing === tier.id}
                     onClick={async () => {
                       setTesting(tier.id);

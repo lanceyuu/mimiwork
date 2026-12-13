@@ -400,35 +400,37 @@ class QualitatiClient:
     def _free_tier(self, headers: dict[str, str]) -> Optional[dict[str, Any]]:
         """{cap, remaining, resets_at} from the gateway's model list, or None."""
         try:
-            # Legacy desktops only recognise exactly one remaining Werewolf task.
+            # Negotiate counts with either gateway during rollout. Daily takes precedence.
             r = httpx.get(
                 f"{self.base}/api/llm/v1/models",
-                headers={**headers, "X-Mimi-Weekly-Counts": "1"}, timeout=_TIMEOUT,
+                headers={**headers, "X-Mimi-Daily-Counts": "1", "X-Mimi-Weekly-Counts": "1"}, timeout=_TIMEOUT,
             )
             if r.status_code != 200:
                 return None
             catalogue = r.json() or {}
             from datetime import date, datetime, timedelta, timezone
 
-            weekly = {}
-            for name in ("wolf_weekly", "werewolf_weekly"):
+            daily = "wolf_daily" in catalogue or "werewolf_daily" in catalogue
+            period, field = ("daily", "day") if daily else ("weekly", "week")
+            pools = {}
+            for name in (f"wolf_{period}", f"werewolf_{period}"):
                 if name not in catalogue:
-                    continue  # Older gateways do not offer both tiers.
-                pool = catalogue[name]
+                    continue
                 # Never turn a broken free offer into an ordinary paid request.
+                pool = catalogue[name]
                 if not isinstance(pool, dict):
                     return None
-                week = date.fromisoformat(pool["week"])
+                stamp = date.fromisoformat(pool[field])
                 count = pool.get("remaining")
-                limit = pool.get("limit", 1 if name == "werewolf_weekly" else 5)
-                if (week.weekday() or week.isoformat() != pool["week"]
+                limit = pool.get("limit", 1 if name == "werewolf_weekly" else None)
+                if (stamp.isoformat() != pool[field] or (not daily and stamp.weekday())
                         or type(count) is not int or type(limit) is not int or not 0 <= count <= limit):
                     return None
-                weekly[name] = pool
-            if len({pool["week"] for pool in weekly.values()}) > 1:
+                pools[name] = pool
+            if len({pool[field] for pool in pools.values()}) > 1:
                 return None
-            if len(weekly) == 1 and ("wolf_weekly" in weekly or weekly["werewolf_weekly"].get("limit", 1) != 1):
-                return None  # The only single-tier catalogue is the original one-task Werewolf offer.
+            if len(pools) == 1 and ("werewolf_weekly" not in pools or pools["werewolf_weekly"].get("limit", 1) != 1):
+                return None  # The original one-task Werewolf offer was the only single-tier catalogue.
             for m in catalogue.get("data") or []:
                 if (
                     isinstance(m, dict)
@@ -444,7 +446,7 @@ class QualitatiClient:
                         "cap": int(m.get("free_daily_cap") or 0),
                         "remaining": int(m.get("free_daily_remaining") or 0),
                         "resets_at": reset.isoformat(),
-                        **weekly,
+                        **pools,
                     }
         except Exception:
             return None

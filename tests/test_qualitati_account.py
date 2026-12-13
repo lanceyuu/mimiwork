@@ -742,7 +742,9 @@ def test_status_requests_and_keeps_each_weekly_count_separately(secrets, monkeyp
     })
     tier = QualitatiClient(secrets).status()["free_tier"]
     assert all(tier[key] == value for key, value in pools.items())
-    assert fake.calls[-1][2]["headers"] == {"X-API-Key": "qt_k", "X-Mimi-Weekly-Counts": "1"}
+    assert fake.calls[-1][2]["headers"] == {
+        "X-API-Key": "qt_k", "X-Mimi-Weekly-Counts": "1", "X-Mimi-Daily-Counts": "1",
+    }
 
 
 @pytest.mark.parametrize("offer", [
@@ -756,3 +758,20 @@ def test_an_invalid_weekly_offer_cannot_be_mistaken_for_a_paid_tier(secrets, mon
         ]}),
     })
     assert QualitatiClient(secrets)._free_tier({}) is None
+
+@pytest.mark.parametrize("change", [{}, {"day": "2026-12-14"}, {"limit": None}, {"remaining": True}, {"remaining": 4}, None])
+def test_both_daily_counts_must_be_valid_before_offering_either(secrets, monkeypatch, change):
+    data = {
+        "wolf_daily": {"day": "2026-12-13", "remaining": 0, "limit": 5},
+        "werewolf_weekly": {"week": "2026-12-07", "remaining": 1},
+        "data": [{"id": "mimi-puppy", "free_daily_cap": 500, "free_daily_remaining": 0}],
+    }
+    if change is not None:
+        data["werewolf_daily"] = {"day": "2026-12-13", "remaining": 3, "limit": 3, **change}
+    wire(monkeypatch, {("GET", "/api/llm/v1/models"): (200, data)})
+    tier = QualitatiClient(secrets)._free_tier({})
+    if change == {}:
+        assert tier["wolf_daily"]["remaining"] == 0 and tier["werewolf_daily"]["remaining"] == 3
+        assert "werewolf_weekly" not in tier
+    else:
+        assert tier is None

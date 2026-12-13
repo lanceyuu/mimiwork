@@ -22,14 +22,14 @@ import secrets
 import threading
 import time
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from . import compaction as _compaction
 from . import repetition as _repetition
-from .auto_model import AUTO_LABELS, WEEKLY_MODELS, AutoRoute, idle_model
+from .auto_model import AUTO_LABELS, TASK_MODELS, AutoRoute, FreeTask, idle_model
 from .content_policy import INSTRUCTION as CONTENT_INSTRUCTION
 from .content_policy import REFUSAL as CONTENT_REFUSAL
 from .content_policy import prohibited_request
@@ -47,7 +47,7 @@ from .providers.errors import (
     is_stale_credential,
     is_transient,
     retry_after_seconds,
-    weekly_unavailable,
+    task_unavailable,
 )
 from .repetition import RepetitionGuard as _RepetitionGuard
 from .research_evidence import ResearchEvidence
@@ -207,9 +207,8 @@ class TurnEngine:
         # A session remembers the picker choice. Tools, usage and providers must
         # always see a concrete tier, even on a restored conversation.
         self._auto_selection = model if model in AUTO_LABELS else None
-        self._weekly_selection: Optional[str] = None
-        self._weekly_task = ""
-        self._weekly_models: tuple[str, ...] = ()
+        self._task_selection: Optional[str] = None
+        self._free_task: FreeTask | None = None
         self.model = idle_model(model)
         self.auto_models: Optional[Callable[[str], list[str]]] = None
         self.approver = approver or _deny_all
@@ -416,8 +415,7 @@ class TurnEngine:
         source: Optional[dict[str, Any]] = None,
         display: Optional[str] = None,
         auto_credits: bool = False,
-        weekly_week: str = "",
-        weekly_models: tuple[str, ...] = (),
+        free_task: FreeTask | None = None,
     ) -> AsyncIterator[Event]:
         # `user_input` is a string, or OpenAI content-parts (text + image_url) for attachments.
         # `source` (a MessageSource dict) is a display-only sidecar for connector messages: it
@@ -436,16 +434,10 @@ class TurnEngine:
             message["source"] = source
         if display is not None:
             message["_display"] = display
-        if weekly_week and self.selected_model in (*AUTO_LABELS, *WEEKLY_MODELS):
-            # The gateway owns the week and remaining budget. Restoring this
-            # turn after an approval must never turn it into a paid request.
-            message["_weekly_task"] = f"{weekly_week}/{secrets.token_hex(16)}"
-            message["_weekly_model"] = self.selected_model
-            # A pre-count desktop offered only the single Werewolf task to Auto.
-            message["_weekly_models"] = list(
-                (weekly_models or ("mimi-werewolf",))
-                if self.selected_model in AUTO_LABELS else (self.selected_model.partition(":")[2],)
-            )
+        if free_task:
+            if free_task.selection != self.selected_model:
+                raise ValueError("Free task does not match the selected model")
+            free_task.save(message)
         self.messages.append(message)
         self._reset_controls()
         data: dict[str, Any] = {"input": user_input}
@@ -462,26 +454,22 @@ class TurnEngine:
 
     @property
     def selected_model(self) -> str:
-        return self._auto_selection or self._weekly_selection or self.model
+        return self._auto_selection or self._task_selection or self.model
 
-    def _weekly_access(self) -> tuple[str, tuple[str, ...]]:
+    def _saved_task(self) -> FreeTask | None:
         for message in reversed(self.messages):
             if message.get("role") == "user" and not message.get("steering"):
-                if message.get("_weekly_model") == self.selected_model:
-                    task = message.get("_weekly_task", "")
-                    if task:
-                        return task, tuple(message.get("_weekly_models", ["mimi-werewolf"]))
-                break
-        return "", ()
+                return FreeTask.restore(message, self.selected_model)
+        return None
 
-    def _using_weekly(self, model: str) -> bool:
-        return bool(self._weekly_task and model in WEEKLY_MODELS and model.partition(":")[2] in self._weekly_models)
+    def _using_task(self, model: str) -> bool:
+        return bool(self._free_task and model in TASK_MODELS and model.partition(":")[2] in self._free_task.models)
 
     @property
     def background_model(self) -> str:
         # A generated title, reference panel or thumbnail cannot spend a
-        # weekly task, nor should it trigger a paid request.
-        if self.selected_model in WEEKLY_MODELS:
+        # free task, nor should it trigger a paid request.
+        if self.selected_model in TASK_MODELS:
             return self.selected_model.partition(":")[0] + ":mimi-hound"
         return idle_model(self.selected_model)
 
@@ -549,7 +537,7 @@ class TurnEngine:
         self._append_notice("interrupted", text)
         return Event(EventType.INTERRUPTED, {"iterations": iterations, **({"text": text} if text else {})})
 
-    async def retry(self, *, weekly_week: str = "", paid_model: str = "") -> AsyncIterator[Event]:
+    async def retry(self, *, free_task: FreeTask | None = None, paid_model: str = "") -> AsyncIterator[Event]:
         """Re-run the model loop after a provider error — no new user message; the failed
         turn's input is already the tail of history. Guarded on the tail being an error
         notice so a stray retry frame can't re-answer a completed turn. Trailing
@@ -559,18 +547,14 @@ class TurnEngine:
             return
         # A retry can follow a model change. Reuse an existing reservation even
         # when it was the last slot. Only start a new one for a fresh selection.
-        if self.selected_model in WEEKLY_MODELS and not self._weekly_access()[0]:
-            if weekly_week:
+        if self.selected_model in TASK_MODELS and not self._saved_task():
+            if free_task and free_task.selection == self.selected_model:
                 previous = next(
                     (m for m in reversed(self.messages) if m.get("role") == "user" and not m.get("steering")), None
                 )
                 if previous is None:
                     return
-                previous.update(
-                    _weekly_task=f"{weekly_week}/{secrets.token_hex(16)}",
-                    _weekly_model=self.selected_model,
-                    _weekly_models=[self.selected_model.partition(":")[2]],
-                )
+                free_task.save(previous)
             elif self.selected_model != paid_model:
                 yield Event(EventType.ERROR, {"error": "Check the selected model’s allowance and send again."})
                 return
@@ -597,12 +581,12 @@ class TurnEngine:
         if self.prepare_turn is not None:
             await self.prepare_turn()
         self._resuming = True
-        self._weekly_task, self._weekly_models = self._weekly_access()
+        self._free_task = self._saved_task()
         try:
             async for event in self._handle_tool_calls(pending):
                 yield event
         finally:
-            self._weekly_task, self._weekly_models = "", ()
+            self._free_task = None
             self._resuming = False
         yield Event(EventType.ITERATION_END, {"iteration": 0})
         if self._cancel.is_set():
@@ -644,12 +628,13 @@ class TurnEngine:
         return []
 
     async def _loop(self, *, auto_credits: bool = False) -> AsyncIterator[Event]:
-        weekly_task, weekly_models = self._weekly_access()
+        task = self._saved_task()
+        task_models = task.models if task else ()
         selection = self._auto_selection
         route = None
         if selection:
             choices = self.auto_models(selection) if self.auto_models else []
-            route = AutoRoute.for_turn(selection, choices, auto_credits, weekly_models)
+            route = AutoRoute.for_turn(selection, choices, auto_credits, task_models)
             error = "Mimi Auto needs Puppy and Hound on this account. Reconnect or choose a model."
             request = next((m.get("content") for m in reversed(self.messages) if m.get("role") == "user"), None)
             if route.choices and isinstance(request, list) and any(
@@ -667,21 +652,21 @@ class TurnEngine:
                     "status": "auto_unavailable", "iterations": 0, "time_saved": self._close_turn(),
                 })
                 return
-        elif weekly_task and self.model in WEEKLY_MODELS:
-            self._weekly_selection = self.model
+        elif task and self.model in TASK_MODELS:
+            self._task_selection = self.model
             auto = self.model.partition(":")[0] + ":mimi-auto"
             choices = self.auto_models(auto) if self.auto_models else []
-            route = AutoRoute.for_turn(auto, [*choices, self.model], False, weekly_models)
-        self._weekly_task, self._weekly_models = weekly_task, weekly_models
+            route = AutoRoute.for_turn(auto, [*choices, self.model], False, task_models)
+        self._free_task = task
         try:
             async for event in self._iterate(route):
                 yield event
         finally:
             # A second message, Retry, or a background task needs fresh consent.
-            self._weekly_task, self._weekly_models = "", ()
-            if selection or self._weekly_selection:
+            self._free_task = None
+            if selection or self._task_selection:
                 self.model = idle_model(self.selected_model)
-            self._weekly_selection = None
+            self._task_selection = None
 
     async def _iterate(self, route: Optional[AutoRoute]) -> AsyncIterator[Event]:
         iterations = 0
@@ -721,7 +706,7 @@ class TurnEngine:
                     {**{"status": "max_iterations_exceeded", "iterations": iterations}, "time_saved": self._close_turn()},
                 )
                 return
-            if route and self._auto_selection and not route.paid_exhausted and not route.weekly_exhausted:
+            if route and self._auto_selection and not route.paid_exhausted and not route.task_exhausted:
                 choice = (
                     route.initial(latest_user) if iterations == 0
                     else route.correction(self.model, self.messages[-1])
@@ -730,8 +715,15 @@ class TurnEngine:
                     self.model, reason = choice
                     tier = self.model.split(":mimi-")[1].title()
                     text = f"Auto chose Mimi {tier} {reason}."
-                    if self._using_weekly(self.model):
-                        text += " This uses your free weekly task."
+                    if self._using_task(self.model):
+                        # A follow-up can change the difficulty on retry. One reservation
+                        # must never claim a second tier, even after reopening the chat.
+                        if len(self._free_task.models) > 1:
+                            self._free_task = replace(self._free_task, models=(self.model.partition(":")[2],))
+                            previous = next(m for m in reversed(self.messages)
+                                            if m.get("role") == "user" and not m.get("steering"))
+                            self._free_task.save(previous)
+                        text += f" This uses your free {self._free_task.period} task."
                     elif tier in ("Wolf", "Werewolf"):
                         text += " This uses credits if the request goes through."
                     self._append_notice("auto_model", text)
@@ -1305,7 +1297,7 @@ class TurnEngine:
         state: Optional[_compaction.CompactionState] = None
         failed = False
         candidates = [model] + ([self.model] if self.model != model else [])
-        if self._using_weekly(self.model):
+        if self._using_task(self.model):
             candidates = [self.background_model]
         delays = (0.0, self.retry_delays[0], self.retry_delays[1])
         for with_model in candidates:
@@ -1357,21 +1349,21 @@ class TurnEngine:
                     yield chunk
                 return
             except Exception as exc:
-                weekly = bool(self._using_weekly(self.model) and weekly_unavailable(exc))
+                unavailable = bool(self._using_task(self.model) and task_unavailable(exc))
                 if (
                     not route or started or self._cancel.is_set() or self._steer_signal.is_set()
-                    or not (weekly or insufficient_credits(exc))
+                    or not (unavailable or insufficient_credits(exc))
                 ):
                     raise
-                fallback = route.fall_back_to_free(self.model, weekly=weekly)
+                fallback = route.fall_back_to_free(self.model, task_unavailable=unavailable)
                 if not fallback:
                     raise
             self.model = fallback
             tier = fallback.partition(":mimi-")[2].title()
             text = f"Not enough credits. Auto switched to Mimi {tier} using today's free allowance."
-            if weekly:
+            if unavailable:
                 text = (
-                    "This step is outside the free weekly allowance. "
+                    "This step is outside the free task allowance. "
                     f"Mimi {tier} will continue using today's free allowance."
                 )
             self._append_notice("auto_model", text)
@@ -1405,12 +1397,13 @@ class TurnEngine:
             self._outbound_messages(),
             self.model_settings,
         )
-        if self._using_weekly(model):
+        if self._using_task(model):
             # Use a distinct alias. Older gateways reject it even if they
             # silently ignore unknown body fields.
-            model += "-weekly"
-            settings = {**settings, "extra_body": {"mimi_weekly_task": self._weekly_task}}
-        elif (self._weekly_task or self._auto_selection) and model.endswith((":mimi-hound", ":mimi-puppy")):
+            task = self._free_task
+            model += f"-{task.period}"
+            settings = {**settings, "extra_body": {f"mimi_{task.period}_task": task.task_id}}
+        elif (self._free_task or self._auto_selection) and model.endswith((":mimi-hound", ":mimi-puppy")):
             settings = {**settings, "extra_body": {"mimi_free_only": True}}
         provider = self.provider
         # Reapply on every request, including resumed conversations and custom
@@ -2067,7 +2060,7 @@ class TurnEngine:
             return {"error": "interrupted by user"}, "interrupted"
         token = tool_stop.set(stop or self._tool_cancel)
         model_token = tool_model.set(
-            self.background_model if self._using_weekly(self.model) else self.model
+            self.background_model if self._using_task(self.model) else self.model
         )
         try:
             return self._execute_tool_sync(tool_call)
@@ -2624,10 +2617,8 @@ class TurnEngine:
             }
             if source is not None:
                 message["source"] = source
-            if self._weekly_task:
-                message["_weekly_task"] = self._weekly_task
-                message["_weekly_model"] = self.selected_model
-                message["_weekly_models"] = list(self._weekly_models)
+            if self._free_task:
+                self._free_task.save(message)
             self.messages.append(message)
         self._steering = []
 
@@ -2647,7 +2638,7 @@ class TurnEngine:
         # one. Whole `notice` messages (error/interrupted/model-switch markers) are
         # display-only too: dropped entirely.
         _SIDECARS = ("source", "_display", "ts", "reasoning", "usage", "steering", "_images",
-                     "_weekly_task", "_weekly_model", "_weekly_models")
+                     "_free_task", "_weekly_task", "_weekly_model", "_weekly_models")
         # Auto-compaction (OPE-27): everything before the boundary is represented by the
         # compacted block. Outbound-only — the canonical history stays intact — and the
         # block+tail are byte-stable between turns, so prompt caching keeps working.

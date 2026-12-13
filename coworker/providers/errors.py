@@ -41,6 +41,10 @@ _NO_QUOTA = (
 )
 
 
+_TASK_UNAVAILABLE = {"WEEKLY_TASK_UNAVAILABLE", "DAILY_TASK_UNAVAILABLE"}
+_GATEWAY_LIMITS = _TASK_UNAVAILABLE | {"INSUFFICIENT_CREDITS", "FREE_TIER_EXHAUSTED"}
+
+
 def _coded_detail(data: object) -> Optional[dict]:
     if isinstance(data, dict):
         for detail in (data.get("detail"), data.get("error"), data):
@@ -61,7 +65,7 @@ def _gateway_detail(exc: Exception) -> Optional[dict]:
     if detail:
         return detail
     code = getattr(exc, "code", None)
-    if isinstance(code, str) and code.upper() in {"INSUFFICIENT_CREDITS", "FREE_TIER_EXHAUSTED", "WEEKLY_TASK_UNAVAILABLE"}:
+    if isinstance(code, str) and code.upper() in _GATEWAY_LIMITS:
         return {"code": code}
     text = str(exc)
     start = text.find("{")
@@ -95,8 +99,8 @@ def insufficient_credits(exc: Exception) -> bool:
     return str((_gateway_detail(exc) or {}).get("code", "")).upper() == "INSUFFICIENT_CREDITS"
 
 
-def weekly_unavailable(exc: Exception) -> bool:
-    return str((_gateway_detail(exc) or {}).get("code", "")).upper() == "WEEKLY_TASK_UNAVAILABLE"
+def task_unavailable(exc: Exception) -> bool:
+    return str((_gateway_detail(exc) or {}).get("code", "")).upper() in _TASK_UNAVAILABLE
 
 
 def _local_midnight_utc() -> str:
@@ -117,8 +121,8 @@ def friendly_gateway_error(exc: Exception, *, paid_exhausted: bool = False) -> O
     if not detail:
         return None
     code = str(detail.get("code") or "").upper()
-    if code == "WEEKLY_TASK_UNAVAILABLE":
-        return "This step is outside the free weekly allowance. No credits were spent. Try Mimi Hound."
+    if code in _TASK_UNAVAILABLE:
+        return "This step is outside the free task allowance. No credits were spent. Try Mimi Hound."
     if code == "FREE_TIER_EXHAUSTED":
         used, cap = detail.get("used"), detail.get("cap")
         count = f" ({used} of {cap} requests)" if isinstance(used, int) and isinstance(cap, int) else ""
@@ -131,7 +135,7 @@ def friendly_gateway_error(exc: Exception, *, paid_exhausted: bool = False) -> O
         return (
             f"Today's free allowance for Mimi Puppy and Mimi Hound is used up{count}. It "
             f"resets {_local_midnight_utc()}. Check Mimi Wolf and Werewolf in the model menu "
-            "for free weekly tasks. After those run out, choosing either model uses credits."
+            "for free tasks. After those run out, choosing either model uses credits."
         )
     if code == "INSUFFICIENT_CREDITS":
         return (
@@ -199,7 +203,7 @@ def is_transient(exc: Exception) -> bool:
     text = str(exc).lower()
     if any(marker in text for marker in _NO_QUOTA) or str(
         (_gateway_detail(exc) or {}).get("code", "")
-    ).upper() in {"INSUFFICIENT_CREDITS", "FREE_TIER_EXHAUSTED", "WEEKLY_TASK_UNAVAILABLE"}:
+    ).upper() in _GATEWAY_LIMITS:
         return False
     status = getattr(exc, "status_code", None)
     if status is None:

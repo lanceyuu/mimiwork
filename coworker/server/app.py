@@ -165,7 +165,7 @@ from ..attachments import (
     build_user_content,
     fresh_target,
 )
-from ..auto_model import AUTO_LABELS, PAID, WEEKLY_MODELS
+from ..auto_model import AUTO_LABELS, TASK_MODELS, FreeTask
 from ..engine import ApprovalOutcome
 from ..events import TurnOutcome
 from ..inbox import VIS_INBOX, VIS_INLINE, args_preview
@@ -2337,7 +2337,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         }
 
         async def run_turn(
-            content, *, retry: bool = False, display=None, auto_credits=False, weekly_week="", weekly_models=(),
+            content, *, retry: bool = False, display=None, auto_credits=False, free_task=None,
             paid_model="",
         ) -> None:
             # The receive loop atomically claims this session before scheduling the task.
@@ -2345,11 +2345,11 @@ def create_app(manager: SessionManager) -> FastAPI:
             outcome = TurnOutcome()
             try:
                 events = (
-                    engine.retry(weekly_week=weekly_week, paid_model=paid_model)
+                    engine.retry(free_task=free_task, paid_model=paid_model)
                     if retry
                     else engine.run(
                         content, display=display, auto_credits=auto_credits,
-                        weekly_week=weekly_week, weekly_models=weekly_models,
+                        free_task=free_task,
                     )
                 )
                 async for event in events:
@@ -2413,7 +2413,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                 # but never injected — without this it would silently ride into some
                 # future turn (or nowhere). Run it now as its own follow-up turn.
                 leftover = engine.drain_pending_steering()
-                if leftover and engine.selected_model in WEEKLY_MODELS:
+                if leftover and engine.selected_model in TASK_MODELS:
                     # The composer submitted a continuation without a new allowance
                     # or billing decision. Never promote it to a paid message.
                     await manager.broadcast_session(session_id, {
@@ -2435,7 +2435,7 @@ def create_app(manager: SessionManager) -> FastAPI:
 
         async def claim_turn(
             *, retry: bool = False, content=None, display=None, steer_text: str = "",
-            auto_credits: bool = False, weekly_week: str = "", weekly_models: tuple[str, ...] = (),
+            auto_credits: bool = False, free_task: FreeTask | None = None,
             paid_model: str = "",
         ) -> None:
             if not manager.try_mark_running(session_id):
@@ -2459,7 +2459,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                 return
             asyncio.create_task(run_turn(
                 content, retry=retry, display=display, auto_credits=auto_credits,
-                weekly_week=weekly_week, weekly_models=weekly_models, paid_model=paid_model,
+                free_task=free_task, paid_model=paid_model,
             ))
             # Start the engine's fresh cancellation scope before accepting another
             # frame, so an immediate Stop cannot be erased by run() initialization.
@@ -2534,15 +2534,15 @@ def create_app(manager: SessionManager) -> FastAPI:
                     # Re-run after a provider error (engine guards on the error-notice
                     # tail, so a stray frame is a no-op that still ends with turn_done).
                     model = message.get("model", "")
-                    week = message.get("weekly_week", "")
-                    if (not isinstance(model, str) or (model and model != engine.selected_model)
-                            or not isinstance(week, str) or (week and (
-                                model not in WEEKLY_MODELS or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", week)
-                            ))):
+                    try:
+                        free_task = FreeTask.from_frame(message, retry=True)
+                        if not isinstance(model, str) or (model and model != engine.selected_model):
+                            raise ValueError("Invalid retry selection")
+                    except ValueError:
                         await reject_input("Check the selected model and retry.")
                         await ws.send_json({"type": "session_status", "data": manager.session_status(session_id)})
                         continue
-                    await claim_turn(retry=True, weekly_week=week, paid_model=model if not week else "")
+                    await claim_turn(retry=True, free_task=free_task, paid_model=model if not free_task else "")
                 elif kind == "set_mode":
                     try:
                         engine.permissions.mode = Mode(message.get("mode"))
@@ -2658,22 +2658,10 @@ def create_app(manager: SessionManager) -> FastAPI:
                         continue
                     # Credit consent is bound to this explicit picker ID and this
                     # message. A queued steer cannot change a running task's budget.
-                    weekly_week = message.get("weekly_week", "")
-                    if not isinstance(weekly_week, str) or (weekly_week and (
-                        model not in AUTO_LABELS and model not in WEEKLY_MODELS
-                        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", weekly_week)
-                    )):
-                        await reject_input("Choose Mimi Auto, Wolf or Werewolf for a weekly task.")
-                        continue
-                    weekly_models = message.get("weekly_models", [])
-                    if "weekly_models" in message and (
-                        not weekly_week or not isinstance(weekly_models, list)
-                        or not 1 <= len(weekly_models) <= len(PAID)
-                        or any(tier not in PAID for tier in weekly_models)
-                        or len(set(weekly_models)) != len(weekly_models)
-                        or (model not in AUTO_LABELS and weekly_models != [model.partition(":")[2]])
-                    ):
-                        await reject_input("Check the weekly allowance for the selected model and try again.")
+                    try:
+                        free_task = FreeTask.from_frame(message)
+                    except ValueError:
+                        await reject_input("Check the free allowance for the selected model and try again.")
                         continue
                     auto_credits = message.get("auto_credits", False)
                     if not isinstance(auto_credits, bool) or (auto_credits and model not in AUTO_LABELS):
@@ -2715,8 +2703,8 @@ def create_app(manager: SessionManager) -> FastAPI:
                     ):
                         await reject_input("The task ended before your follow-up arrived. Check the model and send it again.")
                         continue
-                    if (model in AUTO_LABELS or weekly_week) and (
-                        model != engine.selected_model or ((weekly_week or auto_credits) and manager.is_running(session_id))
+                    if (model in AUTO_LABELS or free_task) and (
+                        model != engine.selected_model or ((free_task or auto_credits) and manager.is_running(session_id))
                     ):
                         await reject_input("The active model or task changed. Review the model and send again.")
                         continue
@@ -2744,8 +2732,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                             content=content,
                             display=display,
                             auto_credits=auto_credits,
-                            weekly_week=weekly_week,
-                            weekly_models=tuple(weekly_models),
+                            free_task=free_task,
                             # Only a plain typed message may steer a running turn:
                             # attachments and /skill runs need a fresh turn's framing.
                             steer_text=(
