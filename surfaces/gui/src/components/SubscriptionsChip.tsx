@@ -57,7 +57,7 @@ export function ChannelPicker({
     getConnectors()
       .then((cs) => {
         const s = cs.find((c) => c.name === "slack");
-        if (!s?.connected) return setTeams([]);
+        if (!s?.connected || s.mode === "browser") return setTeams([]);
         setTeams(
           s.mode === "relay"
             ? (s.workspaces || []).map((w) => ({

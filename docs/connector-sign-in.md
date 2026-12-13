@@ -1,0 +1,46 @@
+# Browser sign-in for Slack and Google Drive
+
+Open **Settings → Connectors**, choose **Connect**, then **Sign in with Slack** or **Sign in with Google**. Approve access in the system browser and return to MimiWork. The connection appears automatically. Closing the sign-in dialog cancels the attempt.
+
+- **Google Drive** can search, browse and read files. Choose **Add account** to connect another address or renew access to an existing one. The first account stays the default until you change it.
+- **Slack** looks up channels and sends messages and files as the signed-in person. MimiWork uses separate permissions for these actions. Receiving direct messages, responding to mentions and handling Inbox approvals require a Slack bot. To use a bot, disconnect browser Slack and choose **Manual** for Socket Mode.
+
+## One-time setup for MimiWork maintainers
+
+Each service needs a registered desktop client. Configure these once for the distributed app. Until a registration is available, the connector explains the setup requirement and keeps the manual option available.
+
+### Slack
+
+Create a dedicated app at [Slack apps](https://api.slack.com/apps) using [the MimiWork manifest](slack-desktop-manifest.json). Choose the workspace for testing. Under **OAuth & Permissions**, verify the following settings.
+
+- Enable [PKCE for public clients](https://docs.slack.dev/authentication/using-pkce/). Slack treats this as a one-way change.
+- Register exactly `http://localhost:43851/slack/oauth/callback`. MimiWork listens on the loopback interface during an active sign-in.
+- Request only the user scopes `channels:read`, `groups:read`, `chat:write`, `files:write`. Slack desktop redirects support user scopes only.
+- Record the **Client ID** from **Basic Information**. For additional workspaces, check [Slack distribution requirements](https://docs.slack.dev/distribution/).
+
+### Google Drive
+
+1. Enable the [Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) in the MimiWork project. Configure the consent screen and add your test accounts if the app is in testing.
+2. Select the [restricted Drive read-only scope](https://developers.google.com/workspace/drive/api/guides/api-specific-auth), `https://www.googleapis.com/auth/drive.readonly`. Check the applicable verification requirements before distributing the app.
+3. Create a [Desktop app OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app) under [Google Auth Platform, Clients](https://console.cloud.google.com/auth/clients). Use the client ID and the accompanying Desktop client secret if issued. The desktop callback uses a temporary port on `127.0.0.1`.
+
+## Where to configure the clients
+
+| Setting | Local environment or MimiWork state folder's `.env` | GitHub Actions for macOS and Windows |
+| --- | --- | --- |
+| Slack client ID | `MIMIWORK_SLACK_CLIENT_ID` | Variable `MIMIWORK_SLACK_CLIENT_ID` |
+| Google Desktop client ID | `MIMIWORK_GOOGLE_CLIENT_ID` | Variable `MIMIWORK_GOOGLE_CLIENT_ID` |
+| Google Desktop client secret, if issued | `MIMIWORK_GOOGLE_CLIENT_SECRET` | Secret `MIMIWORK_GOOGLE_DESKTOP_CLIENT_SECRET` |
+
+The state folder defaults to `~/.config/coworker` on macOS and Linux and `%APPDATA%\coworker` on Windows. Local environment variables take precedence over the state folder's settings. Both override packaged defaults. For a local distributable, pass the local environment variables to the packaging script. Both release jobs use the same PyInstaller spec.
+
+**Anyone with the desktop app can inspect its packaged client settings.** Supply only installed-app credentials. Keep confidential web client secrets, Slack signing secrets, personal access tokens and refresh tokens out of these settings. MimiWork generates a fresh PKCE verifier and state for each sign-in and stores granted access locally in its [credential file](../PRIVACY.md). Disconnect removes local access. To revoke the provider grant, use the provider's account settings.
+
+## Check a configured installation
+
+- Start each sign-in and decline access. The dialog should offer another attempt and keep existing accounts.
+- Sign in to Slack. Check the workspace and username, ask Mimi to prepare a message to a test channel and decline the send approval. No message should be posted.
+- Sign in to Drive, search for a known file, then add a second account. Confirm the original default is unchanged. Check a read again after the first access token expires.
+- Disconnect both services and check that their tools disappear on the next message in an existing conversation.
+
+For automated checks without a live account, run `pytest tests/test_connector_browser_signin.py tests/test_slack_oauth.py tests/test_drive_oauth.py` and, from `surfaces/gui`, `npx playwright test e2e/connector-browser-sign-in.spec.ts`.

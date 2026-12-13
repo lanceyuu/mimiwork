@@ -666,6 +666,8 @@ export interface Connector {
   brand_color: string; // hex brand color, e.g. "#611f69" (fallback gray "#6b7280")
   logo: string; // stable logo id keyed into the frontend registry (empty → fallback glyph)
   aliases?: string[]; // extra typeahead terms ("calendar" surfaces Outlook)
+  browser_auth?: boolean; // Native sign-in through the provider in the system browser
+  browser_configured?: boolean;
   mcp?: boolean; // MCP-backed one-click (vendor-hosted MCP + local OAuth — no cloud sign-in)
   mcp_server?: string;
   mcp_status?: string;
@@ -680,7 +682,7 @@ export interface Connector {
   managed: boolean; // one-click managed OAuth available (needs cloud sign-in)
   managed_paused?: boolean; // one-click temporarily off (e.g. Google CASA pending) — badge "Coming soon"
   managed_profile: boolean; // current profile came from managed OAuth (vs manual paste)
-  mode?: string; // "relay" for the managed cloud path; "" for manual/token connect
+  mode?: string; // "browser" for native OAuth, "mcp" for MCP, "" for manual credentials
   workspaces?: SlackWorkspace[]; // Slack only: connected workspaces (managed relay)
   // Gmail/Calendar: email-keyed rows; generic account connectors (notion,
   // attio, posthog, …): AccountRow. The detail pages narrow by connector.
@@ -691,6 +693,29 @@ export interface Connector {
   installations?: GithubInstallation[]; // GitHub only: App installations (managed relay)
 }
 
+function browserConnectUrl(name: string, flowId?: string): string {
+  const base = `${httpBase()}/v1/connectors/${encodeURIComponent(name)}/browser-connect`;
+  return flowId ? `${base}/${encodeURIComponent(flowId)}` : base;
+}
+
+export async function startBrowserConnect(name: string): Promise<{ ok: boolean; flow_id?: string; error?: string }> {
+  const res = await fetch(browserConnectUrl(name), { method: "POST" });
+  return res.json();
+}
+
+// An existing connection says nothing about whether this particular account was added.
+export async function getBrowserConnect(name: string, flowId: string): Promise<{
+  ok: boolean;
+  status: "authorizing" | "connected" | "failed";
+  error?: string;
+}> {
+  const res = await fetch(browserConnectUrl(name, flowId), { cache: "no-store" });
+  return res.json();
+}
+
+export async function cancelBrowserConnect(name: string, flowId: string): Promise<void> {
+  await fetch(browserConnectUrl(name, flowId), { method: "DELETE" });
+}
 
 /** One-click connect for an MCP-backed connector (monday, asana, jira): the sidecar
  * opens the vendor's sign-in in the browser (local OAuth, no cloud account needed);

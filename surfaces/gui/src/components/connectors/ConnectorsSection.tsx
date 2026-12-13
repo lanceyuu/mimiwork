@@ -36,6 +36,7 @@ const DETAIL_PAGES: Partial<Record<string, (p: DetailProps) => JSX.Element>> = {
   slack: (p) => <SlackDetail {...p} />,
   gmail: (p) => <GmailDetail {...p} />,
   google_calendar: (p) => <CalendarDetail {...p} />,
+  google_drive: (p) => <AccountsDetail {...p} />,
   hubspot: (p) => <HubSpotDetail {...p} />,
   github: (p) => <GithubDetail {...p} />,
   // Generic multi-account connectors (accounts.py layer) share one page.
@@ -83,7 +84,7 @@ export function ConnectorsSection() {
           /* Pre-connect page (§38). When a connect completes, the poll flips
              c.connected and this same route re-renders as the connected page. */
           <AvailableDetail c={c} onChanged={refresh} />
-        ) : Page && c.mode !== "mcp" ? (
+        ) : Page && c.mode !== "mcp" && !(c.name === "slack" && c.mode === "browser") ? (
           <Page c={c} slack={slack} onChanged={refresh} />
         ) : (
           <GenericDetail
@@ -132,7 +133,7 @@ function GenericDetail({
                 : c.account || (c.auth === "none" ? "Built in" : "Connected")}
           </div>
         </div>
-        {c.mode === "mcp" && (
+        {(c.mode === "mcp" || (c.mode === "browser" && c.browser_configured)) && (
           <button className="text-[12.5px] text-accent shrink-0" onClick={() => setConnecting(true)}>
             Reconnect
           </button>
@@ -153,6 +154,11 @@ function GenericDetail({
 
       {c.mcp_error && <div className="text-[12.5px] text-danger mb-3">{c.mcp_error}<ReportProblem error={c.mcp_error} context="connectors" /></div>}
       {connecting && <AddConnectionModal c={c} onChanged={onChanged} onClose={() => setConnecting(false)} />}
+      {c.name === "slack" && c.mode === "browser" && (
+        <p className="text-[13px] text-muted mb-3">
+          MimiWork sends messages and files as you. To receive messages or handle approvals in Slack, disconnect and set up Socket Mode under Manual.
+        </p>
+      )}
 
       {c.mode === "mcp" && !c.tools.length ? (
         <p className="text-[13px] text-muted">This server's tools load automatically with your next message.</p>

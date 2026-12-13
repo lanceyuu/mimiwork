@@ -477,16 +477,14 @@ DESCRIPTORS: list[ConnectorDescriptor] = [
         name="slack",
         title="Slack",
         icon="#",
-        blurb="Two-way messaging through your own Slack app (Socket Mode).",
+        blurb="Send messages and files as yourself or connect a Slack bot.",
         auth="socket_app",
         two_way=True,
         channels=True,
         brand_color="#611f69",
         logo="slack",
-        # One-click managed OAuth (the cloud relay): signed in, the GUI shows
-        # "Connect Slack with one click" (no tokens). The manual Socket-Mode
-        # fields below stay as the always-available fallback (slack → slack in
-        # PROVIDER_FOR_CONNECTOR drives the broker start).
+        # Desktop OAuth grants user permissions. Socket Mode still needs both
+        # bot and app credentials for inbound mentions and direct messages.
         managed=True,
         fields=[
             Field(

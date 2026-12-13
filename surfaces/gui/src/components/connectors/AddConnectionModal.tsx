@@ -6,13 +6,9 @@ import {
 import { ConnectorBadge } from "../../connectors/ConnectorIcon";
 import { ConnectSetup } from "../ManageTabs";
 import { PILL_LINE } from "./ui";
+import { BrowserSignIn } from "./BrowserSignIn";
 import { McpOneClick } from "./McpOneClick";
 import { ReportProblem } from "../ReportProblem";
-
-// The ONE place a connection gets added (UX-DECISIONS §21): the detail page's header
-// button (or the list's Connect pill) opens this sheet. Connectors with two connect
-// modes get a One click | Manual pill switcher; single-mode connectors render their
-// existing ConnectSetup directly (Gmail's managed flow skips the modal entirely).
 
 const INPUT =
   "w-full px-3 py-2 rounded-lg border border-line bg-paper text-[13px] text-ink outline-none focus:border-accent";
@@ -28,16 +24,6 @@ export function AddConnectionModal({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  // MCP-backed one-click (§42): local OAuth against the vendor's hosted MCP server —
-  // with manual fields alongside (jira, asana) it's a second mode; alone (monday)
-  // it IS the connect flow.
-  const mcpBacked = !!c.mcp;
-  // The broker-based one-clicks (Slack/GitHub/HubSpot/generic) were removed with
-  // the hosted relay; only the fully-local MCP OAuth keeps a
-  // one-click pane. Slack keeps its guided manual (Socket Mode) flow.
-  const twoModes = mcpBacked && c.fields.length > 0;
-  const [pane, setPane] = useState<"one" | "manual">("one");
-
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -65,56 +51,52 @@ export function AddConnectionModal({
           </button>
         </div>
 
-        {twoModes ? (
-          <>
-            <div className="px-5 pt-4">
-              <div className="inline-flex rounded-full p-0.5 bg-paper text-[12.5px] font-medium">
-                {(["one", "manual"] as const).map((p) => (
-                  <button
-                    key={p}
-                    data-testid={`modal-pane-${p}`}
-                    className={
-                      "px-3.5 py-1 rounded-full " +
-                      (pane === p ? "bg-panel shadow-sm text-ink border border-line" : "text-muted")
-                    }
-                    onClick={() => setPane(p)}
-                  >
-                    {p === "one" ? "One click" : "Manual"}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {pane === "one" ? (
-              <McpOneClick c={c} onConnected={() => { onChanged(); onClose(); }} />
-            ) : c.name === "slack" ? (
-              <SlackManual onConnected={() => { onChanged(); onClose(); }} />
-            ) : (
-              <div className="px-1.5 pb-2">
-                <ConnectSetup c={c} onConnected={() => { onChanged(); onClose(); }} manualOnly />
-              </div>
-            )}
-          </>
-        ) : mcpBacked ? (
-          /* MCP-backed with no manual fields (monday): one-click IS the flow. */
-          <McpOneClick c={c} onConnected={() => { onChanged(); onClose(); }} />
-        ) : c.name === "slack" ? (
-          <SlackManual onConnected={() => { onChanged(); onClose(); }} />
-        ) : (
-          <div className="px-1.5 pb-2">
-            {/* Existing combined setup (managed button + manual fields) for everything else. */}
-            <ConnectSetup c={c} onConnected={() => { onChanged(); onClose(); }} />
-          </div>
-        )}
+        <ConnectionOptions c={c} onConnected={() => { onChanged(); onClose(); }} />
       </div>
     </div>
   );
 }
 
-// One-click pane for generic managed connectors (Notion, Attio, …): sign in
-// with the service in the browser; each consent lands as its own account.
-
-
-
+// Settings and the conversation's Access panel offer the same sign-in choices.
+export function ConnectionOptions({ c, onConnected }: { c: Connector; onConnected: () => void }) {
+  const [pane, setPane] = useState<"one" | "manual">("one");
+  const browser = !!c.browser_auth;
+  const oneClick = browser || !!c.mcp;
+  const twoModes = oneClick && c.fields.length > 0 && !(c.name === "slack" && c.connected && browser);
+  return (
+    <>
+      {twoModes && (
+        <div className="px-5 pt-4">
+          <div className="inline-flex rounded-full p-0.5 bg-paper text-[12.5px] font-medium">
+            {(["one", "manual"] as const).map((p) => (
+              <button
+                key={p}
+                data-testid={`modal-pane-${p}`}
+                aria-pressed={pane === p}
+                className={
+                  "px-3.5 py-1 rounded-full " +
+                  (pane === p ? "bg-panel shadow-sm text-ink border border-line" : "text-muted")
+                }
+                onClick={() => setPane(p)}
+              >
+                {p === "manual" ? "Manual" : browser ? "Browser sign-in" : "One click"}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {oneClick && pane === "one" ? (
+        browser ? <BrowserSignIn c={c} onConnected={onConnected} /> : <McpOneClick c={c} onConnected={onConnected} />
+      ) : c.name === "slack" ? (
+        <SlackManual onConnected={onConnected} />
+      ) : (
+        <div className="px-1.5 pb-2">
+          <ConnectSetup c={c} onConnected={onConnected} manualOnly />
+        </div>
+      )}
+    </>
+  );
+}
 
 function SlackManual({ onConnected }: { onConnected: () => void }) {
   const [bot, setBot] = useState("");
@@ -143,7 +125,7 @@ function SlackManual({ onConnected }: { onConnected: () => void }) {
       </button>
       {error && <div className="text-[12.5px] text-danger">{error}<ReportProblem error={error} context="connectors" /></div>}
       <p className="text-[12px] text-warnInk text-center">
-        One mode at a time — this pauses any relay workspaces.
+        Socket Mode lets MimiWork receive Slack messages and handle approvals.
       </p>
     </div>
   );

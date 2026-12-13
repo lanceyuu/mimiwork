@@ -26,6 +26,7 @@ import {
 import { ConnectorBadge } from "../connectors/ConnectorIcon";
 import { indexConnectors, labelFor, visualFor, type ConnectorMap } from "../connectors/visuals";
 import { Icon } from "./Icon";
+import { ConnectionOptions } from "./connectors/AddConnectionModal";
 import { ConnectSetup } from "./ManageTabs";
 import { ChannelPicker } from "./SubscriptionsChip";
 import { Toggle } from "./Toggle";
@@ -216,6 +217,10 @@ export function AccessSection({
               onDone={() => {
                 const name = connectFor.name;
                 setConnectFor(null);
+                // Browser Slack can send while only Socket Mode can listen.
+                if (connectFor.browser_auth) {
+                  getConnectors().then((list) => setByName(indexConnectors(list))).catch(() => {});
+                }
                 if (addedFrom === name) {
                   // Added from THIS session's panel → also enable it here explicitly (a
                   // catalog connector need not be in the persona's default-on set).
@@ -422,6 +427,7 @@ function ConnectInline({
   onBack: () => void;
 }) {
   useEffect(() => {
+    if (c.browser_auth) return; // BrowserSignIn tracks the specific attempt.
     const t = setInterval(async () => {
       try {
         const list = await getConnectors();
@@ -431,7 +437,7 @@ function ConnectInline({
       }
     }, 2500);
     return () => clearInterval(t);
-  }, [c.name, onDone]);
+  }, [c.name, c.browser_auth, onDone]);
 
   return (
     <div>
@@ -444,7 +450,9 @@ function ConnectInline({
       </button>
       {c.blurb && <p className="text-[12px] text-muted mb-1 leading-relaxed">{c.blurb}</p>}
       <div className="-mx-2">
-        <ConnectSetup c={c} onConnected={onDone} />
+        {c.browser_auth
+          ? <ConnectionOptions c={c} onConnected={onDone} />
+          : <ConnectSetup c={c} onConnected={onDone} />}
       </div>
       {/* Scope semantics, stated once (owner ask 2026-07-13): connecting is account-level,
           the toggle above is what scopes it to a session. */}

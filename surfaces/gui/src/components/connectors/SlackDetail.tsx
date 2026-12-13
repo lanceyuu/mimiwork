@@ -3,6 +3,7 @@ import {
   addSlackApprovalOwner,
   allowUser,
   disallowUser,
+  disconnectConnector,
   disconnectSlackWorkspace,
   getSlackDirectory,
   getSubscriptions,
@@ -97,6 +98,16 @@ export function SlackDetail({ c, slack, onChanged }: DetailProps) {
           <button className={PILL_ACCENT} data-testid="add-workspace-btn" onClick={() => setAdding(true)}>
             ＋ Add workspace
           </button>
+        ) : c.browser_auth ? (
+          <button
+            className="text-[12.5px] text-danger/80 hover:text-danger shrink-0"
+            onClick={async () => {
+              await disconnectConnector(c.name);
+              onChanged();
+            }}
+          >
+            Disconnect
+          </button>
         ) : null}
       </div>
 
@@ -128,6 +139,11 @@ export function SlackDetail({ c, slack, onChanged }: DetailProps) {
       {/* Manual Socket Mode: one workspace, the flat allow-list (unchanged semantics). */}
       {c.connected && !relay && (
         <div data-testid="slack-manual-card">
+          {c.browser_configured && (
+            <p className="text-[12.5px] text-muted">
+              To switch to sending as yourself, disconnect Socket Mode first, then choose Browser sign-in.
+            </p>
+          )}
           <div className={GRP_H}>{c.account || "workspace"} <span className="font-normal text-faint">· manual tokens</span></div>
           <div className={GRP}>
             <PeopleRow

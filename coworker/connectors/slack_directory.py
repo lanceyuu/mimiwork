@@ -1,9 +1,8 @@
-"""Workspace rosters for the Slack pickers (people + channels).
+"""Workspace rosters for Slack pickers and channel-name lookup.
 
 Backs "find your name in a list" instead of the park→approve-only flow, and
-channel-by-name instead of pasted IDs. Pure reads on scopes every install
-already granted (`users:read`, `channels:read`, `groups:read`) — no consent
-bump, and the roster never leaves this machine (in-memory cache, not the
+channel-by-name instead of pasted IDs. Browser sign-in only looks up channels.
+Socket Mode can also look up members. Rosters stay in memory (not the
 SecretStore; names/ids are routing metadata, not content).
 
 Slack API notes: `users.list` is Tier-2 (~20 req/min) and Slack's own guidance
@@ -15,6 +14,7 @@ hint "invite @MimiWork in Slack" instead of silently failing to listen.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from typing import Any, Optional
@@ -28,9 +28,9 @@ _PAGE_LIMIT = 200
 _CHANNEL_PAGE_LIMIT = 999
 _MAX_PAGES = 25  # caps both sweeps — beyond that, type more letters
 
-# (team_id, kind) → (fetched_at, rows). Module-level on purpose: survives
-# request handlers but not the process — nothing roster-shaped is persisted.
-_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+# Different users in the same workspace can see different private channels.
+# Include a credential digest so reconnects cannot reuse someone else's roster.
+_CACHE: dict[tuple[str, str], tuple[bytes, float, list[dict[str, Any]]]] = {}
 
 
 def _api_base() -> str:
@@ -79,13 +79,14 @@ def _get_pages(
     return rows
 
 
-def _cached(team_id: str, kind: str, fetch, refresh: bool) -> list[dict[str, Any]]:
+def _cached(team_id: str, kind: str, token: str, fetch, refresh: bool) -> list[dict[str, Any]]:
     now = time.time()
+    digest = hashlib.sha256(token.encode()).digest()
     hit = _CACHE.get((team_id, kind))
-    if hit and not refresh and now - hit[0] < _TTL:
-        return hit[1]
+    if hit and not refresh and hit[0] == digest and now - hit[1] < _TTL:
+        return hit[2]
     rows = fetch()
-    _CACHE[(team_id, kind)] = (now, rows)
+    _CACHE[(team_id, kind)] = (digest, now, rows)
     return rows
 
 
@@ -142,7 +143,7 @@ def list_members(
         return out
 
     try:
-        rows = _cached(team_id, "members", fetch, refresh)
+        rows = _cached(team_id, "members", token, fetch, refresh)
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, "members": _rank(rows, query, "name", limit)}
@@ -161,6 +162,13 @@ def list_channels(
     token = _bot_token(secrets, team_id)
     if not token:
         return {"ok": False, "error": "workspace not connected"}
+    return channels_for_token(team_id, token, query, limit, refresh=refresh)
+
+
+def channels_for_token(
+    team_id: str, token: str, query: str, limit: int, *, refresh: bool = False
+) -> dict[str, Any]:
+    """Resolve names with the same credential that will send the message."""
 
     def fetch() -> list[dict[str, Any]]:
         chans = _get_pages(
@@ -182,7 +190,7 @@ def list_channels(
         ]
 
     try:
-        rows = _cached(team_id, "channels", fetch, refresh)
+        rows = _cached(team_id, "channels", token, fetch, refresh)
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, "channels": _rank(rows, query, "name", limit)}

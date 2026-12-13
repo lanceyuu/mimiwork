@@ -204,6 +204,18 @@ class SecretStore:
             store[profile] = data
             self._write(store)
 
+    def replace_if_unchanged(
+        self, profile: str, expected: dict[str, Any], data: dict[str, Any]
+    ) -> bool:
+        """A slow token refresh must never undo a disconnect or a newer sign-in."""
+        with self._lock:
+            store = self._read()
+            if profile not in store or self.resolve(store[profile]) != expected:
+                return False
+            store[profile] = data
+            self._write(store)
+            return True
+
     def delete(self, profile: str) -> bool:
         with self._lock:
             store = self._read()

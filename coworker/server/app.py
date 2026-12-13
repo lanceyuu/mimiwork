@@ -136,7 +136,7 @@ def _browser_page(
         "</style></head><body>"
         '<div class="card"><div class="mark"><i></i>MimiWork</div>'
         f"{icon}<h1>{_html.escape(title)}</h1><p>{_html.escape(detail)}</p>{err}</div>"
-        '<div class="foot">Served locally by MimiWork on your Mac</div>'
+        '<div class="foot">Served locally by MimiWork on this computer</div>'
         "</body></html>"
     )
 
@@ -171,10 +171,13 @@ from ..events import TurnOutcome
 from ..inbox import VIS_INBOX, VIS_INLINE, args_preview
 from ..permissions import Mode
 from ..providers import AssistantTurn
+from .connector_oauth import ConnectorSignIns
 from .manager import SessionManager
 
 
 def create_app(manager: SessionManager) -> FastAPI:
+    sign_ins = ConnectorSignIns(manager.secrets, _browser_page)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
@@ -190,6 +193,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         # Mail is kept up to date from launch on, so it is current when it is opened.
         manager.mail.keep_synced()
         yield
+        await sign_ins.close()
         await manager.aclose()  # stop gateway + close MCP connections on shutdown
 
     app = FastAPI(title="coworker", version="0.0.0", lifespan=lifespan)
@@ -1168,6 +1172,7 @@ def create_app(manager: SessionManager) -> FastAPI:
 
     @app.post("/v1/connectors/{name}/connect")
     async def connector_connect(name: str, body: dict) -> dict[str, Any]:
+        await sign_ins.cancel(name)
         fields = body.get("fields") if isinstance(body, dict) else None
         # experimental connectors require the caller to explicitly acknowledge the risk notice
         acknowledged = bool(isinstance(body, dict) and body.get("acknowledge_risk"))
@@ -1180,6 +1185,19 @@ def create_app(manager: SessionManager) -> FastAPI:
         if result.get("ok"):
             await _refresh_listeners_if_two_way(name)
         return result
+
+    @app.post("/v1/connectors/{name}/browser-connect")
+    async def start_sign_in(name: str) -> dict[str, Any]:
+        return sign_ins.start(name)
+
+    @app.get("/v1/connectors/{name}/browser-connect/{flow_id}")
+    async def sign_in_status(name: str, flow_id: str) -> dict[str, Any]:
+        return sign_ins.status(name, flow_id)
+
+    @app.delete("/v1/connectors/{name}/browser-connect/{flow_id}")
+    async def cancel_sign_in(name: str, flow_id: str) -> dict[str, Any]:
+        await sign_ins.cancel(name, flow_id)
+        return {"ok": True}
 
     @app.post("/v1/connectors/{name}/mcp-connect")
     async def connector_mcp_connect(name: str) -> dict[str, Any]:
@@ -1196,6 +1214,7 @@ def create_app(manager: SessionManager) -> FastAPI:
 
     @app.post("/v1/connectors/{name}/disconnect")
     async def connector_disconnect(name: str) -> dict[str, Any]:
+        await sign_ins.cancel(name)
         result = manager.disconnect_connector(name)
         if name == "email":
             # Mail must not keep a logged-in connection, or anyone's mail on disk, for a
@@ -1209,7 +1228,7 @@ def create_app(manager: SessionManager) -> FastAPI:
 
     @app.get("/v1/connectors/slack/status")
     async def slack_status() -> dict[str, Any]:
-        """Slack Socket Mode connection health (manual credentials)."""
+        """Connection status for Slack browser sign-in or Socket Mode."""
         return manager.slack_status()
 
 
@@ -1278,6 +1297,7 @@ def create_app(manager: SessionManager) -> FastAPI:
 
         if not accounts.is_account_connector(name):
             return {"ok": False, "error": "not a multi-account connector"}
+        await sign_ins.cancel(name)
         return accounts.disconnect_account(manager.secrets, name, account_id)
 
     @app.post("/v1/connectors/{name}/accounts/{account_id}/default")

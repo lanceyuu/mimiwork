@@ -6,19 +6,13 @@ import {
 } from "../../api";
 import { ConnectorBadge } from "../../connectors/ConnectorIcon";
 import { ConnectSetup } from "../ManageTabs";
+import { AddConnectionModal } from "./AddConnectionModal";
 import type { DetailProps } from "./ConnectorsSection";
 import { ToolsDisclosure } from "./ToolsDisclosure";
 import { FOOT, GRP, GRP_H, PILL_ACCENT, ROW, TAG_ACCENT, XBTN } from "./ui";
 
-// The generic detail page for multi-account connectors on the accounts layer
-// (Notion, Attio, PostHog, Mixpanel, Amplitude, Apollo, Hunter — batch 2).
-// Same grammar as the Calendar page: an Accounts group with a Default badge,
-// make-default, per-account ×. "＋ Add account" launches managed OAuth when
-// the connector has it (and the user is signed in); the manual token form is
-// always available underneath — signed out or in, local-only stays first-class.
-
 export function AccountsDetail({ c, slack: _slack, onChanged }: DetailProps) {
-  const [showManual, setShowManual] = useState(false);
+  const [adding, setAdding] = useState(false);
   const accounts = (c.accounts ?? []) as AccountRow[];
 
   return (
@@ -45,7 +39,7 @@ export function AccountsDetail({ c, slack: _slack, onChanged }: DetailProps) {
         <button
           className={PILL_ACCENT}
           data-testid="add-account-btn"
-          onClick={() => setShowManual((v) => !v)}
+          onClick={() => setAdding((v) => !v)}
         >
           ＋ Add account
         </button>
@@ -62,7 +56,9 @@ export function AccountsDetail({ c, slack: _slack, onChanged }: DetailProps) {
         </>
       )}
 
-      {(showManual || !c.connected) && (
+      {c.browser_auth ? (
+        adding && <AddConnectionModal c={c} onChanged={onChanged} onClose={() => setAdding(false)} />
+      ) : (adding || !c.connected) && (
         <>
           <div className={GRP_H + (accounts.length ? "" : " !mt-0")}>
             {c.managed ? "Add manually" : "Add an account"}
@@ -72,7 +68,7 @@ export function AccountsDetail({ c, slack: _slack, onChanged }: DetailProps) {
               <ConnectSetup
                 c={c}
                 onConnected={() => {
-                  setShowManual(false);
+                  setAdding(false);
                   onChanged();
                 }}
               />
@@ -83,8 +79,9 @@ export function AccountsDetail({ c, slack: _slack, onChanged }: DetailProps) {
 
       <ToolsDisclosure c={c} onChanged={onChanged} />
       <div className={FOOT + " mt-2"}>
-        Each account stays separate — tool results and approvals name the account
-        they used.
+        {c.browser_auth
+          ? "To reconnect, choose Add account and sign in with the same Google account."
+          : "Each account stays separate — tool results and approvals name the account they used."}
       </div>
     </div>
   );

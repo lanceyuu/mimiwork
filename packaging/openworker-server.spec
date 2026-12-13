@@ -20,6 +20,7 @@ spawns this sidecar with the Windows CREATE_NO_WINDOW flag (see src-tauri/src/li
 hides the window while keeping stdio intact.
 """
 
+import json
 import os
 import sys
 
@@ -40,6 +41,24 @@ INCLUDE_EXPERIMENTAL = os.environ.get("COWORKER_EXPERIMENTAL") == "1"
 hiddenimports = []
 datas = []
 binaries = []
+
+# Public native client registrations only. Google names a Desktop app field
+# "client_secret", but installed clients cannot keep it confidential. Never
+# bundle a web client secret, Slack signing secret or a user's credentials.
+desktop_clients = {
+    name: os.environ[name].strip()
+    for name in (
+        "MIMIWORK_SLACK_CLIENT_ID",
+        "MIMIWORK_GOOGLE_CLIENT_ID",
+        "MIMIWORK_GOOGLE_CLIENT_SECRET",
+    )
+    if os.environ.get(name, "").strip()
+}
+if desktop_clients:
+    config_path = os.path.join(workpath, "desktop_oauth.json")
+    with open(config_path, "w", encoding="utf-8") as config:
+        json.dump(desktop_clients, config)
+    datas.append((config_path, "coworker/connectors"))
 
 # Playwright's own async_api hook collects the JavaScript package. Classify
 # node as an executable too, so the one-directory bundle retains execute bits.

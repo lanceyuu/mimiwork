@@ -26,6 +26,14 @@ class ConnectorToolDef:
 
 TOOL_DEFS: tuple[ConnectorToolDef, ...] = (
     ConnectorToolDef(
+        "slack", "slack_send_message", "Send a message", "write",
+        "Post a Slack message as you.",
+    ),
+    ConnectorToolDef(
+        "slack", "slack_send_file", "Send a file", "write",
+        "Share a file from this conversation’s folders as you.",
+    ),
+    ConnectorToolDef(
         "browser",
         "browser_read_url",
         "Read public URL",
@@ -1304,6 +1312,11 @@ def active_tool_defs(secrets: SecretStore, connector: str) -> list[ConnectorTool
     API tool set and a pinned MCP set (jira) exposes exactly one of them, following
     the profile's mode; single-set connectors are unaffected."""
     defs = TOOLS_BY_CONNECTOR.get(connector, [])
+    if connector == "slack":
+        profile = secrets.get("slack:default") or {}
+        # Socket Mode uses the separate bot messaging tools and permissions.
+        if profile and profile.get("mode") != "browser":
+            return []
     mcp = [t for t in defs if t.name.startswith("mcp__")]
     api = [t for t in defs if not t.name.startswith("mcp__")]
     if not mcp or not api:

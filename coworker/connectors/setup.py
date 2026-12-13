@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..secrets import SecretStore
+from .browser_oauth import provider_for
 from .catalog_copy import about_for, access_for
 from .descriptors import (
     configured_mcp_server,
@@ -37,6 +38,8 @@ def _profile_connected(descriptor, profile: dict[str, Any]) -> bool:
         return False
     if descriptor.auth == "none":
         return True
+    if descriptor.name == "slack" and profile.get("mode") == "browser":
+        return bool(profile.get("access_token") and profile.get("team_id"))
     if profile.get("mode") == "relay":
         # Leftover managed-relay profile: the cloud relay was removed, so this
         # counts as NOT connected — the UI must not claim a dead pipe works.
@@ -126,6 +129,10 @@ def connector_list(secrets: SecretStore) -> list[dict[str, Any]]:
                 else profile.get("mode") or ""
             ),
         }
+        provider = provider_for(d.name)
+        if provider:
+            entry["browser_auth"] = True
+            entry["browser_configured"] = bool(provider.client_config(secrets))
         if d.mcp_url:
             entry["mcp_server"] = mcp_name
             entry["mcp_status"] = (
@@ -134,6 +141,8 @@ def connector_list(secrets: SecretStore) -> list[dict[str, Any]]:
                 else "configured" if mcp_connected else "needs_auth"
             )
         if d.name == "slack":
+            if profile.get("mode") == "browser":
+                entry.update(two_way=False, channels=False, auth="oauth")
             # Managed relay is multi-workspace: each `slack:team:*` profile is one
             # connected workspace with its OWN allow-list (ids are workspace-scoped).
             entry["workspaces"] = _slack_workspaces(secrets)
@@ -325,6 +334,8 @@ def connect_connector(
     # mask-equal — submission means "keep what's stored", not "overwrite with the mask". (This is
     # the bug that reset a real token down to its 6-char placeholder.)
     existing = secrets.get(f"{name}:default") or {}
+    if name == "slack" and existing.get("mode") == "browser":
+        return {"ok": False, "error": "Disconnect Slack before switching to Socket Mode."}
 
     def _resolved(f) -> str:
         v = str(fields.get(f.key) or "").strip()

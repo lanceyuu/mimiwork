@@ -30,7 +30,7 @@ interface QuickTemplate {
   deliver?: boolean; // Morning brief's deliver-to choice
   day: string;
   time: string;
-  instructions: (ctx: { repo: string; channel: string; deliver: "app" | "slack"; topics: string }) => string;
+  instructions: (ctx: { repo: string; channel: string; deliver: "app" | "slack"; topics: string; slackTool: string }) => string;
 }
 
 const TEMPLATES: QuickTemplate[] = [
@@ -48,10 +48,10 @@ const TEMPLATES: QuickTemplate[] = [
     consent: true,
     day: "monday",
     time: "09:00",
-    instructions: ({ repo, channel }) =>
+    instructions: ({ repo, channel, slackTool }) =>
       `Summarize activity since the last digest in the GitHub repository ${repo || "(the connected repository)"}: ` +
       `merged pull requests, notable commits, and anything needing attention. ` +
-      `Post the digest to the Slack channel ${channel} using send_message.`,
+      `Post the digest to the Slack channel ${channel} using ${slackTool}.`,
   },
   {
     key: "pipeline",
@@ -66,10 +66,10 @@ const TEMPLATES: QuickTemplate[] = [
     consent: true,
     day: "monday",
     time: "09:00",
-    instructions: ({ channel }) =>
+    instructions: ({ channel, slackTool }) =>
       `Review HubSpot activity since the last digest: deals that changed stage, deals going ` +
       `quiet, and deals past their close date. Post a short pipeline digest to the Slack ` +
-      `channel ${channel} using send_message.`,
+      `channel ${channel} using ${slackTool}.`,
   },
   {
     key: "brief",
@@ -226,6 +226,8 @@ export function AutomationQuickstart({
 
   const connectorLabel = (name: string) => connState(name)?.title || resolveConnector(name).entry.label;
   const slackDelivery = picked?.deliver && deliver === "slack";
+  const browserSlack = connState("slack")?.mode === "browser";
+  const canPreapprove = picked?.consent && !browserSlack;
   function missingStep() {
     if (!picked) return "";
     const missing = picked.conns.filter((c) => !connState(c.name)?.connected);
@@ -242,11 +244,14 @@ export function AutomationQuickstart({
     if (!picked || busy || gateHint || choosing) return;
     onCreate({
       title: picked.title,
-      instructions: picked.instructions({ repo, channel, deliver, topics }),
+      instructions: picked.instructions({
+        repo, channel, deliver, topics,
+        slackTool: browserSlack ? "slack_send_message" : "send_message",
+      }),
       cron: toCron(time, day),
       ...(picked.needsFolder ? { workspace: folder } : {}),
       permissions:
-        picked.consent && consent && channel
+        canPreapprove && consent && channel
           ? [{ tool: "send_message", target: channel, access: "write" }]
           : [],
     });
@@ -396,17 +401,21 @@ export function AutomationQuickstart({
                 <>
                   <label className={label}>Post to channel</label>
                   <div data-testid="ob-channel">
-                    <ChannelPicker
+                    {browserSlack ? (
+                      <input className={input} placeholder="#general" value={channel} onChange={(e) => setChannel(e.target.value)} />
+                    ) : <ChannelPicker
                       value={channel}
                       onChange={setChannel}
                       recent={recent}
                       onPickName={(address, name, workspace) =>
                         setPickedNames((m) => ({ ...m, [address]: { name, workspace } }))
                       }
-                    />
+                    />}
                   </div>
                   <p className="text-[11px] text-warnInk mt-1">
-                    The bot must be a member of the channel — invite @MimiWork in Slack if it isn't.
+                    {browserSlack
+                      ? "Choose a channel you belong to. MimiWork posts as you."
+                      : "The bot must be a member of the channel — invite @MimiWork in Slack if it isn't."}
                   </p>
                 </>
               )}
@@ -427,7 +436,7 @@ export function AutomationQuickstart({
                   />
                 </>
               )}
-              {picked.consent ? (
+              {canPreapprove ? (
                 <label className="flex items-start gap-2.5 mt-3.5 text-[12.5px] text-muted select-none">
                   <input
                     type="checkbox"
@@ -445,7 +454,7 @@ export function AutomationQuickstart({
                     without asking each time. Anything else still asks first.
                   </span>
                 </label>
-              ) : slackDelivery ? (
+              ) : slackDelivery || (browserSlack && picked.consent) ? (
                 <p className="text-[12.5px] text-muted mt-3">MimiWork will ask before sending each message in Slack.</p>
               ) : picked.conns.length > 0 ? (
                 <p className="text-[12.5px] text-muted mt-3">

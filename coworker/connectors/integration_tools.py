@@ -573,6 +573,12 @@ def make_integration_tools(
     # Email needs the session roots: attachment downloads land in the primary scratch
     # and outgoing attachments must resolve inside a granted directory.
     tools.extend(make_email_tools(secrets, roots=roots))
+    # Browser sends act as the person, so they cannot inherit a bot thread's grant.
+    if (secrets.get("slack:default") or {}).get("mode") == "browser":
+        from .tools import make_send_file_tool, make_send_message_tool
+
+        tools.append(make_send_message_tool(secrets, slack_browser=True))
+        tools.append(make_send_file_tool(secrets, roots=roots, slack_browser=True))
 
     def browser_read_url(url: str, max_chars: int = 20000) -> dict[str, Any]:
         if not url.lower().startswith(("http://", "https://")):
@@ -4559,27 +4565,41 @@ def make_integration_tools(
     def _drive_quote(term: str) -> str:
         return term.replace("\\", "\\\\").replace("'", "\\'")
 
-    def drive_search_files(
-        query: str, max_results: int = 10, account: str = ""
-    ) -> dict[str, Any]:
+    def _drive_get(account: str, path: str, params: dict) -> dict[str, Any]:
+        from . import drive_oauth
+
         aid, profile, err = _account_profile(
             secrets, "google_drive", account, "access_token"
         )
         if err:
             return err
+
+        def read(token: str) -> dict[str, Any]:
+            return _request("GET", _DRIVE + path, headers=_google_headers(token), params=params)
+
+        try:
+            token = drive_oauth.access_token(secrets, aid, profile)
+            result = read(token)
+            if result.get("error") == "HTTP 401" and profile.get("mode") == "browser":
+                result = read(drive_oauth.access_token(secrets, aid, profile, rejected=token))
+                if result.get("error") == "HTTP 401":
+                    return {"error": "Please reconnect Google Drive in Connectors."}
+        except drive_oauth.SignInError as exc:
+            return {"error": str(exc)}
+        return _acct_result(aid, result)
+
+    def drive_search_files(
+        query: str, max_results: int = 10, account: str = ""
+    ) -> dict[str, Any]:
         q = _drive_quote(query)
-        return _acct_result(
-            aid,
-            _request(
-                "GET",
-                f"{_DRIVE}/files",
-                headers=_google_headers(profile["access_token"]),
-                params={
-                    "q": f"(name contains '{q}' or fullText contains '{q}') and trashed=false",
-                    "pageSize": _clamp(max_results),
-                    "fields": _DRIVE_FIELDS,
-                },
-            ),
+        return _drive_get(
+            account,
+            "/files",
+            {
+                "q": f"(name contains '{q}' or fullText contains '{q}') and trashed=false",
+                "pageSize": _clamp(max_results),
+                "fields": _DRIVE_FIELDS,
+            },
         )
 
     drive_search_files.__name__ = "drive_search_files"
@@ -4603,23 +4623,14 @@ def make_integration_tools(
     def drive_list_folder(
         folder_id: str = "root", max_results: int = 20, account: str = ""
     ) -> dict[str, Any]:
-        aid, profile, err = _account_profile(
-            secrets, "google_drive", account, "access_token"
-        )
-        if err:
-            return err
-        return _acct_result(
-            aid,
-            _request(
-                "GET",
-                f"{_DRIVE}/files",
-                headers=_google_headers(profile["access_token"]),
-                params={
-                    "q": f"'{_drive_quote(folder_id)}' in parents and trashed=false",
-                    "pageSize": _clamp(max_results, default=20, ceiling=50),
-                    "fields": _DRIVE_FIELDS,
-                },
-            ),
+        return _drive_get(
+            account,
+            "/files",
+            {
+                "q": f"'{_drive_quote(folder_id)}' in parents and trashed=false",
+                "pageSize": _clamp(max_results, default=20, ceiling=50),
+                "fields": _DRIVE_FIELDS,
+            },
         )
 
     drive_list_folder.__name__ = "drive_list_folder"
@@ -4643,43 +4654,24 @@ def make_integration_tools(
     def drive_read_file(
         file_id: str, max_chars: int = 20000, account: str = ""
     ) -> dict[str, Any]:
-        aid, profile, err = _account_profile(
-            secrets, "google_drive", account, "access_token"
-        )
-        if err:
-            return err
-        headers = _google_headers(profile["access_token"])
-        meta = _request(
-            "GET",
-            f"{_DRIVE}/files/{quote(file_id)}",
-            headers=headers,
-            params={"fields": "id,name,mimeType,size"},
-        )
+        path = f"/files/{quote(file_id)}"
+        meta = _drive_get(account, path, {"fields": "id,name,mimeType,size"})
         if not meta.get("ok"):
-            return _acct_result(aid, meta)
+            return meta
+        aid = meta["account"]
         info = meta.get("data") or {}
         mime = str(info.get("mimeType", ""))
         export_mime = _DRIVE_EXPORTS.get(mime)
         if export_mime:
-            body = _request(
-                "GET",
-                f"{_DRIVE}/files/{quote(file_id)}/export",
-                headers=headers,
-                params={"mimeType": export_mime},
-            )
+            body = _drive_get(aid, f"{path}/export", {"mimeType": export_mime})
         elif mime.startswith("application/vnd.google-apps"):
             return _acct_result(
                 aid, {"error": f"cannot read {mime} as text", "file": info}
             )
         else:
-            body = _request(
-                "GET",
-                f"{_DRIVE}/files/{quote(file_id)}",
-                headers=headers,
-                params={"alt": "media"},
-            )
+            body = _drive_get(aid, path, {"alt": "media"})
         if not body.get("ok"):
-            return _acct_result(aid, body)
+            return body
         text = body.get("data")
         if not isinstance(text, str):
             text = json.dumps(text)

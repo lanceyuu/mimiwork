@@ -85,7 +85,7 @@ def load_settings(
         # were removed with the cloud dependency: a leftover relay profile is
         # dead, and GitHub's manual PAT profile is a request/response connector,
         # not a listener — never gateway-enabled.
-        if profile.get("mode") == "relay" or platform == "github":
+        if profile.get("mode") in ("relay", "browser") or platform == "github":
             enabled = False
         else:
             enabled = bool(token) and profile.get("enabled", True)

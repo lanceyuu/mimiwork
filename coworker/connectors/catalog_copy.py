@@ -21,9 +21,9 @@ ABOUT: dict[str, str] = {
     "telegram": "Chat with your coworker from Telegram. Messages to your bot "
     "reach the agent and replies come back to the same chat — only senders on "
     "your allow-list get through.",
-    "slack": "Bring your coworker into Slack: mention it in a channel or DM it, "
-    "and replies land in-thread. Any number of workspaces can be connected, "
-    "each with its own allow-list of who may talk to the agent.",
+    "slack": "Sign in through your browser to send messages and files as yourself. "
+    "For an assistant that can receive mentions and direct messages, "
+    "connect your own Slack bot with Socket Mode.",
     "email": "Read, search, draft, and send mail on any IMAP account — Gmail, iCloud, "
     "Fastmail, or your own server — using an app password instead of your "
     "account password.",
@@ -77,10 +77,9 @@ ACCESS: dict[str, list[str]] = {
         "Only senders on your allow-list are answered.",
     ],
     "slack": [
-        "Reads channels the bot is invited to, and its DMs.",
-        "Posts messages and uploads files as the bot.",
-        "Reads files shared in those channels.",
-        "Reads member and channel names to resolve who's talking.",
+        "Browser sign-in lets MimiWork look up channels and post messages and files as you.",
+        "Socket Mode lets your bot receive messages, look up members and channels, "
+        "and reply as the bot. You choose who can contact it.",
     ],
     "email": [
         "Reads and searches mail over IMAP.",

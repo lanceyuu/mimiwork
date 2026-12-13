@@ -1,13 +1,13 @@
-"""The `send_message` outbound tool — available to every agent.
+"""Approval-gated chat messages and file uploads.
 
-Stateless: parses the `target` token, pulls the bot token from the SecretStore at call time
-(never in the model's context), and dispatches via a swappable sender registry. Permission-
-gated (`requires_approval=True` → asks outside Auto mode).
+Resolve credentials at call time. Browser-authorized Slack sends as the user, so
+its tools must never inherit standing grants for a bot's in-thread replies.
 """
 
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -68,24 +68,33 @@ def _parse_or_coerce(target: str) -> tuple[str, str, Optional[str]]:
 
 
 def _resolve_slack_channel(
-    secrets: SecretStore, name: str
+    secrets: SecretStore, name: str, *, browser_profile: dict | None = None
 ) -> tuple[Optional[str], Optional[str]]:
     """'#all-openworker' (a NAME the user said) → the team-qualified chat_id, via the
     same cached conversations.list roster the GUI's channel picker uses. (chat_id, error):
     exactly one match wins; none/many return an actionable error instead of a guess
     (§36 — 'post Hi to <channel>' must just work when Slack is connected)."""
     from .config import _slack_team_profiles
-    from .slack_directory import list_channels
+    from .slack_directory import channels_for_token, list_channels
 
     query = name.lstrip("#").strip()
-    teams = [team_id for team_id, _p in _slack_team_profiles(secrets)]
+    teams = (
+        [browser_profile["team_id"]]
+        if browser_profile
+        else [team_id for team_id, _p in _slack_team_profiles(secrets)]
+    )
     if not teams and (secrets.get("slack:default") or {}).get("bot_token"):
         teams = ["default"]
     if not teams:
         return None, "no bot token for slack — connect it first"
     hits: list[tuple[str, dict]] = []
     for team in teams:
-        r = list_channels(secrets, team, query, limit=50)
+        if browser_profile:
+            r = channels_for_token(team, browser_profile["access_token"], query, limit=50)
+            if not r.get("ok"):
+                return None, "Could not look up Slack channels. Please check the Slack connection."
+        else:
+            r = list_channels(secrets, team, query, limit=50)
         if not r.get("ok"):
             continue
         for c in r.get("channels") or []:
@@ -103,8 +112,10 @@ def _resolve_slack_channel(
             "address (slack:TEAM_ID/CHANNEL_ID) to pick one"
         )
     team, c = hits[0]
-    chat_id = str(c["id"]) if team == "default" else f"{team}/{c['id']}"
+    chat_id = str(c["id"]) if browser_profile or team == "default" else f"{team}/{c['id']}"
     if not c.get("is_member"):
+        if browser_profile:
+            return None, f"Join #{query} in Slack, then try again."
         return None, (
             f"found #{query}, but the bot isn't a member — invite @MimiWork to #{query} "
             "in Slack, then retry"
@@ -131,10 +142,67 @@ def _resolve_token(secrets: SecretStore, platform: str, chat_id: str) -> Optiona
     return creds.get("bot_token")
 
 
+def _destination(
+    secrets: SecretStore, platform: str, chat_id: str, slack_browser: bool
+) -> tuple[str, str]:
+    profile = None
+    if slack_browser:
+        from .browser_oauth import SignInError
+        from .slack_addr import split
+        from .slack_oauth import user_profile
+
+        if platform != "slack":
+            raise ValueError("Choose a Slack channel or conversation.")
+        try:
+            profile = user_profile(secrets)
+        except SignInError as exc:
+            raise ValueError(str(exc)) from None
+        team, chat_id = split(chat_id)
+        if team and team != profile["team_id"]:
+            raise ValueError("This channel belongs to another Slack workspace.")
+    elif platform == "slack" and (secrets.get("slack:default") or {}).get("mode") == "browser":
+        # A Telegram connection can keep the shared bot tools available. Never
+        # fall back to stale per-team bot credentials for a browser account.
+        raise ValueError("Use the signed-in Slack account to send to this conversation.")
+    if platform == "slack" and _slack_channel_name_like(chat_id):
+        chat_id, error = _resolve_slack_channel(secrets, chat_id, browser_profile=profile)
+        if error:
+            raise ValueError(error)
+        if profile and secrets.get("slack:default") != profile:
+            raise ValueError("The Slack connection changed. Please try again.")
+    if profile:
+        return chat_id, profile["access_token"]
+    token = _resolve_token(secrets, platform, chat_id)
+    if not token:
+        raise ValueError(f"no bot token for {platform} — connect it first")
+    return chat_id, token
+
+
+def _browser_schema(schema: dict, description: str) -> dict:
+    schema = deepcopy(schema)
+    fn = schema["function"]
+    fn["name"] = "slack_" + fn["name"]
+    fn["description"] = description
+    fn["parameters"]["properties"]["target"]["description"] = (
+        "Slack channel name such as #general, or a conversation address such as "
+        "slack:C0123 or slack:C0123:171234.5678 for a thread."
+    )
+    return schema
+
+
+def _slack_error(error: str | None) -> str:
+    if error in ("token_revoked", "invalid_auth", "token_expired", "missing_scope"):
+        return "Please reconnect Slack in Connectors."
+    if error and error.startswith("not_in_channel"):
+        return "Join the channel in Slack, then try again."
+    return "Could not send to Slack. Check the conversation and try again."
+
+
 def make_send_message_tool(
     secrets: SecretStore,
     *,
     senders: Optional[dict[str, Sender]] = None,
+    slack_browser: bool = False,
 ) -> Callable[..., Any]:
     """Build the `send_message` tool bound to a SecretStore (and optional sender registry)."""
     senders = senders if senders is not None else DEFAULT_SENDERS
@@ -147,33 +215,36 @@ def make_send_message_tool(
         sender = senders.get(platform)
         if sender is None:
             return {"error": f"unknown platform: {platform}"}
-        # §36: a channel NAME resolves to its address (the user says "#general", not C0123).
-        if platform == "slack" and _slack_channel_name_like(chat_id):
-            chat_id, err = _resolve_slack_channel(secrets, chat_id)
-            if err:
-                return {"error": err}
-        token = _resolve_token(secrets, platform, chat_id)
-        if not token:
-            return {"error": f"no bot token for {platform} — connect it first"}
-        if platform == "slack":
+        try:
+            chat_id, token = _destination(secrets, platform, chat_id, slack_browser)
+        except ValueError as exc:
+            return {"error": str(exc)}
+        if platform == "slack" and not slack_browser:
             from .attribution import sender_prefix
 
             text = sender_prefix(secrets, chat_id) + text
         result = sender(token, chat_id, text, thread_id)
         if result.ok:
             return {"ok": True, "message_id": result.message_id, "target": target}
-        return {"error": result.error or "send failed"}
+        return {
+            "error": _slack_error(result.error) if slack_browser else result.error or "send failed"
+        }
 
-    send_message.__name__ = "send_message"
-    send_message.__doc__ = _SCHEMA["function"]["description"]
+    schema = (
+        _browser_schema(_SCHEMA, "Send a Slack message as the signed-in user.")
+        if slack_browser
+        else _SCHEMA
+    )
+    send_message.__name__ = schema["function"]["name"]
+    send_message.__doc__ = schema["function"]["description"]
     send_message.__aisuite_tool_metadata__ = ai.ToolMetadata(
-        name="send_message",
+        name=send_message.__name__,
         category="messaging",
         risk_level="medium",
         capabilities=["messaging"],
         requires_approval=True,
     )
-    send_message.__coworker_schema__ = _SCHEMA
+    send_message.__coworker_schema__ = schema
     return send_message
 
 
@@ -269,6 +340,7 @@ def make_send_file_tool(
     roots: Optional[list] = None,
     file_senders: Optional[dict[str, FileSender]] = None,
     render_html: Optional[Callable[[Path], bytes]] = None,
+    slack_browser: bool = False,
 ) -> Callable[..., Any]:
     """Build the `send_file` tool. Same target grammar and token resolution as
     send_message, but a DIFFERENT tool name — standing send_message grants (e.g. a
@@ -293,11 +365,6 @@ def make_send_file_tool(
         sender = file_senders.get(platform)
         if sender is None:
             return {"error": f"file sending is not supported on {platform} yet"}
-        # §36: channel names resolve here too — same rule as send_message.
-        if platform == "slack" and _slack_channel_name_like(chat_id):
-            chat_id, err = _resolve_slack_channel(secrets, chat_id)
-            if err:
-                return {"error": err}
         if not bases:
             return {"error": "no workspace folders available to read from"}
         resolved = _resolve_within(path, bases)
@@ -305,9 +372,10 @@ def make_send_file_tool(
             return {
                 "error": "path is outside the folders this session can access (or missing)"
             }
-        token = _resolve_token(secrets, platform, chat_id)
-        if not token:
-            return {"error": f"no bot token for {platform} — connect it first"}
+        try:
+            chat_id, token = _destination(secrets, platform, chat_id, slack_browser)
+        except ValueError as exc:
+            return {"error": str(exc)}
         if as_screenshot:
             if resolved.suffix.lower() not in (".html", ".htm"):
                 return {"error": "as_screenshot only applies to .html files"}
@@ -321,7 +389,7 @@ def make_send_file_tool(
                 return {"error": "file is larger than 50 MB"}
             data = resolved.read_bytes()
             filename = resolved.name
-        if platform == "slack" and comment:
+        if platform == "slack" and comment and not slack_browser:
             from .attribution import sender_prefix
 
             comment = sender_prefix(secrets, chat_id) + comment
@@ -333,16 +401,27 @@ def make_send_file_tool(
                 "target": target,
                 "filename": filename,
             }
-        return {"error": result.error or "file send failed"}
+        return {
+            "error": _slack_error(result.error)
+            if slack_browser
+            else result.error or "file send failed"
+        }
 
-    send_file.__name__ = "send_file"
-    send_file.__doc__ = _FILE_SCHEMA["function"]["description"]
+    schema = (
+        _browser_schema(
+            _FILE_SCHEMA, "Upload a file from the workspace to Slack as the signed-in user."
+        )
+        if slack_browser
+        else _FILE_SCHEMA
+    )
+    send_file.__name__ = schema["function"]["name"]
+    send_file.__doc__ = schema["function"]["description"]
     send_file.__aisuite_tool_metadata__ = ai.ToolMetadata(
-        name="send_file",
+        name=send_file.__name__,
         category="messaging",
         risk_level="medium",
         capabilities=["messaging", "files"],
         requires_approval=True,
     )
-    send_file.__coworker_schema__ = _FILE_SCHEMA
+    send_file.__coworker_schema__ = schema
     return send_file

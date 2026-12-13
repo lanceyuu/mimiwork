@@ -1368,7 +1368,7 @@ class SessionManager:
 
     def _wire_tool_recovery(self, engine: TurnEngine, session_id: str) -> None:
         """Install the shared durability boundary on every persistent engine path."""
-        engine.prepare_turn = lambda: self._refresh_mcp_tools(session_id, engine)
+        engine.prepare_turn = lambda: self._refresh_connection_tools(session_id, engine)
         engine.tool_journal = self.session_store
         engine.session_id = session_id
         engine.checkpoint = lambda eng=engine: self.save(session_id, eng)
@@ -1564,6 +1564,8 @@ class SessionManager:
         subscribed to on that platform, plus "DMs" if this is the designated DM session. Channel
         *names* would need the live adapter's resolve cache (not cheap here), so we show the chat
         ids; with no subscription/DM tie we fall back to the connector's title."""
+        if info and connector == "slack" and info.get("mode") == "browser":
+            return info.get("account") or "Slack"
         prefix = f"{connector}:"
         parts = [
             s.channel.split(":", 1)[1]
@@ -1767,6 +1769,27 @@ class SessionManager:
             self.save(item.session_id, engine)
         finally:
             self.mark_idle(item.session_id)
+
+    async def _refresh_connection_tools(self, session_id: str, engine: TurnEngine) -> None:
+        await self._refresh_mcp_tools(session_id, engine)
+        # A browser sign-in may finish after the conversation was opened.
+        # Keep its history, permissions and folder grants, including on resume.
+        native = {"google_drive", "slack"}
+        present = {n for n in engine.registry.names() if connector_for_tool(n) in native}
+        if not present and not any(self.secrets.get(f"{n}:default") for n in native):
+            return
+        if not get_agent(engine.agent_name).connectors:
+            return
+        enabled, tools = _enabled_connector_tools(self.secrets)
+        active = native & enabled & self.effective_connectors(session_id, engine.agent_name)
+        wanted = {n for n in tools if connector_for_tool(n) in active}
+        for name in present - wanted:
+            engine.registry.unregister(name)
+        if wanted - present:
+            engine.registry.register_all(make_integration_tools(
+                self.secrets, enabled_connectors=active, enabled_tools=wanted - present,
+                roots=engine.roots,
+            ))
 
     # -- MCP --------------------------------------------------------------------
     async def _refresh_mcp_tools(self, session_id: str, engine: TurnEngine) -> None:
@@ -4470,7 +4493,7 @@ class SessionManager:
         if team_id:
             installer = str(profile.get("slack_user_id") or "").strip()
             return {installer} if installer else set()
-        if profile.get("mode") == "relay":
+        if profile.get("mode") in ("relay", "browser"):
             return set()
         return {
             str(user_id).strip()
@@ -4490,7 +4513,7 @@ class SessionManager:
         if not user_id:
             return {"ok": False, "error": "user_id required"}
         profile = self.secrets.get("slack:default")
-        if not profile:
+        if not profile or profile.get("mode") == "browser":
             return {"ok": False, "error": "Slack is not connected in Manual mode."}
         if profile.get("mode") == "relay" or profile.get("managed"):
             return {
@@ -4602,6 +4625,8 @@ class SessionManager:
         scope = "install" if name == "github" else "team"
         profile_key = f"{name}:{scope}:{team_id}" if team_id else f"{name}:default"
         profile = self.secrets.get(profile_key)
+        if name == "slack" and profile and profile.get("mode") == "browser":
+            return {"ok": False, "error": "Incoming Slack messages require Socket Mode."}
         if not profile:
             return {
                 "ok": False,
@@ -4627,13 +4652,14 @@ class SessionManager:
 
 
     def slack_status(self) -> dict[str, Any]:
-        """Slack connection health for the manual Socket Mode workspace (the managed
-        relay layers were removed when the hosted relay was dropped)."""
+        from ..connectors.descriptors import get_descriptor
+        from ..connectors.setup import _profile_connected
+
         default = self.secrets.get("slack:default") or {}
         return {
             "ok": True,
             "mode": default.get("mode") or "",
-            "connected": bool(default.get("bot_token") and default.get("app_token")),
+            "connected": _profile_connected(get_descriptor("slack"), default),
         }
 
 

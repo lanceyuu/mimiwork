@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AutomationQuickstart } from "./AutomationQuickstart";
 import { setLang } from "../i18n";
+import { getConnectors, type Connector } from "../api";
 
 vi.mock("../api", () => ({
   getConnectors: vi.fn(async () => []),
@@ -14,7 +15,26 @@ Element.prototype.scrollIntoView = vi.fn();
 
 afterEach(() => {
   cleanup();
+  vi.mocked(getConnectors).mockResolvedValue([]);
   setLang("en");
+});
+
+it("sends a digest through browser Slack only with approval for each message", async () => {
+  vi.mocked(getConnectors).mockResolvedValue([
+    { name: "slack", title: "Slack", connected: true, mode: "browser" },
+    { name: "github", title: "GitHub", connected: true },
+  ] as Connector[]);
+  const onCreate = vi.fn();
+  render(<AutomationQuickstart busy={false} onCreate={onCreate} />);
+  fireEvent.click(await screen.findByTestId("qs-template-github"));
+  fireEvent.change(await screen.findByPlaceholderText("#general"), { target: { value: "#daily" } });
+  expect(screen.queryByTestId("ob-consent")).toBeNull();
+  expect(screen.getByText(/ask before sending each message/)).toBeTruthy();
+  fireEvent.click(screen.getByTestId("ob-create"));
+  expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
+    instructions: expect.stringContaining("#daily using slack_send_message"),
+    permissions: [],
+  }));
 });
 
 describe("AutomationQuickstart — Weekly research digest", () => {

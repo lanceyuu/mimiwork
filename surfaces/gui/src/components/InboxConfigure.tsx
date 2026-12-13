@@ -30,13 +30,23 @@ const SELECT = "px-2.5 py-1.5 rounded-lg border border-line bg-paper text-[13px]
 const BTN_ACCENT_SM = "text-[12px] px-2.5 py-1 rounded-md bg-ink text-paper disabled:opacity-50";
 
 export function InboxConfigure() {
+  const [slack, setSlack] = useState<Connector>();
+  useEffect(() => {
+    const load = () => getConnectors()
+      .then((list) => setSlack(list.find((c) => c.name === "slack")))
+      .catch(() => setSlack(undefined));
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, []);
+
   return (
     <div data-testid="inbox-configure">
       <div className="grid grid-cols-2 gap-4 mb-4">
-        <InboxRoutingCard />
+        <InboxRoutingCard slack={slack} />
         <DmRouteCard />
       </div>
-      <SubscriptionsCard />
+      <SubscriptionsCard browserSlack={slack?.mode === "browser"} />
       {/* Unrouted = delivery FAILURES ("messages that never reached you"), so it lives with
           the Inbox now (§28; previously with routing under Connectors, §26). */}
       <div className="mt-6" data-testid="unrouted-section">
@@ -53,16 +63,14 @@ export function InboxConfigure() {
 
 // Where an Unattended session's approvals/questions get mirrored as interactive buttons. Targets
 // the "default" route (sessions fall back to it); pick a channel separate from any you subscribe to.
-function InboxRoutingCard() {
+function InboxRoutingCard({ slack }: { slack?: Connector }) {
   const [recent, setRecent] = useState<RecentChannel[]>([]);
-  const [connectors, setConnectors] = useState<Connector[]>([]);
   const [target, setTarget] = useState(""); // current default-binding address, e.g. "slack:C0123"
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const load = () => {
     getRecentChannels().then(setRecent).catch(() => setRecent([]));
-    getConnectors().then(setConnectors).catch(() => setConnectors([]));
     getInboxRouting()
       .then((bs) => {
         const def = bs.find((b) => b.name === "default");
@@ -78,7 +86,7 @@ function InboxRoutingCard() {
 
   const save = async () => {
     const addr = draft.trim();
-    if (!addr) return;
+    if (!addr || missingSlackOwner) return;
     // "slack:C0123" → channel="slack", target="C0123"; a bare id assumes slack.
     const [platform, id] = addr.includes(":") ? addr.split(":", 2) : ["slack", addr];
     const result = await setInboxBinding("default", platform, id);
@@ -104,7 +112,7 @@ function InboxRoutingCard() {
   const [draftPlatform, draftTarget] = draftAddr.includes(":")
     ? draftAddr.split(":", 2)
     : ["slack", draftAddr];
-  const slack = connectors.find((c) => c.name === "slack");
+  const browserSlack = slack?.mode === "browser";
   const teamId =
     draftPlatform === "slack" && draftTarget.includes("/")
       ? draftTarget.split("/", 1)[0]
@@ -116,7 +124,7 @@ function InboxRoutingCard() {
         ? slack?.workspaces?.find((w) => w.team_id === teamId)?.approval_owner_ids ?? []
         : slack?.approval_owner_ids ?? [];
   const missingSlackOwner =
-    draftPlatform === "slack" && draftTarget.length > 0 && owners.length === 0;
+    draftPlatform === "slack" && draftTarget.length > 0 && (browserSlack || owners.length === 0);
 
   // Show the channel's NAME when the recent list knows it (raw address as the fallback/tooltip).
   const known = recent.find((c) => c.channel === target)?.name;
@@ -135,7 +143,12 @@ function InboxRoutingCard() {
         <span className="text-muted shrink-0">
           <Icon name="plug" size={16} />
         </span>
-        <ChannelPicker value={draft} onChange={setDraft} recent={recent} onSubmit={save} />
+        <ChannelPicker
+          value={draft}
+          onChange={setDraft}
+          recent={browserSlack ? recent.filter((r) => !r.channel.startsWith("slack:")) : recent}
+          onSubmit={save}
+        />
         <button
           className={BTN_ACCENT_SM}
           disabled={!draft.trim() || missingSlackOwner}
@@ -149,7 +162,9 @@ function InboxRoutingCard() {
           </button>
         )}
       </div>
-      {missingSlackOwner && (
+      {browserSlack ? (
+        <p className="text-[11.5px] text-muted mt-2">Slack approvals require Socket Mode. Choose Manual when connecting Slack.</p>
+      ) : missingSlackOwner && (
         <p className="text-[11.5px] text-warnInk mt-2">
           Choose an approval owner under Integrations → Slack before routing approvals here.
         </p>
@@ -206,7 +221,7 @@ function DmRouteCard() {
 
 // Which sessions listen to which channels (inbound), and where each routes its Inbox (outbound).
 // Subscriptions can be created by the agent (it asks you via ask_user) or added here directly.
-function SubscriptionsCard() {
+function SubscriptionsCard({ browserSlack }: { browserSlack: boolean }) {
   const [subs, setSubs] = useState<Subscription[] | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [recent, setRecent] = useState<RecentChannel[]>([]);
@@ -225,8 +240,9 @@ function SubscriptionsCard() {
   }, []);
 
   const real = sessions.filter((s) => !s.session_id.startsWith("__"));
+  const needsSocket = browserSlack && !!addChannel.trim() && (!addChannel.includes(":") || addChannel.trim().startsWith("slack:"));
   const add = async () => {
-    if (!addSession || !addChannel.trim()) return;
+    if (!addSession || !addChannel.trim() || needsSocket) return;
     await subscribeChannel(addSession, addChannel.trim());
     setAddChannel("");
     load();
@@ -314,10 +330,16 @@ function SubscriptionsCard() {
             </option>
           ))}
         </select>
-        <ChannelPicker value={addChannel} onChange={setAddChannel} recent={recent} onSubmit={add} />
-        <button className={BTN_ACCENT_SM} disabled={!addSession || !addChannel.trim()} onClick={add}>
+        <ChannelPicker
+          value={addChannel}
+          onChange={setAddChannel}
+          recent={browserSlack ? recent.filter((r) => !r.channel.startsWith("slack:")) : recent}
+          onSubmit={add}
+        />
+        <button className={BTN_ACCENT_SM} disabled={!addSession || !addChannel.trim() || needsSocket} onClick={add}>
           + Subscribe
         </button>
+        {needsSocket && <span className="text-[12px] text-muted">Slack subscriptions require Socket Mode.</span>}
       </div>
     </div>
   );

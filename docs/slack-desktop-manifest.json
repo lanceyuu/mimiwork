@@ -1,0 +1,17 @@
+{
+  "display_information": {
+    "name": "MimiWork",
+    "description": "Send messages and share files from MimiWork as yourself."
+  },
+  "oauth_config": {
+    "redirect_urls": ["http://localhost:43851/slack/oauth/callback"],
+    "scopes": {
+      "user": ["channels:read", "groups:read", "chat:write", "files:write"]
+    },
+    "pkce_enabled": true
+  },
+  "settings": {
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": true
+  }
+}

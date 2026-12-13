@@ -73,8 +73,9 @@ which tools it wants — before it ever lands on your disk.
 
 **It connects to where you work.** 25+ integrations — Slack, Outlook, Google Drive,
 GitHub, Jira, Notion, Linear, HubSpot, Canva, monday.com — plus
-anything reachable over [MCP](https://modelcontextprotocol.io/). Tag it in a Slack channel
-and the finished work comes back as a thread reply. Canva signs in with one click and Mimi
+anything reachable over [MCP](https://modelcontextprotocol.io/). Sign in through your browser
+to read Google Drive files or send Slack messages and files as yourself. With a Slack bot
+in Socket Mode, tag Mimi in a channel for a thread reply. Canva signs in with one click and Mimi
 can search, generate, edit, comment on and export your designs there.
 
 **It can run a team of coding agents.** With Claude Code, Codex, opencode, Cursor or Gemini CLI installed, Mimi
@@ -263,8 +264,9 @@ you approve or redirect, *then* it runs. Same gestures as Claude Code / Cowork /
 <summary><b>6 · Connect where you work</b> — Slack, Qualtrics, QualiTaTi data, 25+ more</summary>
 <br>
 
-The **Connectors** page: Slack (tag Mimi in a channel, work comes back in-thread),
-Outlook, Drive, GitHub, Jira, Notion, Canva — and **Qualtrics**: read a
+In **Connectors**, choose **Slack** or **Google Drive**, then **Browser sign-in**.
+If your installation needs setup, see the [desktop client registration guide](docs/connector-sign-in.md).
+The page also offers Outlook, GitHub, Jira, Notion, Canva and **Qualtrics**. Read a
 questionnaire so `Q4_1` becomes a real question, pull responses as CSV or labelled SPSS
 `.sav`, with your approval per download. Your QualiTaTi research data works the same way.
 Anything else speaks [MCP](https://modelcontextprotocol.io/).
