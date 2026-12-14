@@ -1,7 +1,7 @@
-New Mimi chats start in **Auto**. Each day you get **5 free Wolf tasks** and **3 free Werewolf tasks**. The model picker shows how many you have left. Existing chats keep your choice.
+Mail now keeps your message on screen after you send it. Check the full text, sending account, recipients, time and attachment name in one mailbox or across all accounts.
 
-- **See what a chat costs.** The free allowances reset at midnight UTC. Each eligible text and local tools task covers up to 12 model calls, 60 minutes and an estimated US$1 in model costs, ending at the daily reset. MimiWork asks before spending credits on a chat message. Check Activity for the final cost.
-- **Work across mailboxes.** Add multiple email accounts, view them together and check the sending address, recipients and attachments before sending. Give Mimi your decisions on individual points and it will turn them into one reply in your writing style.
-- **Connect Slack and Google Drive.** With a registered desktop client, you can sign in through your browser. This release requires [one-time setup for each service](https://github.com/lanceyuu/mimiwork/blob/v0.6.55/docs/connector-sign-in.md). Manual setup remains available. Choose which Drive excerpts or Slack messages to share with the writing model.
-- **Compare agent patterns.** Larger diagrams make the steps easier to see. Open a pattern for a closer look. Coding agents and Settings → Models also have updated model choices.
-- **Review document changes.** Word and PowerPoint reviews link comments to the text that changed and keep unresolved feedback visible.
+- **Fewer unnecessary drafts.** Mimi skips recognised promotions, verification requests, receipts and automated notices when preparing replies. With sorting on, marketing goes to Newsletters and routine notices go to FYI. You can still reply by hand.
+- **Browser sign-in.** Connect Google Drive, Gmail and Slack from Settings. You can add multiple Google accounts. Google may still show a warning while its data access review is pending. You review each Gmail draft or send before Mimi acts.
+- **Google chats use a local model.** Start Ollama on this computer with a downloaded model that supports tools. You can leave Auto selected. Once a chat uses Drive or Gmail, only those tools are available. Start another chat for other tools. The separate Mail inbox uses IMAP. You can preview and attach a Drive file in Mail, and its preview stays out of writing requests.
+
+**Before upgrading**, keep access to your system keychain. MimiWork encrypts saved Google credentials and Google chat history on this device. Earlier versions cannot read upgraded records. See the [setup and upgrade guide](https://github.com/lanceyuu/mimiwork/blob/v0.6.56/docs/connector-sign-in.md).
