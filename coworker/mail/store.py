@@ -17,6 +17,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
+from ..google_grants import VaultUnavailable
+from ..google_privacy import is_sealed, open_text, seal_text
+from . import triage
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS folder (
   account TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '',
@@ -29,7 +33,7 @@ CREATE TABLE IF NOT EXISTS message (
   cc TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '',
   date REAL NOT NULL DEFAULT 0, flags TEXT NOT NULL DEFAULT '',
   size INTEGER NOT NULL DEFAULT 0, has_attachments INTEGER NOT NULL DEFAULT 0,
-  bulk INTEGER NOT NULL DEFAULT 0,
+  bulk INTEGER NOT NULL DEFAULT 0, reply_veto TEXT,
   PRIMARY KEY (account, folder, uid));
 CREATE INDEX IF NOT EXISTS message_thread ON message (account, thread_key);
 CREATE TABLE IF NOT EXISTS body (
@@ -64,7 +68,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS draft_reply ON draft (account, thread_key) WHE
 """
 _COLUMNS = (
     "account", "folder", "uid", "message_id", "thread_key", "sender", "recipients", "cc",
-    "subject", "date", "flags", "size", "has_attachments", "bulk",
+    "subject", "date", "flags", "size", "has_attachments", "bulk", "reply_veto",
 )
 _INSERT = (
     f"INSERT OR REPLACE INTO message ({', '.join(_COLUMNS)}) "
@@ -79,6 +83,10 @@ _DRAFT_COLUMNS = (
 DRAFT_FIELDS = ("recipients", "cc", "subject", "body")
 # A comment goes this long after its conversation left the cache.
 _ORPHAN_SECONDS = 30 * 86400
+
+
+def _attachment_key(account: str, draft_id: str) -> str:
+    return "mail-drive:" + json.dumps([account, draft_id])
 
 
 class MailStore:
@@ -108,10 +116,39 @@ class MailStore:
         self.epoch = 0
         with self._lock, self._conn:
             self._conn.executescript(_SCHEMA)
+            self._check_cached_mail()
             columns = {r[1] for r in self._conn.execute("PRAGMA table_info(draft)")}
             for name in ("drive_file", "question"):
                 if name not in columns:
                     self._conn.execute(f"ALTER TABLE draft ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+            for row in self._conn.execute(
+                "SELECT account, id, drive_file FROM draft WHERE drive_file <> ''"
+            ).fetchall():
+                if is_sealed(row["drive_file"]):
+                    continue
+                try:
+                    self._protect_attachment(row)
+                except VaultUnavailable:
+                    # The next read retries. A locked vault must not prevent
+                    # access to other messages or overwrite an existing draft.
+                    break
+
+    def _check_cached_mail(self) -> None:
+        # A previous model may have marked an automatic notice as needing a
+        # reply. Check existing headers and cached bodies once, without fetching
+        # any more mail or renewing the retention window on a message.
+        if "reply_veto" not in {r[1] for r in self._conn.execute("PRAGMA table_info(message)")}:
+            self._conn.execute("ALTER TABLE message ADD COLUMN reply_veto TEXT")
+        rows = self._conn.execute("""
+            SELECT m.rowid, m.subject, m.sender, m.bulk, b.text
+            FROM message m LEFT JOIN body b USING (account, folder, uid)
+            WHERE m.reply_veto IS NULL
+        """)
+        decisions = [
+            (triage.auto_reply_veto(dict(row), row["text"] or "") or "", row["rowid"])
+            for row in rows
+        ]
+        self._conn.executemany("UPDATE message SET reply_veto = ? WHERE rowid = ?", decisions)
 
     def close(self) -> None:
         with self._lock:
@@ -197,7 +234,8 @@ class MailStore:
     def add(
         self, rows: list[dict[str, Any]], expect: Optional[int] = None, epoch: Optional[int] = None
     ) -> bool:
-        return self._write([(_INSERT, rows)], expect, epoch)
+        checked = [{**row, "reply_veto": triage.auto_reply_veto(row) or ""} for row in rows]
+        return self._write([(_INSERT, checked)], expect, epoch)
 
     def remove(
         self, account: str, folder: str, uids: list[int], expect: Optional[int] = None
@@ -277,6 +315,7 @@ class MailStore:
         for key, rows, received in self._conversations(account, inbox):
             said = sorted_as.get(key)
             current = said is not None and said["for_message"] == _identity(rows[-1])
+            veto = rows[-1]["reply_veto"]
             out.append(
                 {
                     "key": key,
@@ -287,8 +326,11 @@ class MailStore:
                     "unread": any("\\Seen" not in row["flags"] for row in received),
                     "count": len(_distinct(rows, inbox)),
                     "has_attachments": any(row["has_attachments"] for row in rows),
-                    "category": said["category"] if current else "",
-                    "summary": said["summary"] if current else "",
+                    # The local decision always takes priority, including over
+                    # a stale model answer and the unread fallback in Mail.
+                    **({"reply_suppressed": True} if veto else {}),
+                    "category": veto or (said["category"] if current else ""),
+                    "summary": said["summary"] if current and not veto else "",
                 }
             )
         return sorted(out, key=lambda thread: thread["date"], reverse=True)
@@ -330,6 +372,8 @@ class MailStore:
         out = []
         for key, rows, _ in self._conversations(account, inbox):
             newest, said = rows[-1], tried.get(key)
+            if newest["reply_veto"]:
+                continue
             if said is not None and said["for_message"] == _identity(newest):
                 if said["category"] or said["tries"] >= max_tries:
                     continue
@@ -422,7 +466,7 @@ class MailStore:
 
     def put_body(
         self, account: str, folder: str, uid: int, rendered: dict[str, Any], now: float,
-        epoch: Optional[int] = None, listed: bool = False,
+        epoch: Optional[int] = None, listed: bool = False, signals: Optional[dict] = None,
     ) -> None:
         """Keep a message's text. With `listed`, only while the message is still in the
         cache: text fetched ahead of time for a message the user archived meanwhile would
@@ -441,6 +485,27 @@ class MailStore:
                 (account, folder, uid, rendered["html"], rendered["text"],
                  json.dumps(rendered["attachments"]), now, *((account, folder, uid) if listed else ())),
             )
+            header = self.row(account, folder, uid)
+            if header:
+                veto = triage.auto_reply_veto({**header, **(signals or {})}, rendered["text"])
+                # The actual body can disambiguate a person's request about
+                # an invoice or a newsletter. Refresh provisional header rules.
+                if veto or signals is not None:
+                    self._set_veto(account, folder, uid, veto or "")
+
+    def _set_veto(self, account: str, folder: str, uid: int, category: str) -> None:
+        changed = self._conn.execute(
+            "UPDATE message SET reply_veto = ? WHERE account = ? AND folder = ? AND uid = ? "
+            "AND reply_veto IS NOT ?",
+            (category, account, folder, uid, category),
+        )
+        self.revision += int(changed.rowcount > 0)
+
+    def suppress_reply(self, account: str, folder: str, uid: int, category: str, epoch: int) -> None:
+        """Retain the decision for a body read just for sorting or drafting."""
+        with self._lock, self._conn:
+            if self.epoch == epoch:
+                self._set_veto(account, folder, uid, category)
 
     def prune(self, now: float) -> None:
         """Forget message text nobody has opened for 30 days (or, for text downloaded
@@ -509,6 +574,31 @@ class MailStore:
             )
 
     # -- drafts ----------------------------------------------------------------------
+    def _protect_attachment(self, row: sqlite3.Row | dict[str, Any]) -> None:
+        # Older versions stored a JSON object. A damaged envelope must not
+        # be reclassified as a legacy attachment and encrypted again.
+        if not row["drive_file"].lstrip().startswith("{"):
+            raise VaultUnavailable()
+        context = _attachment_key(row["account"], row["id"])
+        protected = seal_text(context, row["drive_file"])
+        # A newer version might have been chosen since the draft was read.
+        self._conn.execute(
+            "UPDATE draft SET drive_file = ? WHERE account = ? AND id = ? AND drive_file = ?",
+            (protected, row["account"], row["id"], row["drive_file"]),
+        )
+
+    def drive_attachment(self, row: dict[str, Any]) -> Optional[dict]:
+        value = row.get("drive_file")
+        if not value:
+            return None
+        if not is_sealed(value):
+            with self._lock, self._conn:
+                self._protect_attachment(row)
+        try:
+            return json.loads(open_text(_attachment_key(row["account"], row["id"]), value))
+        except json.JSONDecodeError:
+            raise VaultUnavailable() from None
+
     def drafts(self, account: str) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM draft WHERE account = ? ORDER BY updated_at DESC", (account,))
 
@@ -542,6 +632,24 @@ class MailStore:
         names = [name for name in (*DRAFT_FIELDS, "drive_file", "question") if name in fields]
         sets = ", ".join(f"{name} = ?" for name in [*names, "updated_at"])
         with self._lock, self._conn:
+            if "drive_file" in fields:
+                context = _attachment_key(account, draft_id)
+                existing = self._conn.execute(
+                    "SELECT account, id, drive_file FROM draft WHERE account = ? AND id = ?", (account, draft_id)
+                ).fetchone()
+                if not existing:
+                    return False
+                # Autosaves repeat the entire draft, including the attachment.
+                # Never replace a locked or unreadable attachment with an empty value.
+                if existing["drive_file"] and not is_sealed(existing["drive_file"]):
+                    self._protect_attachment(existing)
+                current = open_text(context, existing["drive_file"])
+                attachment = fields["drive_file"]
+                if attachment and attachment == current and is_sealed(existing["drive_file"]):
+                    attachment = existing["drive_file"]
+                elif attachment:
+                    attachment = seal_text(context, attachment)
+                fields = {**fields, "drive_file": attachment}
             done = self._conn.execute(
                 f"UPDATE draft SET {sets} WHERE account = ? AND id = ?",
                 (*(fields[name] for name in names), now, account, draft_id),

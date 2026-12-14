@@ -59,6 +59,7 @@ import { InlineNotice } from "./components/InlineNotice";
 import { itemsFromMessages } from "./itemsFromMessages";
 import { addTurnUsage, emptyUsage, usageFromMessages } from "./usage";
 import { streamMode } from "./streamGate";
+import { isGmailWrite } from "./components/ApprovalCard";
 import { InboxItemCard } from "./components/InboxItemCard";
 import { isTauri, platformOS, startWindowDrag } from "./tauri";
 import { Icon } from "./components/Icon";
@@ -1426,7 +1427,7 @@ export function App() {
     if (!ap || unattended) return;
     if (answer === "yes") return approve("once");
     if (answer === "no") return approve("deny");
-    if (ap.category === "connector" || ap.name === "save_skill") return;
+    if (ap.category === "connector" || isGmailWrite(ap.name) || ap.name === "save_skill") return;
     if (ap.name === "run_shell" && /always asks/.test(ap.reason || "")) return; // destructive: no standing grant
     approve(ap.name === "run_shell" ? "always_command" : "always_tool");
   };

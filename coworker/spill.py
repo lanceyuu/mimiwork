@@ -1,4 +1,4 @@
-"""Spill — keep an oversized tool result out of the context window without losing it.
+"""Spill — keep an oversized tool result out of the context window.
 
 Borrowed from deepseek-harness, whose tool pipeline replaces an over-budget result with a
 reference rather than truncating it away. The failure this prevents is specific to knowledge
@@ -8,8 +8,8 @@ the model then compacts away the earlier conversation to make room for output no
 
 The design keeps three properties:
 
-* **Nothing is lost.** The full content is written to a file the agent can read back with
-  ``read_file``, so a spill is a redirection, not a truncation.
+* **Full results are normally recoverable.** Protected conversations keep only an
+  excerpt because an ordinary workspace file would bypass chat encryption.
 * **Head and tail both survive.** Errors and totals usually sit at the end; a plain head-only
   cut hides exactly the part that mattered.
 * **The model is told what happened**, in the same string it is reading, so it can decide to
@@ -21,6 +21,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 from typing import Optional
+
+from .google_privacy import is_google_tool
 
 # Roughly 15k tokens of text — big enough that ordinary results never spill, small enough that
 # one runaway result can't dominate a turn.
@@ -37,14 +39,24 @@ class SpillStore:
         self.limit = max(int(limit), _HEAD + _TAIL + 200)
         self.spilled = 0
 
-    def maybe_spill(self, content: str, *, label: str = "result") -> str:
-        """Return ``content`` unchanged, or a head/tail summary pointing at the spill file."""
+    def maybe_spill(
+        self, content: str, *, label: str = "result", google_protected: bool = False
+    ) -> str:
+        """Return small results unchanged and explain how to recover omitted content."""
         if not isinstance(content, str) or len(content) <= self.limit:
             return content
 
-        path = self._write(content, label=label)
         head = content[:_HEAD]
         tail = content[-_TAIL:]
+        if google_protected or is_google_tool(label):
+            return (
+                f"{head}\n\n"
+                f"… [{len(content) - _HEAD - _TAIL:,} characters omitted. "
+                "To protect Google data, no file was saved. "
+                "Use a narrower query or a filter to retrieve the part you need.] …\n\n"
+                f"{tail}"
+            )
+        path = self._write(content, label=label)
         location = str(path) if path else "(could not be saved to disk)"
         return (
             f"{head}\n\n"

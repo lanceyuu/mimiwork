@@ -16,6 +16,8 @@ import { UnifiedMailbox } from "./UnifiedMailbox";
 import { MailAsk } from "./MailAsk";
 import { MailDraftPane } from "./MailComposer";
 import { formatMailDate, MailList, type MailRow } from "./MailList";
+import { MailSentCopy } from "./MailSentCopy";
+import type { SentCopy } from "./mailWork";
 import { MailReader, type Opened } from "./MailReader";
 import { MailSortingOffer, MailSortingSettings } from "./MailSorting";
 
@@ -95,7 +97,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
   const [binRows, setBinRows] = useState<MailEnvelope[] | null>(null);
   // One line above the reader: that a message went, or why something could not be done
   // when the place that would have said so is no longer on screen.
-  const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; bad: boolean; copy?: SentCopy } | null>(null);
   const draftsRun = useRef(0);
   const revision = useRef(-1);
   const lastSync = useRef(0);
@@ -194,12 +196,11 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
     };
   }, [picked, mailRevision, getMailBin]);
 
-  // `from` names the reader that sent. If the user has moved on to something else by the
-  // time the answer comes, what they are reading now is left open.
+  // A reader left during a send reports status only. Keep the new reader open.
   const sent = useCallback(
-    (from: string, note: string) => {
-      setOpened((now) => (openedId(now) === from ? null : now));
-      setNotice({ text: t(note || "Sent."), bad: false });
+    (note: string, copy?: SentCopy) => {
+      if (copy) setOpened(null);
+      setNotice((current) => !copy && current?.copy ? current : { text: t(note || "Sent."), bad: false, copy });
       loadDrafts();
       reload();
     },
@@ -264,6 +265,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
     setQuery("");
     setResults(null);
     setSearchError("");
+    setNotice(null);
     setOpened(null);
   };
 
@@ -274,6 +276,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
     const run = (searchRun.current += 1);
     setSearching(true);
     setSearchError("");
+    setNotice(null);
     setOpened(null);
     const reply = await searchMail(words).catch(() => ({ ok: false, error: OFFLINE, results: [] }));
     // An answer to a search that has since been replaced, or left, is dropped.
@@ -463,6 +466,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
                   className={"mail-tab" + (tab === name ? " active" : "")}
                   data-testid={`mail-tab-${name}`}
                   onClick={() => {
+                    setNotice(null);
                     setTab(name);
                     setOpened(null);
                     if (name === "drafts") loadDrafts();
@@ -499,7 +503,10 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
               onClose={() => setSettingsOpen(false)}
             />
           )}
-          {notice && (
+          {notice?.copy ? (
+            <MailSentCopy copy={notice.copy} from={status.address || account}
+              note={notice.text} onClose={() => setNotice(null)} />
+          ) : notice && (
             <div
               className={notice.bad ? "mail-error mail-notice" : "mail-note mail-notice"}
               role={notice.bad ? "alert" : "status"}
@@ -512,7 +519,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
             <MailDraftPane
               key={openedId(opened)}
               id={opened.id}
-              onSent={(note) => sent(draftRow(opened.id), note)}
+              onSent={sent}
               onSendFailed={sendFailed}
               onClosed={() => {
                 setOpened(null);
@@ -535,7 +542,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
               onUnread={(key) => change(key, () => markMailThread(key, false), false)}
               onChanged={reload}
               onDrafts={loadDrafts}
-              onSent={(note) => sent(openedId(opened), note)}
+              onSent={sent}
               onSendFailed={sendFailed}
             />
           ) : notice ? null : (

@@ -3569,6 +3569,8 @@ export interface MailStatus {
 export type MailCategory = "" | "needs_reply" | "fyi" | "newsletters";
 
 export interface MailThreadRow {
+  /** Locally recognized promotions and automated notices stay out of automatic drafting. */
+  reply_suppressed?: boolean;
   key: string;
   subject: string;
   sender: string;

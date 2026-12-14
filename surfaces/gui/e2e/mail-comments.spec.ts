@@ -109,6 +109,10 @@ test("two passages are commented on, Mimi writes one reply from them, and it is 
   await page.getByTestId("confirm-accept").click();
   await expect(page.getByTestId("mail-notice")).toHaveText("Sent.");
   await expect(page.getByTestId("mail-reader")).toHaveCount(0);
+  await expect(page.getByTestId("mail-sent-body")).toHaveText("Hi Ana, ten works, and thanks for the plan. See you Friday.");
+  await expect(page.getByTestId("mail-sent-copy")).toContainText("Re: Plan for Friday");
+  await expect(page.getByTestId("mail-send")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("mail-reply-sent.png") });
   expect(saved.filter((s) => s.url.includes("/drafts/")).at(-1)!.body.body).toBe(
     "Hi Ana, ten works, and thanks for the plan. See you Friday.",
   );
@@ -367,6 +371,7 @@ test("while a message is on its way nothing can be sent twice or changed, and le
   await expect(page.getByTestId("mail-subject")).toHaveText("Your invoice for October");
   // The message went. They are told, and what they are reading stays open.
   await expect(page.getByTestId("mail-notice")).toHaveText("Sent.");
+  await expect(page.getByTestId("mail-sent-copy")).toHaveCount(0);
   await expect(page.getByTestId("mail-subject")).toHaveText("Your invoice for October");
   expect(sends).toBe(1);
 });
@@ -564,11 +569,11 @@ test("selected Sent examples set an audience style and Mimi asks in private befo
   ]);
 });
 
-test("only checked excerpts guide the reply and the Drive file needs a separate attachment review", async ({ page }, testInfo) => {
+test("only checked Slack excerpts guide the reply and Drive previews stay out of the writing model", async ({ page }, testInfo) => {
   const file = {
     account: "work@example.com", id: "agenda", name: "Agenda.pdf", version: "3", modified: "2026-10-12T10:00:00Z",
   };
-  const draft = "Hi Ana, Friday works. Let’s meet in room 3.";
+  const draft = "Hi Ana, let’s meet in room 3.";
   const requests: string[] = [];
   const writes: unknown[] = [];
   await page.route("**/v1/mail/sources*", (route) => {
@@ -591,6 +596,7 @@ test("only checked excerpts guide the reply and the Drive file needs a separate 
         return json({ files: [{ ...file, folder: false }] });
       case "excerpt":
         expect(body.file).toEqual(file);
+        expect(body.preview_only).toBe(true);
         return json({ excerpt: "The meeting is on Friday." });
       default:
         throw new Error("Unexpected request");
@@ -610,6 +616,8 @@ test("only checked excerpts guide the reply and the Drive file needs a separate 
   await panel.getByText("Browse").click();
   await panel.getByRole("button", { name: /Agenda.pdf/ }).click();
   await expect(panel).toContainText("The meeting is on Friday.");
+  await expect(panel).toContainText("Drive previews stay here.");
+  await expect(page.getByTestId("mail-write-reply")).toBeDisabled();
   await panel.getByPlaceholder("Find a channel").fill("workshop");
   await panel.getByRole("button", { name: "Find", exact: true }).click();
   await panel.getByLabel("Slack channel").selectOption("C123");
@@ -621,8 +629,7 @@ test("only checked excerpts guide the reply and the Drive file needs a separate 
   await expect(page.getByTestId("mail-draft-body")).toHaveValue(draft);
   expect(requests).toEqual(["connections", "files", "excerpt", "channels", "history"]);
   expect(writes).toEqual([expect.objectContaining({ context: expect.stringContaining("Room 3 is available") })]);
-  expect(JSON.stringify(writes)).toContain("The meeting is on Friday.");
-  expect(JSON.stringify(writes)).not.toMatch(/https:|Staff only|drive_file|work@example.com/);
+  expect(JSON.stringify(writes)).not.toMatch(/https:|Staff only|drive_file|work@example.com|Agenda.pdf|Friday/);
   const review = page.getByTestId("mail-review");
   await page.getByTestId("mail-send").click();
   await expect(review).toContainText("No attachments");

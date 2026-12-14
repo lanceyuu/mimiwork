@@ -554,3 +554,59 @@ it("shows the sending account and complete email before approval", () => {
   }
   expect(screen.queryByText("Yes, always")).toBeNull();
 });
+
+describe.each([
+  ["gmail_send_email", "Send email"],
+  ["gmail_create_draft", "Save draft"],
+])("Gmail approvals for %s", (tool, action) => {
+  const args = {
+    account: "work@example.com",
+    to: Array.from({ length: 10 }, (_, n) => `reader${n}@example.com`).join(", "),
+    cc: "copy@example.com, colleague@example.com",
+    subject: "Project updates and next steps",
+    body: "Please review these updates.\n".repeat(90) + "\nThe final line must be visible.",
+  };
+  function expectFullMessage() {
+    const preview = screen.getByTestId("email-approval");
+    for (const value of Object.values(args)) expect(preview.textContent).toContain(value);
+    expect(screen.getByText("Gmail")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /always|every time/i })).toBeNull();
+    expect(screen.queryByText(/truncated summary/)).toBeNull();
+    expect(screen.queryByText(/Use gmail_/)).toBeNull();
+  }
+
+  it("shows all recipients and the complete message in a live automation with one-time consent", () => {
+    const onApprove = vi.fn();
+    render(<ApprovalCard onApprove={onApprove} runTask={RUN_TASK}
+      item={sendApproval({ name: tool, args, category: "connector", standingTarget: args.to })} />);
+    expectFullMessage();
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    expect(onApprove).toHaveBeenCalledWith("once");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onApprove).toHaveBeenCalledWith("deny");
+  });
+
+  it("uses the original message in the Inbox and hides even an old standing grant offer", () => {
+    const onResolve = vi.fn();
+    const item: InboxItem = {
+      id: "mail", session_id: "s1", kind: "approval", title: "Review",
+      body: "truncated summary", state: "pending", resolution: null,
+      inbox: "default", created_at: "", resolved_at: null,
+      data: { tool, arguments: args, task_id: RUN_TASK.id, standing_target: args.to },
+    };
+    render(<InboxItemCard item={item} onResolve={onResolve} compact />);
+    expectFullMessage();
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    expect(onResolve).toHaveBeenCalledWith("mail", "allow");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onResolve).toHaveBeenCalledWith("mail", "deny");
+  });
+
+  it("uses one-time consent even without connector metadata", () => {
+    render(<ApprovalCard onApprove={vi.fn()} item={sendApproval({
+      name: tool, category: undefined, args: { ...args, account: "" },
+    })} />);
+    expect(screen.getByText("Default account")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /always|every time/i })).toBeNull();
+  });
+});

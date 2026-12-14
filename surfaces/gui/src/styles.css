@@ -2426,6 +2426,18 @@ ul.help-tip-list { list-style: disc; }
 .mail-welcome h2 { font-size: 18px; font-weight: 600; color: var(--ink); margin: 0; }
 .mail-welcome p { margin: 0; }
 .mail-reader { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+.mail-sent-copy { padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow-wrap: anywhere; scroll-margin-top: 16px; }
+.mail-sent-copy:focus { outline: none; }
+.mail-sent-copy .mail-subject { flex: none; min-width: 0; }
+.mail-sent-copy dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; font-size: 13px; margin: 0; }
+.mail-sent-copy dd { margin: 0; }
+.mail-sent-copy dt, .mail-sent-copy time, .mail-sent-copy summary { color: var(--muted); font-size: 12px; }
+.mail-sent-copy summary { cursor: pointer; }
+.mail-sent-copy .mail-review-text { font-size: 14px; line-height: 1.65; }
+.mail-sent-status, .mail-sent-file { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: var(--accent); font-size: 13px; }
+.mail-sent-status time { margin-inline-start: auto; }
+.mail-sent-status button { margin-inline-start: 8px; }
+.mail-sent-file { color: var(--muted); }
 .mail-reader-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .mail-subject { flex: 1; min-width: 200px; margin: 0; font-size: 17px; font-weight: 600; color: var(--ink); }
 .mail-subject-alone { padding: 12px 14px 0; }

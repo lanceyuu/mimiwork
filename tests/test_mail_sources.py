@@ -1,12 +1,16 @@
 """Private mail references and reviewed attachments with in-memory connectors."""
 
+import json
+import sqlite3
 from contextlib import contextmanager
 
 import httpx
 import pytest
 from mail_fakes import FakeMailServer, FakeSMTP, connected_secrets
 
+from coworker import google_grants
 from coworker.connectors import accounts, slack_directory
+from coworker.google_privacy import is_sealed
 from coworker.mail import sources
 from coworker.mail.service import MailService
 
@@ -114,7 +118,8 @@ def test_drive_search_and_excerpt_stay_with_the_explicit_account_even_when_it_is
     lookup = {"action": "files", "drive": DRIVE, "folder": "schedule", "query": "Ana's"}
     assert sources.lookup(store, lookup)["files"] == [{**FILE, "folder": False}]
     assert calls[0][1]["q"] == "name contains 'Ana\\'s' and 'schedule' in parents and trashed=false"
-    assert sources.lookup(store, {"action": "excerpt", "file": FILE}) == {"ok": True, "excerpt": "Room 3"}
+    preview = {"action": "excerpt", "file": FILE, "preview_only": True}
+    assert sources.lookup(store, preview) == {"ok": True, "excerpt": "Room 3"}
     assert calls[2][1]["mimeType"] == "text/plain"
     for account in ("", " ", "disconnected@example.com"):
         assert not sources.lookup(store, {**lookup, "drive": account})["ok"]
@@ -123,6 +128,14 @@ def test_drive_search_and_excerpt_stay_with_the_explicit_account_even_when_it_is
     assert not sources.lookup(store, lookup)["ok"]
     assert sources.lookup(store, {"action": "connections"})["drives"] == []
     assert len(calls) == 4
+
+
+def test_a_client_that_mixes_drive_excerpts_into_the_writing_prompt_gets_no_preview(drive):
+    store, calls, _ = drive
+    for fields in ({}, {"preview_only": False}, {"preview_only": "yes"}):
+        response = sources.lookup(store, {"action": "excerpt", "file": FILE, **fields})
+        assert not response["ok"] and "excerpt" not in response
+    assert not calls
 
 
 def test_only_the_reviewed_drive_file_version_and_account_can_reach_an_attachment(tmp_path, drive):
@@ -169,3 +182,66 @@ def test_a_drive_revision_during_download_or_disconnection_cancels_the_attachmen
     accounts.disconnect_account(store, "google_drive", DRIVE)
     with pytest.raises(sources.SourceError, match="Reconnect"):
         sources.attach_reviewed(store, None, FILE)
+
+
+def _lock(create):
+    raise google_grants.VaultUnavailable()
+
+
+def test_drive_attachment_details_are_encrypted_and_a_locked_file_cannot_be_omitted(tmp_path, drive, monkeypatch):
+    secrets, calls, _ = drive
+    path = tmp_path / "mail.db"
+    smtp = FakeSMTP()
+    service = MailService(secrets, path, imap_factory=FakeMailServer().connect, smtp_factory=smtp.connect)
+    draft_id = service.create_draft()["draft"]["id"]
+    assert service.update_draft(draft_id, {"drive_file": FILE, "to": "ana@example.com"})["ok"]
+    reviewed = service.draft(draft_id)["draft"]
+    assert reviewed["drive_file"] == FILE
+    assert FILE["name"].encode() not in path.read_bytes()
+    assert FILE["account"].encode() not in path.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(google_grants, "_key", _lock)
+        locked = {"ok": False, "error": google_grants.UNLOCK_MESSAGE}
+        assert service.draft(draft_id) == locked
+        assert service.update_draft(draft_id, {"drive_file": None}) == locked
+        assert service.send_draft(draft_id, reviewed=reviewed) == locked
+        assert service.send_draft(draft_id, reviewed={}) == locked
+        assert not calls and not smtp.sent
+        assert "drive_file" not in service.drafts()["drafts"][0]
+        other_id = service.create_draft()["draft"]["id"]
+        assert other_id != draft_id
+        assert service.update_draft(other_id, {"drive_file": FILE}) == locked
+        assert service.update_draft(other_id, {"body": "Hello"})["ok"]
+    assert service.draft(draft_id)["draft"]["drive_file"] == FILE
+    assert service.update_draft(draft_id, {"drive_file": None})["ok"]
+    assert "drive_file" not in service.draft(draft_id)["draft"]
+    service.close()
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_legacy_drive_attachments_are_protected_on_upgrade_or_after_unlock(tmp_path, drive, monkeypatch, locked):
+    secrets, _, _ = drive
+    path = tmp_path / "mail.db"
+    service = MailService(secrets, path)
+    draft_id = service.create_draft()["draft"]["id"]
+    service.close()
+    db = sqlite3.connect(path)
+    with db:
+        db.execute("UPDATE draft SET drive_file = ?", (json.dumps(FILE),))
+    with monkeypatch.context() as patch:
+        if locked:
+            patch.setattr(google_grants, "_key", _lock)
+        service = MailService(secrets, path)
+        value = db.execute("SELECT drive_file FROM draft").fetchone()[0]
+        if locked:
+            assert json.loads(value) == FILE
+            assert service.draft(draft_id)["error"] == google_grants.UNLOCK_MESSAGE
+            assert not service.update_draft(draft_id, {"drive_file": None})["ok"]
+        else:
+            assert is_sealed(value)
+    assert service.draft(draft_id)["draft"]["drive_file"] == FILE
+    assert is_sealed(db.execute("SELECT drive_file FROM draft").fetchone()[0])
+    assert FILE["name"].encode() not in path.read_bytes()
+    assert FILE["account"].encode() not in path.read_bytes()
+    db.close()
+    service.close()

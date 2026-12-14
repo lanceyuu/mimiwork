@@ -43,9 +43,19 @@ const EXTERNAL = new Set(["send_message", "send_file"]);
 
 type ApprovalItem = Extract<Item, { kind: "approval" }>;
 
+export function isGmailWrite(name?: string): boolean {
+  return name === "gmail_send_email" || name === "gmail_create_draft";
+}
+
+export function approvalTitle(name: string, args: any): HumanLine {
+  return isGmailWrite(name) ? { pre: approvalActionLabels(name).allow } : humanizeApprovalTitle(name, args);
+}
+
 // Per-tool button copy (§7): a skill proposal is an "add", not an "allow". Shared with the
 // parked Inbox card so both dialects match.
 export function approvalActionLabels(name?: string): { allow: string; deny: string } {
+  if (name === "gmail_send_email") return { allow: tr("Send email"), deny: tr("Cancel") };
+  if (name === "gmail_create_draft") return { allow: tr("Save draft"), deny: tr("Cancel") };
   if (name?.startsWith("computer_")) return { allow: tr("Allow once"), deny: tr("Deny") };
   return name === "save_skill"
     ? { allow: "Add to my skills", deny: "Not now" }
@@ -119,6 +129,7 @@ export function scopeNote(
   if (name === "save_skill") return { text: "saves to Settings ▸ Skills", external: false };
   if (name.startsWith("computer_")) return { text: tr("Shared window"), external: true };
   if (name.startsWith("browser_")) return { text: tr("Browser use"), external: true };
+  if (isGmailWrite(name)) return { text: "Gmail", external: true };
   if (category === "connector") return { text: "acts on a connected service", external: true };
   if (EXTERNAL.has(name)) {
     const platform = String(args?.target ?? "").split(":")[0];
@@ -248,6 +259,25 @@ export function ControlPreview({ args }: { args: any }) {
   );
 }
 
+// The stored Inbox summary can be truncated. Show the original arguments in both cards.
+export function EmailPreview({ args, gmail = false }: { args: any; gmail?: boolean }) {
+  return (
+    <div className="mail-review" data-testid="email-approval" tabIndex={0}>
+      <dl>
+        <dt>{tr("From")}</dt><dd data-no-translate>{String(args?.account || (gmail ? tr("Default account") : "—"))}</dd>
+        <dt>{tr("To")}</dt><dd data-no-translate>{String(args?.to || "")}</dd>
+        {args?.cc && <><dt>{tr("Cc")}</dt><dd data-no-translate>{String(args.cc)}</dd></>}
+        {args?.bcc && <><dt>{tr("Bcc")}</dt><dd data-no-translate>{String(args.bcc)}</dd></>}
+        <dt>{tr("Subject")}</dt><dd data-no-translate>{String(args?.subject || tr("No subject"))}</dd>
+        {args?.reply_to_uid && <><dt>{tr("In reply to")}</dt><dd data-no-translate>{String(args.reply_to_folder || "INBOX")} #{String(args.reply_to_uid)}</dd></>}
+      </dl>
+      <p data-no-translate>{Array.isArray(args?.attachments) && args.attachments.length
+        ? args.attachments.join(", ") : tr("No attachments")}</p>
+      <div className="mail-review-text" data-no-translate>{String(args?.body || "")}</div>
+    </div>
+  );
+}
+
 function Buttons({
   item,
   onApprove,
@@ -262,8 +292,9 @@ function Buttons({
   denyLabel?: string;
 }) {
   const computer = item.name.startsWith("computer_");
-  const connector = item.category === "connector" || computer || item.name.startsWith("browser_");
-  const offerStanding = !computer && !!(runTask && item.standingTarget);
+  const gmail = isGmailWrite(item.name);
+  const connector = item.category === "connector" || gmail || computer || item.name.startsWith("browser_");
+  const offerStanding = !computer && !gmail && !!(runTask && item.standingTarget);
   return (
     <div className="approval-btns">
       <button className="btn approval-primary" title={computer ? undefined : "Allow this once (y)"} onClick={() => onApprove("once")}>
@@ -323,9 +354,9 @@ export function ApprovalCard({
   compact?: boolean;
 }) {
   const [peek, setPeek] = useState(false);
-  const title = humanizeApprovalTitle(item.name, item.args);
+  const title = approvalTitle(item.name, item.args);
   const control = item.name.startsWith("computer_") || item.name.startsWith("browser_");
-  const email = item.name === "email_send" || item.name === "email_save_draft";
+  const email = item.name === "email_send" || item.name === "email_save_draft" || isGmailWrite(item.name);
   const officeEdit = item.name === "edit_workbook" || item.name === "edit_presentation";
   const scope = scopeNote(item.name, item.args, item.category);
   const grants = item.name === "create_scheduled_task" ? permissionLines(item.args) : [];
@@ -370,21 +401,7 @@ export function ApprovalCard({
 
       {/* Tool-shaped previews — the proposal, not an args dump. */}
       {control && <ControlPreview args={item.args} />}
-      {email && (
-        <div className="mail-review" data-testid="email-approval" tabIndex={0}>
-          <dl>
-            <dt>{tr("From")}</dt><dd data-no-translate>{String(item.args?.account || "—")}</dd>
-            <dt>{tr("To")}</dt><dd data-no-translate>{String(item.args?.to || "")}</dd>
-            {item.args?.cc && <><dt>{tr("Cc")}</dt><dd data-no-translate>{String(item.args.cc)}</dd></>}
-            {item.args?.bcc && <><dt>{tr("Bcc")}</dt><dd data-no-translate>{String(item.args.bcc)}</dd></>}
-            <dt>{tr("Subject")}</dt><dd data-no-translate>{String(item.args?.subject || tr("No subject"))}</dd>
-            {item.args?.reply_to_uid && <><dt>{tr("In reply to")}</dt><dd data-no-translate>{String(item.args.reply_to_folder || "INBOX")} #{String(item.args.reply_to_uid)}</dd></>}
-          </dl>
-          <p data-no-translate>{Array.isArray(item.args?.attachments) && item.args.attachments.length
-            ? item.args.attachments.join(", ") : tr("No attachments")}</p>
-          <div className="mail-review-text" data-no-translate>{String(item.args?.body || "")}</div>
-        </div>
-      )}
+      {email && <EmailPreview args={item.args} gmail={isGmailWrite(item.name)} />}
       {officeEdit && <OfficeEditPreview item={item} />}
       {item.name === "run_shell" && item.args?.command && (
         <PreviewBlock text={String(item.args.command)} />

@@ -40,6 +40,8 @@ it.each([["gmail", "Gmail"], ["google_drive", "Google Drive"]])(
     expect(screen.getByRole("status").textContent).toContain("Choose Manual");
     expect(screen.queryByTestId("browser-sign-in")).toBeNull();
     fireEvent.click(screen.getByTestId("modal-pane-manual"));
+    expect(screen.getByText(/local Ollama/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Privacy policy" })).toBeTruthy();
     expect(screen.getByLabelText("OAuth access token").getAttribute("type")).toBe("password");
   },
 );
@@ -49,16 +51,16 @@ it("describes Gmail access in the selected language without showing Drive or Sla
   const c = { ...slack, name: "gmail", title: "Gmail", logo: "gmail" };
   render(<AddConnectionModal c={c} onChanged={vi.fn()} onClose={vi.fn()} />);
   const modal = screen.getByRole("dialog", { name: "Connecter Gmail" });
-  expect(modal.textContent).toContain("enregistrer des brouillons");
+  expect(modal.textContent).toContain("chaque enregistrement de brouillon");
   expect(modal.textContent).not.toMatch(/Drive|Slack/);
   expect(screen.getByTestId("browser-sign-in").textContent).toBe("Se connecter avec Google");
 });
 
 it.each([
-  ["en", "cloud model", "sign-in tokens", "Privacy policy"],
-  ["zh", "云端模型", "登录令牌", "隐私政策"],
-  ["no", "modell i skyen", "tilgangstokenene", "Personvernerklæring"],
-  ["fr", "modèle dans le cloud", "jetons d’accès", "Politique de confidentialité"],
+  ["en", "local Ollama", "sign-in tokens", "Privacy policy"],
+  ["zh", "本地 Ollama", "登录令牌", "隐私政策"],
+  ["no", "lokal Ollama", "tilgangstokenene", "Personvernerklæring"],
+  ["fr", "modèle Ollama local", "jetons d’accès", "Politique de confidentialité"],
 ] as const)("explains Google data sharing and retention before sign-in in %s", (lang, provider, tokens, policy) => {
   setLang(lang);
   const fetch = vi.fn();
@@ -71,7 +73,7 @@ it.each([
     const button = screen.getByTestId("browser-sign-in");
     const disclosure = document.getElementById(button.getAttribute("aria-describedby")!)!;
     expect(disclosure.textContent).toContain(provider);
-    expect(disclosure.textContent).toContain("QualiTaTi");
+    expect(disclosure.textContent).toContain("Ollama");
     expect(disclosure.textContent).toContain(tokens);
     expect(disclosure.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: policy }));

@@ -25,6 +25,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from ..google_grants import VaultUnavailable
+
 # Origins allowed to talk to the local sidecar. It binds to 127.0.0.1, but a page in the
 # user's own browser can still reach loopback — so without an origin gate, any website they
 # visit could read `GET /v1/sessions` (CORS was `*`) and drive a session over the WS (which
@@ -198,6 +200,10 @@ def create_app(manager: SessionManager) -> FastAPI:
         await manager.aclose()  # stop gateway + close MCP connections on shutdown
 
     app = FastAPI(title="coworker", version="0.0.0", lifespan=lifespan)
+    @app.exception_handler(VaultUnavailable)
+    async def vault_locked(request: Request, error: VaultUnavailable):
+        return JSONResponse({"ok": False, "error": str(error)}, status_code=423)
+
     # Taken out of the environment, not just read: every process the sidecar starts
     # (the agent's shell, coding-agent hand-offs, the analysis kernel, Rscript)
     # inherits os.environ, and a command that could read this token could call any
@@ -2455,6 +2461,11 @@ def create_app(manager: SessionManager) -> FastAPI:
             finally:
                 try:
                     manager.save(session_id, engine)
+                except VaultUnavailable as exc:
+                    outcome.failure = str(exc)
+                    await manager.broadcast_session(
+                        session_id, {"type": "error", "data": {"error": outcome.failure}}
+                    )
                 except Exception:
                     logging.getLogger(__name__).exception("Could not save turn for %s", session_id)
                     outcome.failure = "Mimi could not save the result of this task."

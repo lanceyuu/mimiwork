@@ -33,13 +33,14 @@ from ..connectors.email_tools import (
     load_profile,
     send_message,
 )
+from ..google_grants import VaultUnavailable
 from ..secrets import SecretStore
 from . import reply as reply_writer
 from . import sources, triage, writing
 from .imap import MailConnection, MailError
 from .render import attachment_bytes, attachments, render_message
 from .store import DRAFT_FIELDS, MailStore
-from .sync import MailSync, _Stopped, message_row
+from .sync import MailSync, _Stopped, message_row, reply_headers
 from .threads import thread_key
 
 INBOX = "INBOX"
@@ -107,7 +108,7 @@ def _answers(method):
     def wrapper(self, *args, **kwargs):
         try:
             return method(self, *args, **kwargs)
-        except MailError as exc:
+        except (MailError, VaultUnavailable) as exc:
             return {"ok": False, "error": str(exc)}
 
     return wrapper
@@ -519,24 +520,35 @@ class MailService:
                 # Gone from the mailbox, or an email that cannot be read. Opening it says so.
                 self._unreadable.add(at)
                 continue
-            self._store.put_body(account, *at, rendered, time.time(), epoch=epoch, listed=True)
+            self._store.put_body(
+                account, *at, rendered, time.time(), epoch=epoch, listed=True, signals=reply_headers(msg)
+            )
 
-    def _text_to_sort(self, account: str, newest: dict[str, Any]) -> str:
+    def _text_to_sort(self, account: str, newest: dict[str, Any], epoch: int) -> Optional[str]:
         """The start of the newest message's text. Read from the cache when it is there
         (the user opened the message, or it is among the newest, downloaded ahead of
         time), fetched otherwise; a very large message is not fetched just to be sorted.
         What is fetched here is not kept. A message that cannot be read is sorted by its
         sender and subject alone, so one odd email never costs the conversations sent
-        with it."""
+        with it. Return None when the local rules already settle the question."""
         folder, uid = newest["folder"], newest["uid"]
         rendered = self._store.body(account, folder, uid, time.time())
         if rendered is None and newest["size"] <= _SORT_MAX_BYTES:
             msg = self._conn.message(folder, uid)
+            if msg is not None:
+                newest = {**newest, **reply_headers(msg)}
             try:
                 rendered = render_message(msg) if msg is not None else None
             except Exception:
                 rendered = None
-        return (rendered or {}).get("text", "")[: triage.TEXT_LIMIT]
+        text = (rendered or {}).get("text", "")
+        # A verification code can be present only in the body. Keep it out
+        # of the classification request, including outside the prefetch window.
+        veto = triage.auto_reply_veto(newest, text)
+        if veto:
+            self._store.suppress_reply(account, folder, uid, veto, epoch)
+            return None
+        return text[: triage.TEXT_LIMIT]
 
     def _sort(self, account: str, check: Callable[[], None]) -> None:
         """The second phase of a sync pass. Does nothing, and asks no model, unless the
@@ -554,7 +566,9 @@ class MailService:
         ruled, ask = [], []
         for item in waiting:
             newest = item["newest"]
-            category = triage.by_rule(newest, account, item["sent"])
+            # The cache already checked incoming headers and, when available,
+            # the body. Re-checking only a subject could hide a personal request.
+            category = triage.by_rule(newest, account, True) if item["sent"] else None
             if category:
                 ruled.append({"key": item["key"], "category": category, "summary": "", "for_message": item["for_message"]})
             else:
@@ -576,16 +590,27 @@ class MailService:
             if not batch:
                 continue
             try:
-                items = [
-                    {
-                        "key": item["key"],
-                        "sender": item["newest"]["sender"],
-                        "subject": item["newest"]["subject"],
-                        "text": self._text_to_sort(account, item["newest"]),
-                    }
-                    for item in batch
-                ]
+                items = []
+                candidates = []
+                for item in batch:
+                    newest = item["newest"]
+                    text = self._text_to_sort(account, newest, epoch)
+                    if text is not None:
+                        candidates.append(item)
+                        items.append({
+                            "key": item["key"], "sender": newest["sender"],
+                            "subject": newest["subject"], "text": text,
+                        })
+                batch = candidates
+                if not batch:
+                    continue
                 check()
+                if epoch != self._store.epoch or not self._sorting():
+                    return
+                rules = self._excluded()
+                items = [item for item in items if not triage.excluded(item["sender"], rules)]
+                if not items:
+                    continue
                 said = triage.sort_batch(self._sort_complete, items, self._language())
                 problem = ""
             except (MailError, _Stopped):
@@ -627,7 +652,7 @@ class MailService:
             if done >= _AHEAD_DRAFTS:
                 return
             key = row["key"]
-            if row["category"] != triage.NEEDS_REPLY or row["date"] < recent:
+            if row.get("reply_suppressed") or row["category"] != triage.NEEDS_REPLY or row["date"] < recent:
                 continue
             if triage.excluded(row["sender"], rules):
                 continue
@@ -647,7 +672,7 @@ class MailService:
             self._store.note_drafted(account, key, identity, epoch)
             if self._store.reply_draft(account, key):
                 continue  # the user has a reply under way; it is theirs
-            made = self.create_draft(answer["folder"], answer["uid"])
+            made = self.create_draft(answer["folder"], answer["uid"], ahead_for=(key, identity))
             draft = self._store.draft(account, (made.get("draft") or {}).get("id", "")) if made.get("ok") else None
             if draft is None or draft["body"].strip():
                 continue
@@ -674,7 +699,7 @@ class MailService:
             now = self._store.draft(account, draft["id"])
             if now is None or now["body"].strip() or draft["id"] in self._sending:
                 continue  # discarded, or the user began writing while the model was asked
-            if not text or not self._drafting():
+            if not text or not self._drafting() or triage.excluded(answer["sender"], self._excluded()):
                 # Nothing to put in it: an empty reply nobody asked for is not left behind.
                 self._store.delete_draft(account, draft["id"])
                 continue
@@ -715,7 +740,9 @@ class MailService:
                 return {"ok": False, "error": _GONE}
             rendered = render_message(msg)
             if row:
-                self._store.put_body(account, folder, uid, rendered, time.time(), epoch=epoch)
+                self._store.put_body(
+                    account, folder, uid, rendered, time.time(), epoch=epoch, signals=reply_headers(msg)
+                )
             else:
                 item = {"uid": uid, "flags": "", "size": 0, "has_attachments": False, "headers": msg}
                 row = {**message_row(account, folder, item), "has_attachments": bool(rendered["attachments"])}
@@ -979,6 +1006,14 @@ class MailService:
 
     # -- drafts ----------------------------------------------------------------------
     def _draft(self, row: dict[str, Any], *, include_quote: bool = True) -> dict[str, Any]:
+        try:
+            attachment = self._store.drive_attachment(row)
+        except VaultUnavailable:
+            # Keep the draft list usable. Opening and sending require the actual
+            # attachment so a locked file can never be silently omitted.
+            if include_quote:
+                raise
+            attachment = None
         question = json.loads(row["question"]) if row.get("question") else None
         if question and not include_quote:
             # Prior decisions and guidance are only needed when the draft is opened.
@@ -988,7 +1023,7 @@ class MailService:
             **({"quote": _with_original({**row, "body": ""}).lstrip("\n")} if include_quote and row["orig_text"] else {}),
             "id": row["id"],
             **({"question": question} if question else {}),
-            **({"drive_file": json.loads(row["drive_file"])} if row.get("drive_file") else {}),
+            **({"drive_file": attachment} if attachment else {}),
             "thread_key": row["thread_key"],
             "to": row["recipients"],
             "cc": row["cc"],
@@ -1005,12 +1040,16 @@ class MailService:
     def drafts(self) -> dict[str, Any]:
         return {"ok": True, "drafts": [self._draft(row, include_quote=False) for row in self._store.drafts(self._account())]}
 
+    @_answers
     def draft(self, draft_id: str) -> dict[str, Any]:
         row = self._store.draft(self._account(), draft_id)
         return {"ok": True, "draft": self._draft(row)} if row else {"ok": False, "error": _NO_DRAFT}
 
     @_answers
-    def create_draft(self, folder: str = "", uid: int = 0, reply_all: bool = False) -> dict[str, Any]:
+    def create_draft(
+        self, folder: str = "", uid: int = 0, reply_all: bool = False, *,
+        ahead_for: Optional[tuple[str, str]] = None,
+    ) -> dict[str, Any]:
         """A new message, or with `folder` and `uid` a reply to that message. A reply takes
         what it will need from the original now (who to answer, how to thread, the text to
         quote), so it can still be sent after the original has been archived or has left
@@ -1035,6 +1074,8 @@ class MailService:
             answered = _one_line(msg.get("Message-ID"))
             existing = self._store.reply_draft(account, key)
             if existing:
+                if ahead_for:
+                    return {"ok": False}
                 in_use = (existing["body"].strip() or existing.get("drive_file") or existing.get("question")
                           or existing["id"] in self._sending)
                 if existing["orig_message_id"] == answered or in_use:
@@ -1045,6 +1086,27 @@ class MailService:
             to, cc = reply_recipients(msg, account, bool(reply_all))
             sender = _people(msg.get("From"))
             subject = _one_line(decode_mime_header(msg.get("Subject", "")))
+            try:
+                original = render_message(msg)["text"]
+            except Exception:
+                if ahead_for:
+                    # A header-only guess cannot authorize writing about a
+                    # message whose content the local checks could not inspect.
+                    return {"ok": False}
+                raise
+            if ahead_for:
+                # Check the exact message that would reach the writer, before
+                # saving a draft. An old cache may predate automated-mail rules.
+                author = decode_mime_header(msg.get("From", ""))
+                if (ahead_for != (key, answered or f"{folder}/{uid}") or not self._drafting()
+                        or triage.excluded(author, self._excluded())):
+                    return {"ok": False}
+                veto = triage.auto_reply_veto(
+                    {"sender": author, "subject": subject, **reply_headers(msg)}, original
+                )
+                if veto:
+                    self._store.suppress_reply(account, folder, uid, veto, epoch)
+                    return {"ok": False}
             row.update(
                 thread_key=key,
                 recipients=to,
@@ -1057,7 +1119,7 @@ class MailService:
                 orig_date=_sent_on(msg),
                 # ponytail: one cap (render's 20,000 characters) for what the model reads
                 # and what is quoted. Keep the whole text for quoting if long mail is cut short.
-                orig_text=render_message(msg)["text"],
+                orig_text=original,
             )
         else:
             # Pressing New message again gives back the one still empty, not another.
@@ -1071,9 +1133,12 @@ class MailService:
                 return _not_connected()
         except sqlite3.IntegrityError:
             # Two requests at once for one conversation: the other one made its reply draft.
+            if ahead_for:
+                return {"ok": False}
             return {"ok": True, "draft": self._draft(self._store.reply_draft(account, row["thread_key"]))}
         return {"ok": True, "draft": self._draft({**row, "send_started_at": 0})}
 
+    @_answers
     def update_draft(self, draft_id: str, fields: Any) -> dict[str, Any]:
         account = self._account()
         if not account:
@@ -1176,8 +1241,8 @@ class MailService:
                 if len(decisions) >= 10:
                     raise RuntimeError("Please complete the remaining details directly in the draft.")
                 reply_writer.check_private_sources(question["prompt"], context, evidence)
-                # Keep the question with its local draft. Selected Slack or Drive
-                # excerpts stay ephemeral and must be reselected after leaving.
+                # Keep the question with its local draft. Slack excerpts stay
+                # ephemeral and must be reselected after leaving.
                 pending = {
                     **question, "id": uuid.uuid4().hex, "audience": audience,
                     "answers": decisions, "guidance": str(guidance or "")[:reply_writer.GUIDANCE_LIMIT],
@@ -1198,6 +1263,7 @@ class MailService:
             return {"ok": False, "error": f"Mimi could not write the reply. {exc}".strip()}
         return {"ok": True, "text": text}
 
+    @_answers
     def send_draft(self, draft_id: str, *, reviewed: dict[str, Any] | None = None) -> dict[str, Any]:
         """Send a draft through the same path the agent's `email_send` uses, so it threads,
         files its Sent copy and fails the same way. Once the server has accepted the
@@ -1222,7 +1288,7 @@ class MailService:
                 return {"ok": False, "error": "Complete the missing details in the reply before sending."}
             # A different editor may have saved after the preview was opened.
             # Compare the same snapshot we compose from, using update_draft's header rules.
-            attachment = json.loads(row["drive_file"]) if row.get("drive_file") else None
+            attachment = self._store.drive_attachment(row)
             if (reviewed or {}).get("drive_file") != attachment:
                 return {"ok": False, "error": "The attachment changed. Open the draft and review it again."}
             if reviewed is not None:

@@ -436,3 +436,23 @@ test("All accounts scopes writing preferences and resets Drive choices when the 
   await expect(style).toContainText(home);
   await expect(style.getByLabel("Tone")).toHaveValue("Personal");
 });
+
+test("All accounts shows the reviewed copy from the sending mailbox and clears it on a switch", async ({ page }, testInfo) => {
+  const { home, work, rows } = await openAllAccounts(page);
+  await page.route(/\/v1\/mail\/drafts\/shared\/send(\?.*)?$/, route => route.fulfill({ json: { ok: true } }));
+  await page.getByTestId("mail-tab-review").click();
+  await rows.filter({ hasText: work }).click();
+  await page.getByTestId("mail-draft-cc").fill("ben@example.com");
+  await page.getByTestId("mail-draft-body").fill("Hi Ana,\n\nFriday works.\nThanks!");
+  await page.getByTestId("mail-send").click();
+  await page.getByTestId("confirm-accept").click();
+  const copy = page.getByTestId("mail-sent-copy");
+  for (const text of [work, "ana@example.com", "ben@example.com", "Course schedule"]) {
+    await expect(copy).toContainText(text);
+  }
+  await expect(page.getByTestId("mail-sent-body")).toHaveText("Hi Ana,\n\nFriday works.\nThanks!");
+  await expect(page.getByTestId("mail-send")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("unified-sent-copy.png") });
+  await page.getByTestId("mail-account").selectOption(home);
+  await expect(copy).toHaveCount(0);
+});

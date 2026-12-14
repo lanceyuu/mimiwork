@@ -366,6 +366,28 @@ def test_another_mailbox_or_a_disconnect_takes_comments_and_drafts_with_it(tmp_p
 
 
 # -- sorting -----------------------------------------------------------------------------
+def test_upgrade_rechecks_cached_messages_without_extending_body_retention_or_changing_a_draft(tmp_path):
+    store = _store(tmp_path)
+    store.add([_row("INBOX", 1, message_id="<notice@x>")])
+    store.put_body(ME, "INBOX", 1, {"html": "", "text": "Your verification code is 352017.",
+                                   "attachments": []}, 10)
+    stale = {"key": "k1", "category": "needs_reply", "summary": "Incorrect", "for_message": "<notice@x>"}
+    store.put_sorted(ME, [stale], store.epoch)
+    store.add_draft(_draft("d1", body="I started this."))
+    with store._conn:
+        store._conn.execute("ALTER TABLE message DROP COLUMN reply_veto")
+    store.close()
+    store = _store(tmp_path)
+    (row,) = store.threads(ME, "INBOX")
+    assert row["reply_suppressed"] and (row["category"], row["summary"]) == ("fyi", "")
+    assert store._all("SELECT opened_at FROM body") == [{"opened_at": 10}]
+    assert store.draft(ME, "d1")["body"] == "I started this."
+    # A slow model reply arriving after the local check cannot undo it.
+    store.put_sorted(ME, [stale], store.epoch)
+    assert store.threads(ME, "INBOX")[0]["category"] == "fyi"
+    assert store.to_sort(ME, "INBOX", 3) == []
+
+
 def test_what_sorting_said_is_shown_only_while_it_is_about_the_newest_message(tmp_path):
     store = _store(tmp_path)
     store.add([_row("INBOX", 1, key="k1", message_id="<a@x>", date=100.0)])

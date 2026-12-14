@@ -9,6 +9,27 @@ import { useT } from "../../i18n";
 import { openExternal } from "../../tauri";
 import { PILL_ACCENT } from "./ui";
 
+export function GoogleDisclosure({ connector, disclosureId }: { connector: string; disclosureId?: string }) {
+  const t = useT();
+  return (
+    <div className="space-y-2 text-[13px] leading-relaxed">
+      <div id={disclosureId} className="space-y-2 text-muted">
+        <p className="text-ink">
+          {connector === "gmail"
+            ? t("MimiWork can search and read Gmail to summarize messages and prepare replies. You review each draft or email before MimiWork saves or sends it.")
+            : t("MimiWork agents can search, download and read your Google Drive files to summarize documents or draft replies. Drive access is read-only.")}
+        </p>
+        <p>{t("This connector needs a local Ollama model that supports tools. Auto uses that model for the rest of the chat. Start a new chat for other tools.")}</p>
+        <p>{t("MimiWork encrypts Google chats on this device. Disconnecting removes the sign-in tokens and keeps your saved chats.")}</p>
+      </div>
+      <button type="button" className="text-accent hover:underline"
+        onClick={() => openExternal("https://qualitati.com/privacy-policy#mimiwork-google")}>
+        {t("Privacy policy")}
+      </button>
+    </div>
+  );
+}
+
 export function BrowserSignIn({ c, canUseManual, onConnected }: {
   c: Connector;
   canUseManual: boolean;
@@ -79,21 +100,7 @@ export function BrowserSignIn({ c, canUseManual, onConnected }: {
           {t("MimiWork can find channels and send messages and files as you.")}
         </p>
       ) : (
-        <div className="space-y-2 text-[13px] leading-relaxed">
-          <div id={disclosureId} className="space-y-2 text-muted">
-            <p className="text-ink">
-              {c.name === "gmail"
-                ? t("MimiWork agents can search and read your Gmail to summarize messages and prepare replies. Your permission settings control whether they ask before saving drafts or sending email.")
-                : t("MimiWork agents can search, download and read your Google Drive files to summarize documents or draft replies. Drive access is read-only.")}
-            </p>
-            <p>{t("If you use a cloud model, MimiWork may send relevant content to its provider directly or through QualiTaTi to complete your task.")}</p>
-            <p>{t("Disconnecting removes the sign-in tokens stored on this device. Local chat and activity history may still contain excerpts.")}</p>
-          </div>
-          <button type="button" className="text-accent hover:underline"
-            onClick={() => openExternal("https://qualitati.com/privacy-policy#mimiwork-google")}>
-            {t("Privacy policy")}
-          </button>
-        </div>
+        <GoogleDisclosure connector={c.name} disclosureId={disclosureId} />
       )}
       {slack && <label className="flex items-start gap-2 text-[12px]">
         <input type="checkbox" checked={history} disabled={waiting} onChange={(e) => setHistory(e.target.checked)} />

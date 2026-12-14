@@ -4,8 +4,8 @@ Layout under a base dir (default `~/.config/coworker/`):
   coworker.db                  SQLite index: sessions(id → project, title, n_msgs), workspaces, memory
   conversations/<id>.jsonl     append-only message log, one file per conversation
 
-Writes append only the new messages each turn (no rewriting history). Legacy rows that
-stored messages inline are lazily migrated to a .jsonl on first load/save.
+After a Drive or Gmail call, each appended batch and the conversation's associated
+text are sealed with the user's OS vault. Existing conversations are upgraded in place.
 """
 
 from __future__ import annotations
@@ -18,7 +18,29 @@ import threading
 from pathlib import Path
 from typing import Optional
 
+from . import google_privacy as privacy
+from .google_grants import VaultUnavailable
 from .sessions import SessionRecord
+
+_PRIVATE_FIELDS = ("title", "auto_title", "origin_label", "extra_roots", "grants", "compaction")
+_BATCH = "_google_messages_v1"
+
+
+def _context(sid: str, field: str, *position: int) -> str:
+    # Bind ciphertext to its purpose and exact place in the conversation.
+    return json.dumps(["history", sid, field, *position])
+
+
+def _unseal(sid: str, field: str, text: str, *position: int) -> str:
+    if not privacy.is_sealed(text):
+        raise VaultUnavailable()
+    return privacy.open_text(_context(sid, field, *position), text)
+
+
+def _seal_fields(sid: str, fields: dict) -> None:
+    for name in _PRIVATE_FIELDS:
+        if fields.get(name):
+            fields[name] = privacy.seal_text(_context(sid, name), fields[name])
 
 
 def _load_roots(raw: Optional[str]) -> list[dict]:
@@ -41,7 +63,7 @@ def _load_grants(raw: Optional[str]) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _display_title(row: sqlite3.Row) -> Optional[str]:
+def _display_title(row: dict) -> Optional[str]:
     """Title precedence for every read path: a manual rename (renamed=1) always wins,
     then the generated auto_title, then the first-line snapshot `save()` wrote."""
     if row["renamed"]:
@@ -76,6 +98,10 @@ class ConversationStore:
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript("""
+            PRAGMA secure_delete = ON;
+            CREATE TABLE IF NOT EXISTS google_sessions (
+                session_id TEXT PRIMARY KEY, key_check TEXT
+            );
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY, workspace TEXT, model TEXT, mode TEXT,
                 title TEXT, agent TEXT DEFAULT 'cowork', n_msgs INTEGER DEFAULT 0, messages TEXT,
@@ -155,8 +181,161 @@ class ConversationStore:
             except sqlite3.OperationalError:
                 pass
         self._conn.commit()
+        self._upgrade_google_history()
         self._backfill_counts()
         self._migrate_folder_projects_to_groups()
+
+    def _google_row(self, sid: str) -> Optional[sqlite3.Row]:
+        return self._conn.execute(
+            "SELECT key_check FROM google_sessions WHERE session_id=?", (sid,)
+        ).fetchone()
+
+    def is_google_protected(self, session_id: str) -> bool:
+        # The marker survives compaction, truncation and the gap between a tool
+        # intent being journaled and its first successful transcript checkpoint.
+        with self._lock:
+            return self._google_row(session_id) is not None
+
+    @staticmethod
+    def _ready(sid: str, marker: Optional[sqlite3.Row]) -> bool:
+        if marker is None or not marker["key_check"]:
+            return False
+        if _unseal(sid, "key", marker["key_check"]) != "ready":
+            raise VaultUnavailable()
+        return True
+
+    def protect_google(self, session_id: str) -> None:
+        """Check the vault before execution. Never mix keys after a vault reset."""
+        sid = session_id
+        with self._lock:
+            marker = self._google_row(sid)
+            if self._ready(sid, marker):
+                return
+            if marker is None:
+                # Commit first. A crash or locked vault leaves a retryable marker,
+                # so no subsequent writer can fall back to plaintext.
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO google_sessions(session_id) VALUES (?)", (sid,)
+                )
+                self._conn.commit()
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                # Another app instance could have finished the upgrade meanwhile.
+                if not self._ready(sid, self._google_row(sid)):
+                    self._seal_existing(sid)
+
+    def _seal_existing(self, sid: str) -> None:
+        check = privacy.seal_text(_context(sid, "key"), "ready")
+        row = self._conn.execute("SELECT * FROM sessions WHERE session_id=?", (sid,)).fetchone()
+        messages = self._read_jsonl(sid)
+        if row:
+            if messages is None:
+                messages = json.loads(row["messages"] or "[]")
+            fields = dict(row)
+            fields["title"] = fields["title"] or title_from(messages) or None
+            _seal_fields(sid, fields)
+            self._conn.execute(
+                "UPDATE sessions SET title=:title, auto_title=:auto_title, origin_label=:origin_label, "
+                "extra_roots=:extra_roots, grants=:grants, compaction=:compaction, messages=NULL, "
+                "n_msgs=:count WHERE session_id=:session_id",
+                {**fields, "count": len(messages)},
+            )
+        if messages:
+            self._write_all(sid, messages)
+        runs = self._conn.execute(
+            "SELECT message_index, call_ordinal, result FROM tool_runs "
+            "WHERE session_id=? AND result IS NOT NULL",
+            (sid,),
+        ).fetchall()
+        for index, ordinal, result in runs:
+            protected = privacy.seal_text(_context(sid, "result", index, ordinal), result)
+            self._conn.execute(
+                "UPDATE tool_runs SET result=? WHERE session_id=? AND message_index=? AND call_ordinal=?",
+                (protected, sid, index, ordinal),
+            )
+        self._conn.execute(
+            "UPDATE google_sessions SET key_check=? WHERE session_id=?", (check, sid)
+        )
+
+    def _upgrade_google_history(self) -> None:
+        # Older transcripts may predate the execution journal, and a compacted
+        # transcript may contain no Google call even though its journal does.
+        if not self._conn.execute(
+            "SELECT 1 FROM store_meta WHERE key='google_history_v1'"
+        ).fetchone():
+            pending = {
+                sid
+                for sid, tool in self._conn.execute(
+                    "SELECT DISTINCT session_id, tool_name FROM tool_runs"
+                )
+                if privacy.is_google_tool(tool)
+            }
+            for sid, inline in self._conn.execute("SELECT session_id, messages FROM sessions"):
+                if sid in pending or self.is_google_protected(sid):
+                    continue
+                try:
+                    messages = self._read_jsonl(sid)
+                    if privacy.google_history(
+                        messages if messages is not None else json.loads(inline or "[]")
+                    ):
+                        pending.add(sid)
+                except (OSError, ValueError, VaultUnavailable):
+                    # Preserve damaged records for the normal recovery path.
+                    continue
+            with self._conn:
+                self._conn.executemany(
+                    "INSERT OR IGNORE INTO google_sessions(session_id) VALUES (?)",
+                    ((sid,) for sid in pending),
+                )
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO store_meta VALUES ('google_history_v1','1')"
+                )
+        for (sid,) in self._conn.execute(
+            "SELECT session_id FROM google_sessions WHERE key_check IS NULL"
+        ).fetchall():
+            try:
+                self.protect_google(sid)
+            except (OSError, ValueError, VaultUnavailable):
+                # An unavailable vault must not prevent unrelated chats opening.
+                continue
+
+    def _private(self, sid: str) -> bool:
+        marker = self._google_row(sid)
+        if marker is None:
+            return False
+        if not marker["key_check"]:
+            self.protect_google(sid)
+        return True
+
+    def _read_fields(self, row: sqlite3.Row, *, preview: bool = False) -> dict:
+        fields = dict(row)
+        sid = fields["session_id"]
+        try:
+            marker = self._google_row(sid)
+            if marker is not None:
+                if not marker["key_check"]:
+                    self.protect_google(sid)
+                    fields = dict(
+                        self._conn.execute(
+                            "SELECT * FROM sessions WHERE session_id=?", (sid,)
+                        ).fetchone()
+                    )
+                for name in _PRIVATE_FIELDS:
+                    if fields.get(name) and (
+                        not preview or name in ("title", "auto_title", "origin_label")
+                    ):
+                        fields[name] = _unseal(sid, name, fields[name])
+        except (OSError, ValueError, VaultUnavailable):
+            if not preview:
+                raise
+            fields.update(title="Locked conversation", auto_title=None, origin_label=None)
+        return fields
+
+    def _stored(self, sid: str, field: str, text: str, *position: int) -> str:
+        if self.is_google_protected(sid):
+            self.protect_google(sid)
+            return privacy.seal_text(_context(sid, field, *position), text)
+        return text
 
     # -- file helpers -----------------------------------------------------------
     def _file(self, sid: str) -> Path:
@@ -169,9 +348,10 @@ class ConversationStore:
         raw_bytes = path.read_bytes()
         raw_lines = [line for line in raw_bytes.splitlines() if line.strip()]
         messages: list[dict] = []
+        marker = self._google_row(sid)
         for index, raw in enumerate(raw_lines):
             try:
-                messages.append(json.loads(raw.decode("utf-8")))
+                entry = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 # A process can die between write(2) and fsync(2), leaving only the
                 # final JSON object torn.  Preserve the valid prefix; corruption in
@@ -179,12 +359,25 @@ class ConversationStore:
                 if index == len(raw_lines) - 1 and not raw_bytes.endswith(b"\n"):
                     break
                 raise
+            if isinstance(entry, dict) and _BATCH in entry:
+                # One vault operation per checkpoint, even for long tool turns.
+                if marker is None:
+                    raise VaultUnavailable()
+                data = _unseal(sid, "messages", entry[_BATCH], len(messages))
+                messages.extend(json.loads(data))
+            elif marker is not None and marker["key_check"]:
+                raise VaultUnavailable()
+            else:
+                messages.append(entry)
         return messages
 
-    def _count(self, sid: str) -> int:
-        return len(self._read_jsonl(sid) or [])
+    def _lines(self, sid: str, messages: list[dict], offset: int) -> str:
+        if self.is_google_protected(sid):
+            batch = privacy.seal_text(_context(sid, "messages", offset), json.dumps(messages))
+            return json.dumps({_BATCH: batch}) + "\n"
+        return "".join(json.dumps(m) + "\n" for m in messages)
 
-    def _append(self, sid: str, messages: list[dict]) -> None:
+    def _append(self, sid: str, messages: list[dict], offset: int = 0) -> None:
         path = self._file(sid)
         needs_separator = False
         if path.exists():
@@ -198,11 +391,11 @@ class ConversationStore:
                     # Repair a previously tolerated torn tail before appending; otherwise
                     # the new valid object would be glued to corrupt bytes and lost too.
                     self._write_all(sid, self._read_jsonl(sid) or [])
+        payload = self._lines(sid, messages, offset)
         with open(path, "a", encoding="utf-8") as f:
             if needs_separator:
                 f.write("\n")
-            for m in messages:
-                f.write(json.dumps(m) + "\n")
+            f.write(payload)
             f.flush()
             os.fsync(f.fileno())
 
@@ -213,8 +406,7 @@ class ConversationStore:
         )
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                for message in messages:
-                    stream.write(json.dumps(message) + "\n")
+                stream.write(self._lines(sid, messages, 0))
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, target)
@@ -338,6 +530,8 @@ class ConversationStore:
             ).fetchall()
             for row in rows:
                 sid = row["session_id"]
+                if self.is_google_protected(sid):
+                    continue  # count and title are handled during the vault upgrade
                 jsonl = self._file(sid)
                 if jsonl.exists() and row["title"] and row["n_msgs"]:
                     continue  # already migrated
@@ -366,6 +560,8 @@ class ConversationStore:
     def save(self, record: SessionRecord) -> None:
         sid = record.session_id
         with self._lock:
+            if self.is_google_protected(sid) or privacy.google_history(record.messages):
+                self.protect_google(sid)
             # lazily migrate a legacy inline blob into the .jsonl
             if not self._file(sid).exists():
                 row = self._conn.execute(
@@ -376,16 +572,28 @@ class ConversationStore:
                         legacy = json.loads(row["messages"])
                     except json.JSONDecodeError:
                         legacy = []
-                    if legacy:
+                    if privacy.google_history(legacy):
+                        self.protect_google(sid)
+                    elif legacy:
                         self._append(sid, legacy)
 
-            existing = self._count(sid)
+            previous = self._read_jsonl(sid) or []
+            if not self.is_google_protected(sid) and privacy.google_history(previous):
+                self.protect_google(sid)
+            existing = len(previous)
             if len(record.messages) > existing:
-                self._append(sid, record.messages[existing:])
+                self._append(sid, record.messages[existing:], existing)
             elif len(record.messages) < existing:  # rare; not append-only
                 self._write_all(sid, record.messages)
 
-            title = record.title or title_from(record.messages) or None
+            fields = {
+                "title": record.title or title_from(record.messages) or None,
+                "extra_roots": json.dumps(record.extra_roots or []),
+                "grants": json.dumps(record.grants or {}),
+                "compaction": json.dumps(record.compaction or {}),
+            }
+            if self.is_google_protected(sid):
+                _seal_fields(sid, fields)
             self._conn.execute(
                 """
                 INSERT INTO sessions (session_id, workspace, model, mode, title, agent, n_msgs, messages, extra_roots, grants, compaction, updated_at)
@@ -402,12 +610,12 @@ class ConversationStore:
                     record.workspace,
                     record.model,
                     record.mode,
-                    title,
+                    fields["title"],
                     record.agent,
                     len(record.messages),
-                    json.dumps(record.extra_roots or []),
-                    json.dumps(record.grants or {}),
-                    json.dumps(record.compaction or {}),
+                    fields["extra_roots"],
+                    fields["grants"],
+                    fields["compaction"],
                 ),
             )
             self._conn.commit()
@@ -415,17 +623,21 @@ class ConversationStore:
 
     def load(self, session_id: str) -> Optional[SessionRecord]:
         with self._lock:
-            row = self._conn.execute(
+            protected = self._private(session_id)
+            stored = self._conn.execute(
                 "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
             ).fetchone()
-        if not row:
-            return None
-        messages = self._read_jsonl(session_id)
-        if messages is None:
-            try:
-                messages = json.loads(row["messages"] or "[]")
-            except json.JSONDecodeError:
-                messages = []
+            if not stored:
+                return None
+            row = self._read_fields(stored)
+            messages = self._read_jsonl(session_id)
+            if messages is None:
+                try:
+                    messages = json.loads(row["messages"] or "[]")
+                except json.JSONDecodeError:
+                    messages = []
+            if not protected and privacy.google_history(messages):
+                self.protect_google(session_id)
         return SessionRecord(
             session_id=session_id,
             workspace=row["workspace"],
@@ -462,6 +674,8 @@ class ConversationStore:
         import uuid
 
         new_id = uuid.uuid4().hex
+        if self.is_google_protected(session_id):
+            self.protect_google(new_id)
         self.save(
             SessionRecord(
                 session_id=new_id,
@@ -486,7 +700,7 @@ class ConversationStore:
         with self._lock:
             self._conn.execute(
                 "UPDATE sessions SET extra_roots = ?, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?",
-                (json.dumps(extra_roots or []), session_id),
+                (self._stored(session_id, "extra_roots", json.dumps(extra_roots or [])), session_id),
             )
             self._conn.commit()
 
@@ -501,6 +715,7 @@ class ConversationStore:
                     "SELECT * FROM sessions WHERE workspace = ? ORDER BY pinned DESC, updated_at DESC",
                     (workspace,),
                 ).fetchall()
+            records = [self._read_fields(row, preview=True) for row in rows]
         return [
             SessionRecord(
                 session_id=r["session_id"],
@@ -518,7 +733,7 @@ class ConversationStore:
                 origin_label=r["origin_label"],
                 project_id=r["project_id"],
             )
-            for r in rows
+            for r in records
         ]
 
     def touch_workspace(self, path: str) -> None:
@@ -775,6 +990,9 @@ class ConversationStore:
     def delete(self, session_id: str) -> bool:
         with self._lock:
             self._conn.execute(
+                "DELETE FROM google_sessions WHERE session_id = ?", (session_id,)
+            )
+            self._conn.execute(
                 "DELETE FROM tool_runs WHERE session_id = ?", (session_id,)
             )
             cur = self._conn.execute(
@@ -805,6 +1023,8 @@ class ConversationStore:
         mistaken for an older operation occupying the same position.
         """
         with self._lock:
+            if privacy.is_google_tool(tool_name) or self.is_google_protected(session_id):
+                self.protect_google(session_id)
             self._conn.execute(
                 """
                 INSERT OR IGNORE INTO tool_runs
@@ -823,19 +1043,13 @@ class ConversationStore:
                 ),
             )
             self._conn.commit()
-            row = self._conn.execute(
-                """
-                SELECT * FROM tool_runs
-                WHERE session_id = ? AND message_index = ? AND call_ordinal = ?
-                """,
-                (session_id, message_index, call_ordinal),
-            ).fetchone()
-        return dict(row) if row is not None else {}
+            return self.get_tool_run(session_id, message_index, call_ordinal) or {}
 
     def get_tool_run(
         self, session_id: str, message_index: int, call_ordinal: int
     ) -> Optional[dict]:
         with self._lock:
+            protected = self._private(session_id)
             row = self._conn.execute(
                 """
                 SELECT * FROM tool_runs
@@ -843,7 +1057,14 @@ class ConversationStore:
                 """,
                 (session_id, message_index, call_ordinal),
             ).fetchone()
-        return dict(row) if row is not None else None
+            if row is None:
+                return None
+            run = dict(row)
+            if protected and run["result"] is not None:
+                run["result"] = _unseal(
+                    session_id, "result", run["result"], message_index, call_ordinal
+                )
+            return run
 
     def start_tool_run(
         self, session_id: str, message_index: int, call_ordinal: int
@@ -900,7 +1121,7 @@ class ConversationStore:
                 """,
                 (
                     state,
-                    result,
+                    self._stored(session_id, "result", result, message_index, call_ordinal),
                     result_status,
                     session_id,
                     message_index,
@@ -933,7 +1154,7 @@ class ConversationStore:
                   AND state = 'prepared'
                 """,
                 (
-                    result,
+                    self._stored(session_id, "result", result, message_index, call_ordinal),
                     result_status,
                     session_id,
                     message_index,
@@ -985,7 +1206,7 @@ class ConversationStore:
             # `_display_title` ignores any auto_title already there.
             cur = self._conn.execute(
                 "UPDATE sessions SET title = ?, renamed = 1, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?",
-                (clean, session_id),
+                (self._stored(session_id, "title", clean), session_id),
             )
             self._conn.commit()
         return cur.rowcount > 0
@@ -1009,7 +1230,7 @@ class ConversationStore:
         if not overwrite:
             sql += " AND (auto_title IS NULL OR auto_title = '')"
         with self._lock:
-            cur = self._conn.execute(sql, (clean, session_id))
+            cur = self._conn.execute(sql, (self._stored(session_id, "auto_title", clean), session_id))
             self._conn.commit()
         return cur.rowcount > 0
 
@@ -1023,13 +1244,14 @@ class ConversationStore:
         """Row facts without the transcript: {title, workspace, agent} — what
         mission control needs to name a running session and jump to it."""
         with self._lock:
-            row = self._conn.execute(
-                "SELECT title, auto_title, renamed, workspace, agent "
+            stored = self._conn.execute(
+                "SELECT session_id, title, auto_title, renamed, workspace, agent "
                 "FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
-        if row is None:
-            return None
+            if stored is None:
+                return None
+            row = self._read_fields(stored, preview=True)
         return {
             "title": _display_title(row),
             "workspace": row["workspace"] or "",
@@ -1040,12 +1262,13 @@ class ConversationStore:
         """The auto-title guard inputs: whether the user renamed and whether a generated
         title already exists. None when the session has no row yet."""
         with self._lock:
-            row = self._conn.execute(
-                "SELECT renamed, auto_title FROM sessions WHERE session_id = ?",
+            stored = self._conn.execute(
+                "SELECT session_id, renamed, auto_title FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
-        if row is None:
-            return None
+            if stored is None:
+                return None
+            row = self._read_fields(stored)
         return {"renamed": bool(row["renamed"]), "auto_title": row["auto_title"]}
 
     def set_flags(
@@ -1080,7 +1303,13 @@ class ConversationStore:
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE sessions SET origin = ?, origin_label = ? WHERE session_id = ?",
-                (origin, origin_label or None, session_id),
+                (
+                    origin,
+                    self._stored(session_id, "origin_label", origin_label)
+                    if origin_label
+                    else None,
+                    session_id,
+                ),
             )
             self._conn.commit()
         return cur.rowcount > 0

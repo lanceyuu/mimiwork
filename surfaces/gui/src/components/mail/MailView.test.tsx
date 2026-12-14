@@ -216,7 +216,7 @@ describe("MailView", () => {
     expect(screen.getByTestId("mail-tab-drafts").getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("a draft sent from the editor closes it and says so", async () => {
+  it("sending replaces the draft with the exact read-only message before Sent syncs", async () => {
     api.getMailDrafts.mockResolvedValue([DRAFT]);
     render(<MailView onOpenConnectors={() => {}} />);
     await screen.findByTestId("mail-row");
@@ -228,7 +228,12 @@ describe("MailView", () => {
     expect((await screen.findByTestId("mail-notice")).textContent).toBe("Sent.");
     expect(api.sendMailDraft).toHaveBeenCalledWith("d1", expect.objectContaining({ body: "Noon?" }));
     expect(screen.queryByTestId("mail-composer")).toBeNull();
+    const copy = screen.getByTestId("mail-sent-copy");
+    for (const value of ["me@example.com", DRAFT.to, DRAFT.subject, DRAFT.body]) expect(copy.textContent).toContain(value);
+    expect(screen.queryByTestId("mail-send")).toBeNull();
     await waitFor(() => expect(screen.getByTestId("mail-list-empty").textContent).toBe("No drafts."));
+    fireEvent.click(screen.getByTestId("mail-tab-all"));
+    expect(screen.queryByTestId("mail-sent-copy")).toBeNull();
   });
 
   it("a send the server refuses keeps the draft open with the reason", async () => {

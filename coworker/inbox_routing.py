@@ -18,6 +18,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from .inbox import is_google_approval
+
 DEFAULT_INBOX = "default"
 # Embeds the item id in a delivered message. Emitted as [ow:…] since the bot's rebrand
 # to MimiWork (2026-07-22); the legacy [ocw:…] spelling stays parseable so replies to
@@ -113,7 +115,7 @@ def deliver(item, binding: InboxBinding, sender: Optional[Sender]) -> bool:
     """Mirror an inbox item to its bound channel (if any). The item id is embedded so an inbound
     reply can be correlated back. In-app-only bindings deliver nothing here. Returns True if a
     channel message was sent."""
-    if not binding.channel or sender is None:
+    if not binding.channel or sender is None or is_google_approval(item):
         return False
     text = f"{item.title}\n{item.body}\n[ow:{item.id}]".strip()
     sender(binding.channel, binding.target, text)

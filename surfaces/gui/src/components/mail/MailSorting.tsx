@@ -116,6 +116,9 @@ export function MailSortingSettings({ onChanged, onClose }: { onChanged: () => v
               ? "Each draft spends credits and is kept under Drafts for you to finish. Nothing is sent until you press Send."
               : "Turn on sorting first: drafting works from what sorting finds.")}
           </p>
+          <p className="mail-side-hint">
+            {t("Mimi skips promotions, verification codes and automated notices when drafting replies. You can still reply yourself.")}
+          </p>
           <label className="mail-side-label">
             {t("Never send mail from these senders to be sorted")}
             <textarea

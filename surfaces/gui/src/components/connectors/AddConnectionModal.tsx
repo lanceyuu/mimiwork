@@ -7,7 +7,7 @@ import { ConnectorBadge } from "../../connectors/ConnectorIcon";
 import { useT } from "../../i18n";
 import { ConnectSetup } from "../ManageTabs";
 import { PILL_LINE } from "./ui";
-import { BrowserSignIn } from "./BrowserSignIn";
+import { BrowserSignIn, GoogleDisclosure } from "./BrowserSignIn";
 import { McpOneClick } from "./McpOneClick";
 import { ReportProblem } from "../ReportProblem";
 
@@ -95,6 +95,9 @@ export function ConnectionOptions({ c, onConnected }: { c: Connector; onConnecte
         <SlackManual onConnected={onConnected} />
       ) : (
         <div className="px-1.5 pb-2">
+          {(c.name === "google_drive" || c.name === "gmail") && (
+            <div className="px-3.5 pt-4"><GoogleDisclosure connector={c.name} /></div>
+          )}
           <ConnectSetup c={c} onConnected={onConnected} manualOnly />
         </div>
       )}

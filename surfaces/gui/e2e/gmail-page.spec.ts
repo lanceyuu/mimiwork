@@ -24,7 +24,7 @@ test("Google sign-in adds two Gmail accounts without asking for tokens or changi
   await row.getByRole("button", { name: "Connect", exact: true }).click();
   const modal = page.getByTestId("add-connection-modal");
   const signIn = modal.getByRole("button", { name: "Sign in with Google" });
-  await expect(signIn).toHaveAccessibleDescription(/saving drafts or sending email.*cloud model.*Local chat/);
+  await expect(signIn).toHaveAccessibleDescription(/review each draft.*local Ollama.*encrypts Google chats/);
   await expect(modal.locator("input")).toHaveCount(0);
   await modal.getByRole("dialog").screenshot({ path: testInfo.outputPath("gmail-sign-in.png") });
   await signIn.click();

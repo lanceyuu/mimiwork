@@ -1433,6 +1433,128 @@ def test_drafting_ahead_is_off_until_turned_on_and_asks_no_model(tmp_path, monke
     assert service.put_settings({"drafting": "yes"}) == {"ok": False, "error": "This setting could not be saved."}
 
 
+@pytest.mark.parametrize("prefetch", [0, 100])
+def test_automated_mail_never_reaches_either_model_even_if_the_sorter_requests_replies_to_everything(
+    tmp_path, monkeypatch, prefetch
+):
+    from coworker.mail import service as service_module
+
+    monkeypatch.setattr(service_module, "_AHEAD", prefetch)
+    sorter, writer = _Sorter(), _Drafter()
+    server, smtp, service = _writer(tmp_path, sorter=sorter, model=writer)
+    messages = [
+        mail("Private sale", body="Limited time offer, 30% off.", message_id="<sale@x>"),
+        mail("Welcome back", body="Your verification code is 569312.", message_id="<otp@x>"),
+        mail("Delivery", headers={"Auto-Submitted": "auto-generated; owner=automatic"}, message_id="<bot@x>"),
+        mail("Members", headers={"Precedence": "list"}, message_id="<list@x>"),
+        mail("Your receipt", message_id="<receipt@x>"),
+        mail("Status", sender="Updates <no-reply@example.com>", message_id="<notice@x>"),
+        mail("Plan", headers={"Auto-Submitted": "no"}, body="Can we meet on Friday?", message_id="<human@x>"),
+    ]
+    for msg in messages:
+        server.add("INBOX", msg)
+    _turn_sorting_on(service, monkeypatch)
+    service.put_settings({"drafting": True})
+    service._sync.run_once()
+    assert set(_by_subject(service, "newsletters")) == {"Private sale", "Members"}
+    assert set(_by_subject(service, "fyi")) == {"Welcome back", "Delivery", "Your receipt", "Status"}
+    assert set(_by_subject(service, "needs_reply")) == {"Plan"}
+    assert len(sorter.asked) == len(writer.asked) == 1
+    for _, prompt in [*sorter.asked, *writer.asked]:
+        assert "Can we meet on Friday?" in prompt
+        assert "569312" not in prompt and "30% off" not in prompt
+        assert all(str(msg["Subject"]) not in prompt for msg in messages[:-1])
+    assert [draft["subject"] for draft in service.drafts()["drafts"]] == ["Re: Plan"]
+    assert not smtp.sent and not server.commands("APPEND")
+    assert not service.settings()["sort_error"] and not service.settings()["draft_error"]
+
+
+def test_local_checks_work_with_sorting_off_and_with_a_failed_model_and_allow_explicit_replies(tmp_path, monkeypatch):
+    sorter, writer = _Sorter(error="No model available"), _Drafter()
+    server, smtp, service = _writer(tmp_path, sorter=sorter, model=writer)
+    server.add("INBOX", mail("New this week", message_id="<offer@x>", body="Shop now.\nUnsubscribe"))
+    server.add("INBOX", mail("Project", message_id="<work@x>", body="Can you send a budget?"))
+    _synced(service)
+    by_subject = {row["subject"]: row for row in service.threads()["threads"]}
+    offer = by_subject["New this week"]
+    assert offer["reply_suppressed"] and not offer["category"] and not offer["summary"]
+    assert not by_subject["Project"].get("reply_suppressed")
+    assert not sorter.asked and not writer.asked
+    _turn_sorting_on(service, monkeypatch)
+    service.put_settings({"drafting": True})
+    service._sync.run_once()
+    assert _by_subject(service)["New this week"] == ("newsletters", "")
+    assert _by_subject(service)["Project"] == ("", "")
+    assert len(sorter.asked) == 1 and "Shop now" not in sorter.asked[0][1]
+    assert not writer.asked and not service.drafts()["drafts"]
+    draft = service.create_draft("INBOX", 1)["draft"]
+    service._store.put_comments(ADDRESS, offer["key"], [], "Ask about the return policy.")
+    assert service.write_reply(draft["id"])["ok"]
+    assert len(writer.asked) == 1 and not smtp.sent
+
+
+def test_drafting_checks_the_source_even_when_an_old_cached_label_is_wrong(tmp_path, monkeypatch):
+    from coworker.mail import service as service_module
+
+    monkeypatch.setattr(service_module, "_AHEAD", 0)
+    writer = _Drafter()
+    server, smtp, service = _writer(tmp_path, model=writer)
+    server.add("INBOX", mail("Notice", body="Your one-time code is 849203.", message_id="<old@x>"))
+    _turn_sorting_on(service, monkeypatch)
+    service._sync.run_once()
+    (row,) = service.threads()["threads"]
+    service._store.put_sorted(ADDRESS, [{
+        "key": row["key"], "category": "needs_reply", "summary": "Old answer", "for_message": "<old@x>",
+    }], service._store.epoch)
+    assert _by_subject(service)["Notice"] == ("needs_reply", "Old answer")
+    service.put_settings({"drafting": True})
+    service._sync.run_once()
+    assert not writer.asked and not service.drafts()["drafts"] and not smtp.sent
+    assert _by_subject(service)["Notice"] == ("fyi", "")
+    assert service.threads()["threads"][0]["reply_suppressed"]
+    assert service._store._all("SELECT uid FROM body") == []
+
+
+def test_an_unreadable_message_cannot_be_drafted_from_a_header_only_guess(tmp_path, monkeypatch):
+    from coworker.mail import service as service_module
+
+    writer = _Drafter()
+    server, service = _drafting(tmp_path, monkeypatch, writer)
+    render = service_module.render_message
+
+    def unreadable(msg):
+        if msg["Subject"] == "Unreadable":
+            raise ValueError("private message error")
+        return render(msg)
+
+    monkeypatch.setattr(service_module, "render_message", unreadable)
+    server.add("INBOX", mail("Unreadable", message_id="<ill@x>"))
+    service.put_settings({"drafting": True})
+    service._sync.run_once()
+    assert len(writer.asked) == 1 and "Can we meet" in writer.asked[0][1]
+    assert [draft["subject"] for draft in service.drafts()["drafts"]] == ["Re: Friday?"]
+    assert service.settings()["draft_error"] == "" and service.status()["last_error"] == ""
+
+
+def test_a_human_question_about_a_newsletter_or_in_a_previously_automated_thread_can_get_a_draft(
+    tmp_path, monkeypatch
+):
+    sorter, writer = _Sorter(), _Drafter()
+    server, _, service = _writer(tmp_path, sorter=sorter, model=writer)
+    server.add("INBOX", mail("Newsletter", body="Could you please review the new layout?", message_id="<review@x>"))
+    server.add("INBOX", mail("Flash sale", message_id="<auto@x>", days_ago=1))
+    _turn_sorting_on(service, monkeypatch)
+    service.put_settings({"drafting": True})
+    service._sync.run_once()
+    assert set(_by_subject(service, "needs_reply")) == {"Newsletter"}
+    assert len(writer.asked) == 1
+    server.add("INBOX", mail("Re: Flash sale", body="Can you check this with the team?",
+                            message_id="<answer@x>", references="<auto@x>"))
+    service._sync.run_once()
+    assert len(writer.asked) == 2 and "Can you check" in writer.asked[-1][1]
+    assert all(not row.get("reply_suppressed") for row in service.threads()["threads"])
+
+
 def test_mail_that_needs_a_reply_gets_one_first_draft_and_nothing_is_sent(tmp_path, monkeypatch):
     drafter = _Drafter()
     server, service = _drafting(tmp_path, monkeypatch, drafter)

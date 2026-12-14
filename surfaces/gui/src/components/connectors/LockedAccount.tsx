@@ -60,7 +60,7 @@ export function LockedAccount({ connector, address, isDefault, onChanged }: {
       {confirm && (
         <ConfirmDialog
           title={t("Disconnect {address}?").replace("{address}", address)}
-          body={t("Disconnecting removes the sign-in tokens stored on this device. Local chat and activity history may still contain excerpts.")}
+          body={t("MimiWork encrypts Google chats on this device. Disconnecting removes the sign-in tokens and keeps your saved chats.")}
           confirmLabel={t("Disconnect")}
           onCancel={() => setConfirm(false)}
           onConfirm={() => void disconnect()}

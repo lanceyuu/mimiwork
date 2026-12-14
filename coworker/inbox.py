@@ -14,13 +14,17 @@ suspends the agent until that item is resolved.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+
+from .google_grants import VaultUnavailable
+from .google_privacy import is_google_tool, is_sealed, open_text, seal_text
 
 KIND_APPROVAL = "approval"
 KIND_QUESTION = "question"
@@ -95,11 +99,51 @@ class InboxItem:
     data: dict[str, Any] = field(default_factory=dict)
 
 
+def is_google_approval(item: InboxItem) -> bool:
+    if item.kind != KIND_APPROVAL:
+        return False
+    # Older approvals only carried the tool name in the standard title.
+    return (
+        bool(item.data.get("google_protected"))
+        or is_google_tool(item.data.get("tool"))
+        or item.title.startswith(("Run `gmail_", "Run `drive_"))
+    )
+
+
+def _call_key(session_id: str, tool_call_id: Optional[str]) -> str:
+    # Identify a parked call even with its vault locked, without exposing the
+    # session name or any user-supplied fields in the on-disk index.
+    return hashlib.sha256(json.dumps([session_id, tool_call_id]).encode()).hexdigest()
+
+
+def _record(item: InboxItem) -> dict:
+    raw = asdict(item)
+    if not is_google_approval(item):
+        return raw
+    key = _call_key(item.session_id, item.tool_call_id)
+    # A previous app version can still open the rest of the queue. It must
+    # never offer an Allow button for a card whose contents it cannot show.
+    return {
+        "id": item.id,
+        "session_id": "",
+        "kind": KIND_NOTIFICATION,
+        "state": STATE_RESOLVED,
+        "title": "Protected Google approval",
+        "data": {
+            "call_key": key,
+            "google_approval": seal_text(f"inbox:{item.id}:{key}", json.dumps(raw)),
+        },
+    }
+
+
 class InboxStore:
     def __init__(self, path: Optional[str | Path] = None) -> None:
         self.path = Path(path) if path else None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._items: dict[str, InboxItem] = {}
+        # Preserve unreadable ciphertext across unrelated inbox changes. Only
+        # the changed item needs fresh access to the operating system vault.
+        self._records: dict[str, dict] = {}
         self._waiters: dict[str, asyncio.Event] = {}
         # Fired (best-effort) after any add/resolve — the server manager hangs
         # its activity broadcast here so the floating companion learns "MimiWork
@@ -120,18 +164,43 @@ class InboxStore:
     def _load(self) -> None:
         if self.path and self.path.is_file():
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            for raw in data.get("items", []):
-                item = InboxItem(**raw)
-                self._items[item.id] = item
+            self._records = {raw["id"]: raw for raw in data.get("items", [])}
+            self._restore()
 
-    def _save(self) -> None:
+    def _restore(self) -> None:
+        """Only authenticated, readable approvals can be displayed or answered."""
+        if not self.path or len(self._records) == len(self._items):
+            return
+        migrated = {}
+        for item_id, raw in self._records.items():
+            if item_id in self._items:
+                continue
+            try:
+                data = raw.get("data") or {}
+                if "google_approval" in data:
+                    value = data["google_approval"]
+                    if not is_sealed(value):
+                        continue
+                    context = f"inbox:{item_id}:{data.get('call_key')}"
+                    item = InboxItem(**json.loads(open_text(context, value)))
+                else:
+                    item = InboxItem(**raw)
+                    if is_google_approval(item):
+                        migrated[item_id] = _record(item)
+            except VaultUnavailable:
+                continue
+            self._items[item_id] = item
+        if migrated:
+            self._save(migrated)
+
+    def _save(self, changes: dict[str, dict]) -> None:
         if not self.path:
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
-            json.dumps({"items": [asdict(i) for i in self._items.values()]}, indent=2),
-            encoding="utf-8",
-        )
+        from .recovery import _atomic_json
+
+        updated = {**self._records, **changes}
+        _atomic_json(self.path, {"items": list(updated.values())})
+        self._records = updated
 
     # -- adding -----------------------------------------------------------------
     def add(
@@ -151,12 +220,6 @@ class InboxStore:
         questions=None,
         tool_call_id: Optional[str] = None,
     ) -> InboxItem:
-        # Idempotent by (session_id, tool_call_id): a durable resume re-raises the same prompt, and
-        # must reuse the existing (possibly already-resolved) item rather than re-prompt.
-        if tool_call_id:
-            existing = self.for_tool_call(session_id, tool_call_id)
-            if existing is not None:
-                return existing
         item = InboxItem(
             id=uuid.uuid4().hex,
             session_id=session_id,
@@ -174,15 +237,37 @@ class InboxStore:
             tool_call_id=tool_call_id,
         )
         with self._lock:
+            # A resumed call must reuse the same approval, even when two
+            # clients race or the first prompt was already answered.
+            if tool_call_id:
+                existing = self.for_tool_call(session_id, tool_call_id)
+                if existing is not None:
+                    return existing
+            elif self.path:
+                self._restore()
+            if self.path:
+                self._save({item.id: _record(item)})
             self._items[item.id] = item
-            self._save()
         self._notify_change()
         return item
 
     def for_tool_call(self, session_id: str, tool_call_id: str) -> Optional[InboxItem]:
-        for i in self._items.values():
-            if i.session_id == session_id and i.tool_call_id == tool_call_id:
-                return i
+        with self._lock:
+            self._restore()
+            for i in self._items.values():
+                if i.session_id == session_id and i.tool_call_id == tool_call_id:
+                    return i
+            # A locked prompt must not be reissued as a fresh approval on resume.
+            if len(self._records) > len(self._items):
+                key = _call_key(session_id, tool_call_id)
+                for item_id, raw in self._records.items():
+                    data = raw.get("data") or {}
+                    if item_id not in self._items and (
+                        data.get("call_key") == key
+                        or (raw.get("session_id"), raw.get("tool_call_id"))
+                        == (session_id, tool_call_id)
+                    ):
+                        raise VaultUnavailable()
         return None
 
     def add_approval(
@@ -297,7 +382,9 @@ class InboxStore:
 
     # -- queries ----------------------------------------------------------------
     def get(self, item_id: str) -> Optional[InboxItem]:
-        return self._items.get(item_id)
+        with self._lock:
+            self._restore()
+            return self._items.get(item_id)
 
     def list(
         self,
@@ -307,7 +394,9 @@ class InboxStore:
         inbox: Optional[str] = None,
         visibility: Optional[str] = None,
     ) -> list[InboxItem]:
-        out = list(self._items.values())
+        with self._lock:
+            self._restore()
+            out = list(self._items.values())
         if session_id is not None:
             out = [i for i in out if i.session_id == session_id]
         if state is not None:
@@ -326,13 +415,19 @@ class InboxStore:
         """Resolve an item exactly once. First responder wins; later attempts are no-ops
         (return False). Fires any awaiting agent (the suspended inbox_approver)."""
         with self._lock:
+            self._restore()
             item = self._items.get(item_id)
             if item is None or item.state == STATE_RESOLVED:
                 return False
+            resolved_at = _now()
+            if self.path:
+                updated = replace(
+                    item, state=STATE_RESOLVED, resolution=resolution, resolved_at=resolved_at
+                )
+                self._save({item_id: _record(updated)})
             item.state = STATE_RESOLVED
             item.resolution = resolution
-            item.resolved_at = _now()
-            self._save()
+            item.resolved_at = resolved_at
         waiter = self._waiters.get(item_id)
         if waiter is not None:
             waiter.set()

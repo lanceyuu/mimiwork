@@ -81,7 +81,7 @@ export function unifiedRows(boxes: MailboxSummary[], to: string) {
       };
       rows.all.push(row);
       // Unsorted unread messages are useful even when credit-based sorting is off.
-      if (row.draftQuestion || (!waiting.has(message.key) &&
+      if (row.draftQuestion || (!message.reply_suppressed && !waiting.has(message.key) &&
           (message.category === "needs_reply" || (!message.category && message.unread)))) {
         rows.attention.push(row);
       }

@@ -10,7 +10,8 @@ import { MailReader } from "./MailReader";
 import { MailSortingSettings } from "./MailSorting";
 import type { MailViewProps } from "./MailView";
 import { MailboxContext } from "./mailbox";
-import { OFFLINE } from "./mailWork";
+import { MailSentCopy } from "./MailSentCopy";
+import { OFFLINE, type OnSent, type SentCopy } from "./mailWork";
 import {
   collectMail, searchAccounts, selection, unifiedRows,
   type MailboxSummary, type Selection, type UnifiedTab,
@@ -26,7 +27,7 @@ const ABOUT: Record<UnifiedTab, string> = {
   waiting: "You wrote last. No newer reply appears in synced mail.",
 };
 type Action = "new" | "settings" | "ask";
-type Notice = { text: string; error?: boolean };
+type Notice = { text: string; error?: boolean; sent?: { account: string; copy: SentCopy } };
 type Overview = Awaited<ReturnType<typeof collectMail>>;
 type Search = Awaited<ReturnType<typeof searchAccounts>>;
 
@@ -66,6 +67,7 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
     // result available to another mailbox, even when the thread IDs agree.
     setSelected((s) => s && !next.accounts.includes(s.account) ? null : s);
     setPanel((p) => p && !next.accounts.includes(p.account) ? null : p);
+    setNotice((n) => n?.sent && !next.accounts.includes(n.sent.account) ? null : n);
   }, [onSwitch]);
   const reload = useCallback(() => void refresh(true), [refresh]);
 
@@ -164,9 +166,14 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
     if (result?.ok) closeReader();
     else setNotice({ text: t(result?.error || OFFLINE), error: true });
   };
-  const sent = (note: string) => {
-    closeReader();
-    setNotice({ text: `${box?.account} — ${t(note || "Sent.")}` });
+  const sent: OnSent = (note, copy) => {
+    if (box && copy) {
+      closeReader();
+      setNotice({ text: t(note || "Sent."), sent: { account: box.account, copy } });
+    } else {
+      reload();
+      setNotice((current) => current?.sent ? current : { text: [box?.account, t(note || "Sent.")].filter(Boolean).join(", ") });
+    }
   };
   const sendFailed = (reason: string) => {
     setNotice({ text: `${box?.account} — ${t("Your message was not sent.")} ${t(reason)}`, error: true });
@@ -264,7 +271,9 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
               : onAsk && <MailAsk about={opened && opened.kind !== "draft" ? opened : null}
                 onAsk={onAsk} onClose={() => setPanel(null)} />}
           </MailboxContext.Provider>}
-          {notice && <div className={notice.error ? "mail-error mail-notice" : "mail-note mail-notice"}
+          {notice?.sent ? <MailSentCopy copy={notice.sent.copy} from={notice.sent.account}
+            note={notice.text} onClose={() => setNotice(null)} /> :
+            notice && <div className={notice.error ? "mail-error mail-notice" : "mail-note mail-notice"}
             role={notice.error ? "alert" : "status"} data-testid="mail-notice">{notice.text}</div>}
           {box && selected && opened ? (
             <MailboxContext.Provider key={selected.id} value={box}>

@@ -89,3 +89,10 @@ it("shows unanswered drafts in attention and the matching file on the correct ac
   const ready = unifiedRows([box("work", { drafts: [{ ...draft, drive_file }] })], "To");
   expect(ready.review[0].draftFile).toBe("Agenda.pdf");
 });
+
+it("keeps automated mail visible under All while preserving personal unread messages", () => {
+  const inbox = [row("code", { reply_suppressed: true }), row("offer", { category: "needs_reply", reply_suppressed: true }), row("human")];
+  const lists = unifiedRows([box("work", { inbox })], "To");
+  expect(lists.all).toHaveLength(3);
+  expect(lists.attention.map((item) => item.opened)).toEqual([{ kind: "thread", key: "human" }]);
+});

@@ -13,7 +13,7 @@ import { MailComments, type Picked } from "./MailComments";
 import { MailComposer, MailDraftError } from "./MailComposer";
 import { MailFrame } from "./MailFrame";
 import { formatMailDate, senderName } from "./MailList";
-import { OFFLINE, useMailComments, useMailDraft } from "./mailWork";
+import { OFFLINE, useMailComments, useMailDraft, type OnSent } from "./mailWork";
 
 /** What the reader is showing: a conversation from the inbox, one message from search, or
  *  a draft by itself. */
@@ -173,7 +173,7 @@ export function MailReader({
   /** A draft was started or discarded, so the Drafts tab is out of date. */
   onDrafts: () => void;
   /** The reply went. `note` is "" unless there is something to add ("no copy in Sent"). */
-  onSent: (note: string) => void;
+  onSent: OnSent;
   /** A send failed after this reader was left; here is why. */
   onSendFailed: (reason: string) => void;
 }) {
@@ -352,7 +352,7 @@ export function MailReader({
       {answer && (
         <MailComments
           pending={!!work.question}
-          hasContext={!!work.sources.context}
+          hasContext={!!work.sources.slack?.length}
           sourcePanel={<MailSourcesPanel value={work.sources} onChange={work.setSources} disabled={work.busy !== ""} />}
           comments={notes.comments}
           audience={work.audience}

@@ -118,6 +118,22 @@ describe("useMailDraft", () => {
     return { ...hook, onSent, onSendFailed, saveNotes };
   };
 
+  it("keeps a Drive preview and an attached file out of a rewrite", async () => {
+    const { result } = await open();
+    const file = {
+      id: "agenda", name: "Agenda.pdf", account: "private@example.com", version: "3", modified: "today",
+    };
+    act(() => {
+      result.current.setSources({
+        file, drive: { title: file.name, url: "https://drive.google.com/private", text: "Drive excerpt" },
+      });
+      result.current.edit({ body: "My draft", drive_file: file });
+    });
+    await act(() => result.current.write(ANSWER, "shorter"));
+    expect(api.writeMailReply.mock.calls).toEqual([["d1", "shorter"]]);
+    expect(result.current.draft?.drive_file).toEqual(file);
+  });
+
   it("does not ask Mimi when what was typed could not be saved", async () => {
     const { result } = await open();
     api.updateMailDraft.mockResolvedValueOnce(FAILED);
@@ -185,7 +201,10 @@ describe("useMailDraft", () => {
     await act(() => sending);
     expect(save.call.mock.calls[0]).toEqual(["d1", { to: "ana@example.com", cc: "", subject: "Re: Plan", body: "final words" }]);
     expect(api.sendMailDraft).toHaveBeenCalledWith("d1", { to: "ana@example.com", cc: "", subject: "Re: Plan", body: "final words" });
-    expect(onSent).toHaveBeenCalledWith("");
+    expect(onSent).toHaveBeenCalledWith("", expect.objectContaining({
+      to: "ana@example.com", cc: "", subject: "Re: Plan", body: "final words", at: expect.any(Number),
+    }));
+    expect(result.current.draft).toBeNull();
   });
 
   it("does not send when the last words could not be saved", async () => {

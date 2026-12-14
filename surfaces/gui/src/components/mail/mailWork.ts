@@ -151,6 +151,14 @@ export interface MailAnswer {
   message_id: string;
 }
 
+// Keep only reviewed fields in the current reader. Do not retain private notes,
+// source snippets, attachment identifiers or a second on-disk mail archive.
+export type SentCopy = Pick<MailDraft, "to" | "cc" | "subject" | "body" | "quote"> & {
+  attachment?: string;
+  at: number;
+};
+export type OnSent = (note: string, copy?: SentCopy) => void;
+
 /** The draft being written: a reply to a conversation, or a new message. `id` is the
  *  draft to open, or "" when there is none yet. `saveNotes` saves the conversation's
  *  comments at once and says whether it could: before Mimi reads them, and before a send
@@ -160,7 +168,7 @@ export interface MailAnswer {
 export function useMailDraft(
   id: string,
   saveNotes: () => Promise<boolean>,
-  onSent: (note: string) => void,
+  onSent: OnSent,
   onSendFailed: (reason: string) => void,
 ) {
   const { client: {
@@ -265,7 +273,12 @@ export function useMailDraft(
     const saved = await Promise.all([saveNotes(), saver.flush()]);
     if (!saved.every(Boolean)) return fail(OFFLINE);
     const options: MailWritingOptions = {};
-    if (sources.context) options.context = sources.context;
+    // The writer can be a cloud model. Build its context only from checked
+    // Slack messages, never from the combined list of previews.
+    if (sources.slack?.length) {
+      options.context = sources.slack.map((r) => r.title + "\n" + r.text).join("\n\n")
+        .replace(/(?:https?:\/\/|www\.)[^\s<>]+/gi, "[link omitted]");
+    }
     if (audience !== "default") options.audience = audience;
     if (decision) {
       options.answers = [...(pending?.answers ?? []), decision];
@@ -325,7 +338,11 @@ export function useMailDraft(
     }
     saver.drop();
     setBusy("");
-    onSent(reply.note || "");
+    if (!here.current) return onSent(reply.note || "");
+    setDraft(null);
+    onSent(reply.note || "", {
+      to, cc, subject, body, quote: draft.quote, attachment: draft.drive_file?.name, at: Date.now(),
+    });
   };
 
   /** Delete the draft. Says whether it is gone. */
@@ -353,7 +370,7 @@ export function useMailDraft(
     retrySave: saver.error ? () => { setError(""); void saver.flush(); } : undefined,
     canRestore: before !== null,
     audience, setAudience,
-    question: pending?.had_sources && sources.context ? { ...pending, had_sources: false } : pending,
+    question: pending?.had_sources && sources.slack?.length ? { ...pending, had_sources: false } : pending,
     dismissQuestion,
     edit,
     start,

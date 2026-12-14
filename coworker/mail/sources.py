@@ -204,6 +204,10 @@ def lookup(store, body: dict) -> dict:
             return {"ok": True, "files": [{**_file(account, row), "folder": row["mimeType"] == _FOLDER}
                                             for row in result["files"]]}
         if action == "excerpt":
+            # Older desktop clients mix all selected excerpts into the writing
+            # prompt. Give them no Drive data for that operation.
+            if body.get("preview_only") is not True:
+                raise SourceError("Update MimiWork to preview a Drive file privately.")
             item = body.get("file")
             data, mime = _download(store, item, text=True)
             return {"ok": True, "excerpt": _excerpt(data, mime, item["name"]).strip()}

@@ -5,7 +5,7 @@ import { openExternal } from "../../tauri";
 import { useMailbox } from "./mailbox";
 
 type Reference = { title: string; url: string; text: string };
-export type MailSources = { file?: DriveFile; drive?: Reference; slack?: Reference[]; context?: string };
+export type MailSources = { file?: DriveFile; drive?: Reference; slack?: Reference[] };
 
 export function MailSourcesPanel({ value, onChange, disabled, attachmentOnly = false }: {
   value: MailSources; onChange: (sources: MailSources) => void; disabled: boolean;
@@ -37,12 +37,7 @@ export function MailSourcesPanel({ value, onChange, disabled, attachmentOnly = f
   }
 
   function change(patch: Partial<MailSources>) {
-    const next = { ...value, ...patch };
-    const refs = [...(next.drive ? [next.drive] : []), ...(next.slack ?? [])];
-    // Links stay in the private preview. Only selected evidence goes to the writer.
-    next.context = refs.map((r) => r.title + "\n" + r.text).join("\n\n")
-      .replace(/(?:https?:\/\/|www\.)[^\s<>]+/gi, "[link omitted]");
-    onChange(next);
+    onChange({ ...value, ...patch });
   }
   function browse(path = folders, query = term) {
     void load({ action: "files", drive, folder: path[path.length - 1]?.id, query }, (r) => {
@@ -60,7 +55,7 @@ export function MailSourcesPanel({ value, onChange, disabled, attachmentOnly = f
       });
     }}>
       <summary>{t(attachmentOnly ? "Choose a Drive attachment" : "Use Slack or Drive")}{refs.length ? ` (${refs.length})` : ""}</summary>
-      {!attachmentOnly && <p>{t("Selected excerpts go to the writing model. Links stay here. Attach a file separately in the draft.")}</p>}
+      {!attachmentOnly && <p>{t("Drive previews stay here. You can attach a file in the draft. Only selected Slack excerpts go to the writing model.")}</p>}
       {refs.map((ref) => <div key={ref.url} className="mail-source-preview">
         <button className="mail-inline-link" type="button" data-no-translate onClick={() => openExternal(ref.url)}>{ref.title}</button>
         {ref === value.drive && <div data-no-translate>{value.file?.account}</div>}
@@ -86,7 +81,7 @@ export function MailSourcesPanel({ value, onChange, disabled, attachmentOnly = f
           {files.map(({folder, ...file}) => <button data-no-translate key={file.id} type="button" onClick={() => {
             if (folder) return browse([...folders, file], "");
             if (attachmentOnly) return change({ file });
-            void load({ action: "excerpt", file }, (r) => change({file, drive: {
+            void load({ action: "excerpt", file, preview_only: true }, (r) => change({file, drive: {
               url: `https://drive.google.com/open?id=${encodeURIComponent(file.id)}`,
               title: file.name + ", " + new Date(file.modified).toLocaleDateString(),
               text: r.excerpt || "Only the file name is available. Do not infer the contents.",

@@ -200,7 +200,7 @@ test("Drive waits for each new browser sign-in even when the first account is co
   await page.getByTestId("available-connect").click();
   const modal = page.getByTestId("add-connection-modal");
   await expect(modal.locator("input")).toHaveCount(0);
-  await expect(modal.getByTestId("browser-sign-in")).toHaveAccessibleDescription(/read-only.*cloud model.*Local chat/);
+  await expect(modal.getByTestId("browser-sign-in")).toHaveAccessibleDescription(/read-only.*local Ollama.*encrypts Google chats/);
   await modal.getByRole("dialog").screenshot({ path: testInfo.outputPath("drive-sign-in.png") });
   await modal.getByRole("button", { name: "Sign in with Google" }).click();
   await expect(page.getByTestId("account-work@example.org")).toBeVisible();

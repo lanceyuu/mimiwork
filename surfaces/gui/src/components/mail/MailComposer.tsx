@@ -7,7 +7,7 @@ import { ReportProblem } from "../ReportProblem";
 import { MailAudienceSelect, MailFollowUp } from "./MailWriting";
 import { useMailbox } from "./mailbox";
 import { senderName } from "./MailList";
-import { useMailDraft, type MailBusy } from "./mailWork";
+import { useMailDraft, type MailBusy, type OnSent } from "./mailWork";
 
 /** Why the last thing asked of a draft did not happen. */
 export function MailDraftError({ error, report }: { error: string; report: boolean }) {
@@ -223,7 +223,7 @@ export function MailDraftPane({
   onClosed,
 }: {
   id: string;
-  onSent: (note: string) => void;
+  onSent: OnSent;
   onSendFailed: (reason: string) => void;
   /** The draft was discarded. */
   onClosed: () => void;

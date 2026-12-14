@@ -14,6 +14,19 @@ from .store import MailStore
 from .threads import thread_key
 
 
+def reply_headers(headers: Any) -> dict[str, Any]:
+    """Keep list membership links and identifiers out of the cache and model."""
+    bulk = (
+        headers.get("List-Unsubscribe")
+        or headers.get("List-Id")
+        or str(headers.get("Precedence", "")).strip().lower() in {"bulk", "list", "junk"}
+    )
+    return {
+        "bulk": int(bool(bulk)),
+        "auto_submitted": str(headers.get("Auto-Submitted", "")).split(";", 1)[0].strip().lower(),
+    }
+
+
 def message_row(account: str, folder: str, item: dict[str, Any]) -> dict[str, Any]:
     """A cache row from one parsed header fetch (`MailConnection.headers`)."""
     headers = item["headers"]
@@ -24,11 +37,6 @@ def message_row(account: str, folder: str, item: dict[str, Any]) -> dict[str, An
     except Exception:
         # No readable Date: when the server received it, so it does not sink out of sight.
         date = float(item.get("received") or 0)
-    bulk = (
-        headers.get("List-Unsubscribe")
-        or headers.get("List-Id")
-        or str(headers.get("Precedence", "")).strip().lower() == "bulk"
-    )
     return {
         "account": account,
         "folder": folder,
@@ -43,7 +51,7 @@ def message_row(account: str, folder: str, item: dict[str, Any]) -> dict[str, An
         "flags": item["flags"],
         "size": item["size"],
         "has_attachments": int(bool(item["has_attachments"])),
-        "bulk": int(bool(bulk)),
+        **reply_headers(headers),
     }
 
 

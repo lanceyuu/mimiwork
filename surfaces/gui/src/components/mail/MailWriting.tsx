@@ -43,7 +43,7 @@ export function MailFollowUp({ question, busy, onAnswer, onDismiss }: {
     <div ref={ref} className="mail-follow-up" data-testid="mail-follow-up">
       <strong role="status" data-no-translate>{question.prompt}</strong>
       <p className="mail-side-hint">{t("Your answer guides the draft. The question stays private.")}</p>
-      {question.had_sources && <p className="mail-side-hint">{t("Select Slack or Drive excerpts again if the reply needs them.")}</p>}
+      {question.had_sources && <p className="mail-side-hint">{t("Select Slack excerpts again if the reply needs them.")}</p>}
       {!!question.choices.length && (
         <div className="mail-composer-actions">
           {question.choices.map((choice) => (

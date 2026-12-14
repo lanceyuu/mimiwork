@@ -57,7 +57,8 @@ from ..connectors.tool_defs import connector_for_tool
 from ..conversations import ConversationStore, title_from
 from ..engine import Approver, TurnEngine
 from ..events import TurnOutcome
-from ..inbox import InboxStore, args_preview
+from ..google_privacy import is_google_tool
+from ..inbox import InboxStore, args_preview, is_google_approval
 from ..inbox_routing import InboxRouting
 from ..mcp import (
     MCPManager,
@@ -1373,6 +1374,8 @@ class SessionManager:
     def _wire_tool_recovery(self, engine: TurnEngine, session_id: str) -> None:
         """Install the shared durability boundary on every persistent engine path."""
         engine.prepare_turn = lambda: self._refresh_connection_tools(session_id, engine)
+        if self.session_store.is_google_protected(session_id):
+            engine.protect_google()
         engine.tool_journal = self.session_store
         engine.session_id = session_id
         engine.checkpoint = lambda eng=engine: self.save(session_id, eng)
@@ -4929,7 +4932,7 @@ class SessionManager:
         if reason and reason != "requires approval":
             data["reason"] = reason
         task = self.task_store.task_for_run_session(session_id)
-        if task is None:
+        if task is None or is_google_tool(request.tool_name):
             return data
         data.update({"task_id": task.id, "task_title": task.title})
         target = standing_rule_candidate(
@@ -4952,7 +4955,7 @@ class SessionManager:
         from ..permissions import standing_rule_candidate
 
         task = self.task_store.task_for_run_session(session_id)
-        if task is None:
+        if task is None or is_google_tool(tool_name):
             return False
         target = standing_rule_candidate(tool_name, arguments or {}, metadata)
         if not target or not task.add_rule(tool_name, target):
@@ -5086,6 +5089,8 @@ class SessionManager:
         """
         from ..interactions import buttons_for
 
+        if is_google_approval(item):
+            return
         binding = self.inbox_routing.binding_for(item.inbox)
         if not (binding.channel and self.gateway is not None):
             return
@@ -5121,7 +5126,7 @@ class SessionManager:
             return
         item_id, resolution = decoded
         item = self.inbox.get(item_id)
-        if item is None:
+        if item is None or is_google_approval(item):
             return
         protected_kinds = {"approval", "directory", "plan"}
         if (
@@ -5167,7 +5172,7 @@ class SessionManager:
 
         def _resolve(item_id: str, resolution: str) -> bool:
             item = self.inbox.get(item_id)
-            if item is None:
+            if item is None or is_google_approval(item):
                 return False
             if (
                 getattr(event.source, "platform", "") == "slack"
@@ -5701,7 +5706,10 @@ class SessionManager:
             outcome = TurnOutcome()
             async for event in engine.run(opening):
                 outcome.observe(event)
-            run.result_text = _last_assistant_text(engine.messages)
+            run.result_text = (
+                "Open the protected Google conversation to see the result."
+                if getattr(engine, "google_protected", False) else _last_assistant_text(engine.messages)
+            )
             run.artifacts = _recent_files(task.workspace, since=run.started_at)
             if outcome.failure:
                 raise _RunFailed(outcome.failure)
@@ -6135,7 +6143,10 @@ class SessionManager:
                         outcome.failure = "The run was stopped before it finished."
                     elif last.get("kind") == "error":
                         outcome.failure = last.get("text") or "The run failed."
-            run.result_text = _last_assistant_text(messages)
+            run.result_text = (
+                "Open the protected Google conversation to see the result."
+                if self.session_store.is_google_protected(run.session_id) else _last_assistant_text(messages)
+            )
             run.artifacts = _recent_files(task.workspace, since=run.started_at)
             run.error = outcome.failure
             run.status = "error" if run.error else "ok"
@@ -6215,7 +6226,7 @@ class SessionManager:
         if session_id.startswith("__"):
             return
         engine = self._engines.get(session_id)
-        if engine is None or session_id in self._autotitle_inflight:
+        if engine is None or getattr(engine, "google_protected", False) or session_id in self._autotitle_inflight:
             return
         if self.task_store.task_for_run_session(session_id) is not None:
             return  # automation runs are titled by their task

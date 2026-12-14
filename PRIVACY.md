@@ -1,6 +1,6 @@
 # MimiWork desktop privacy notice
 
-Last updated 13 December 2026.
+Last updated 14 December 2026.
 
 MimiWork is provided by QUALITATI, 47 rue Vivienne, 75002 Paris, France.
 For privacy questions or requests about data held by QUALITATI, contact
@@ -14,12 +14,14 @@ choose. You can grant additional folders read-only or read-write access. The
 interface connects to a backend running on your computer.
 
 Operating-system file permissions protect the local credential file. This
-version also encrypts the Google Drive and Gmail access and refresh tokens
-it saves, using your operating system's secure storage. It upgrades older Google
-tokens when it reads them and can access secure storage. This protection applies
-to the tokens. Account names, earlier backups, manually supplied environment
-values, other provider credentials, chats and saved files rely on separate
-protections. Check your device, backup and folder-sync settings.
+version uses your operating system's secure storage to encrypt saved Google
+Drive and Gmail tokens, protected chat records, their pending approvals and
+saved Drive references in Mail. It upgrades older records as it reads them
+when secure storage is available. Keep access to your system key store.
+Signing in again can restore account access, but cannot recover chat history
+if you lose the encryption key. Account names, other chats, IMAP mail, files
+you saved, older exports, activity records and backups have separate protections.
+Check your device, backup and folder-sync settings.
 
 ## When information leaves your computer
 
@@ -55,17 +57,26 @@ stores the resulting tokens in its local credential file.
 
 - Google Drive allows MimiWork to search, download and read files. Access is read-only.
 - Gmail allows MimiWork to search and read email, save drafts and send messages.
-  Your permission settings control whether agents ask before saving or sending.
+  MimiWork asks for approval each time an agent saves a draft or sends email.
   You can connect multiple mailboxes. The
   separate Mail inbox uses the email account you set up through IMAP.
 - Slack allows channel lookup and approved messages and file uploads as you.
   You can opt in to reading public and private channel history for Mail.
 
 MimiWork uses your Google email address to identify the connected account.
-When you ask MimiWork to use connected content, relevant search results,
-messages and file contents can go to your selected model provider, directly
-or through QualiTaTi. Review the [Google data notice](https://qualitati.com/privacy-policy#mimiwork-google)
-for how Google’s Limited Use rules apply to this information.
+When a chat uses the Google Drive or Gmail connector, MimiWork processes the
+results with a downloaded model in Ollama on this computer. The rest of the
+chat uses that local route and only has access to Drive and Gmail tools.
+If the model is unavailable, the task pauses. Your selected model may see your
+initial instructions before MimiWork recognises a Google task. Avoid putting
+private content in a cloud chat, including copies of Google files or messages.
+
+The separate Mail inbox can preview Drive files and attach them to outgoing
+mail. Sending an attachment shares it with the recipients. Mail leaves Drive
+previews out of writing requests. If you enable Mail sorting or drafting,
+IMAP messages and selected Slack excerpts can go to the configured model.
+See the [Google data notice](https://qualitati.com/privacy-policy#mimiwork-google)
+for how Google’s Limited Use rules apply.
 
 Disconnect an account in Connectors to remove its local credentials. You can
 also revoke access in the provider's account settings, including
