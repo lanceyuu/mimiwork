@@ -1,0 +1,103 @@
+import { useEffect, useRef, useState } from "react";
+import { SIZE } from "../mimiSheets";
+
+type Clock = {
+  duration: number;
+  loading: boolean;
+  still: boolean;
+  onDone: () => void;
+  loop?: boolean;
+  fps?: number;
+};
+
+/** The pet and any visitor share visible playback time. Mount per scene or
+ * phase so an interrupted animation cannot finish its successor. */
+export function useMimiClock({ duration, loading, still, onDone, loop = false, fps }: Clock) {
+  const [time, setTime] = useState(0);
+  const done = useRef(onDone);
+  const playhead = useRef({ elapsed: 0, finished: false });
+  useEffect(() => { done.current = onDone; }, [onDone]);
+
+  useEffect(() => {
+    const clock = playhead.current;
+    if (loading || (still && loop) || clock.finished) return;
+    let raf = 0;
+    let timer: number | undefined;
+    let cancelled = false;
+    let previous: number | null = null;
+    const finish = () => {
+      if (cancelled || clock.finished) return;
+      clock.finished = true;
+      done.current();
+    };
+    const tick = (stamp: number) => {
+      if (cancelled || clock.finished || document.hidden) return;
+      if (previous !== null) clock.elapsed += (stamp - previous) / 1000;
+      previous = stamp;
+      if (loop) clock.elapsed %= duration;
+      const t = Math.min(clock.elapsed, duration);
+      setTime(fps ? Math.floor(t * fps) / fps : t);
+      if (clock.elapsed >= duration) {
+        finish();
+      } else {
+        raf = requestAnimationFrame(tick);
+      }
+    };
+    const pause = () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+      if (still && previous !== null) clock.elapsed += (performance.now() - previous) / 1000;
+      previous = null;
+    };
+    const visibility = () => {
+      pause();
+      if (document.hidden || clock.finished) return;
+      if (still) {
+        // A still celebration keeps its remaining deadline, even when the
+        // motion preference changes halfway through the jump.
+        previous = performance.now();
+        timer = window.setTimeout(finish, Math.max(0, duration - clock.elapsed) * 1000);
+      } else {
+        raf = requestAnimationFrame(tick);
+      }
+    };
+    visibility();
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      cancelled = true;
+      pause();
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [loading, still, duration, fps, loop]);
+
+  return still ? 0 : time;
+}
+
+type Atlas = {
+  src: string;
+  columns: number;
+  rows: number;
+  frame: number;
+  opacity: number;
+  onLoad: () => void;
+  onError: () => void;
+};
+
+export function MimiAtlas({ src, columns, rows, frame, opacity, onLoad, onError }: Atlas) {
+  return (
+    <img
+      src={src} alt="" aria-hidden="true" draggable={false}
+      onLoad={({ currentTarget }) => {
+        // WebKit can report load before a WebP sheet is ready to paint.
+        if (currentTarget.decode) currentTarget.decode().then(onLoad, onError);
+        else onLoad();
+      }}
+      onError={onError}
+      style={{
+        position: "absolute", top: 0, left: 0, pointerEvents: "none", maxWidth: "none",
+        width: `${columns * 100}%`, height: `${rows * 100}%`, opacity,
+        transform: `translate(${-(frame % columns) * SIZE}px, ${-Math.floor(frame / columns) * SIZE}px)`,
+      }}
+    />
+  );
+}

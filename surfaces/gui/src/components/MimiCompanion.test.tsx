@@ -17,6 +17,7 @@ vi.mock("../api", () => ({
 }));
 
 import { COMPANION_TIMING, IDLE_ACTIONS, MimiCompanion } from "./MimiCompanion";
+import { SCENES } from "./MimiScenes";
 import { COMPANION_STYLE_KEY, setCompanionStyle } from "../companionStyle";
 
 describe("MimiCompanion", () => {
@@ -36,12 +37,18 @@ describe("MimiCompanion", () => {
     render(<MimiCompanion />);
     await waitFor(() => expect(screen.getByTestId("companion-sprite").dataset.phase).toBe("sleep"));
     expect(screen.getByTestId("companion-sprite").dataset.style).toBe("classic");
+    act(() => setCompanionStyle("3d"));
+    expect(screen.getByTestId("companion-sprite").dataset.style).toBe("3d");
+    expect(screen.getByTestId("companion-sprite").querySelector("img")?.src).toContain("working.webp");
     act(() => setCompanionStyle("teal"));
     expect(screen.getByTestId("companion-sprite").dataset.row).toBe("7");
     expect(screen.queryByTestId("companion-zzz")).toBeNull();
     act(() => activityHandler?.({ type: "activity", data: { busy: true, pending_input: 1 } }));
     expect(screen.getByTestId("companion-sprite").dataset.row).toBe("6");
     expect(screen.getByTestId("companion-bubble").textContent).toContain("need your OK");
+    act(() => setCompanionStyle("3d"));
+    expect(screen.getByTestId("companion-sprite").dataset.phase).toBe("alert");
+    expect(screen.getByTestId("companion-sprite").querySelector("img")?.src).toContain("alert.webp");
     act(() => setCompanionStyle("classic"));
     expect(screen.getByTestId("companion-sprite").dataset.style).toBe("classic");
     expect(screen.getByTestId("companion-sprite").dataset.phase).toBe("alert");
@@ -87,6 +94,53 @@ describe("MimiCompanion", () => {
       await waitFor(() => expect(screen.getByTestId("companion-sprite").dataset.phase).toBe("idle"));
     } finally {
       Object.assign(COMPANION_TIMING, saved);
+    }
+  });
+
+  it("spaces out the new visitors and yields immediately when work arrives", async () => {
+    for (const scene of ["bluebird", "mapleLeaf", "duckling"] as const) {
+      expect(IDLE_ACTIONS.filter((action) => action === scene)).toHaveLength(1);
+      expect(IDLE_ACTIONS[IDLE_ACTIONS.indexOf(scene) + 1] in SCENES).toBe(false);
+    }
+    getActivity.mockResolvedValue({ busy: false, running_sessions: 0, running_automations: 0 });
+    vi.useFakeTimers();
+    try {
+      render(<MimiCompanion />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_TIMING.idleActionMax); });
+      const sprite = () => screen.getByTestId("companion-sprite");
+      expect(sprite().dataset.scene).toBe("bluebird");
+      fireEvent.load(sprite().querySelector("img")!);
+      act(() => vi.advanceTimersByTime(2000));
+      getActivity.mockResolvedValue({ busy: true, running_sessions: 1, running_automations: 0 });
+      act(() => activityHandler?.({ type: "activity", data: { busy: true } }));
+      expect(sprite().dataset.sheet).toBe("thinking");
+      expect(sprite().querySelector("img")).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(6500); });
+      expect(sprite().dataset.phase).toBe("sleep");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts time spent watching a visitor toward the original nap deadline", async () => {
+    getActivity.mockResolvedValue({ busy: false, running_sessions: 0, running_automations: 0 });
+    const saved = { ...COMPANION_TIMING };
+    Object.assign(COMPANION_TIMING, { idleActionMin: 100, idleActionMax: 100, napMin: 250, napMax: 250 });
+    vi.useFakeTimers();
+    try {
+      render(<MimiCompanion />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      const sprite = () => screen.getByTestId("companion-sprite");
+      expect(sprite().dataset.scene).toBe("bluebird");
+      fireEvent.load(sprite().querySelector("img")!);
+      act(() => vi.advanceTimersByTime(149));
+      expect(sprite().dataset.phase).toBe("idle");
+      act(() => vi.advanceTimersByTime(1));
+      expect(sprite().dataset.phase).toBe("nap");
+      expect(sprite().dataset.sheet).toBe("sleep");
+    } finally {
+      Object.assign(COMPANION_TIMING, saved);
+      vi.useRealTimers();
     }
   });
 

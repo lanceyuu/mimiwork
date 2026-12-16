@@ -2,19 +2,42 @@
  *
  * Ported from QualiTaTi (mimiPlayfulScenes.js + MimiPlayfulScene.js, 2026-09-17). One
  * clock drives both the sprite's frame (an expression played once across its window,
- * neutral cell 0 before and after) and the vector visitor drawn over it. The visitor's
- * coordinates are percent of the sprite box. */
-import { useEffect, useRef, useState } from "react";
+ * neutral cell 0 before and after) and the vector or pre-rendered visitor above it. */
+import { useState } from "react";
+import bluebird from "../assets/mimi-pet/bluebird.webp";
+import duckling from "../assets/mimi-pet/duckling.webp";
+import mapleLeaf from "../assets/mimi-pet/mapleLeaf.webp";
 import { SHEETS, SIZE, type Sheet } from "../mimiSheets";
 import { useReducedMotion } from "../useReducedMotion";
+import { Mimi3DSprite } from "./Mimi3DSprite";
+import { MimiAtlas, useMimiClock } from "./MimiAtlas";
 import { MimiSheet, MimiSheetFrame } from "./MimiSheet";
 
-export type SceneName = "butterfly" | "bubble" | "ball" | "paperPlane";
-export const SCENES: Record<SceneName, { duration: number; sheets: Sheet[] }> = {
+const GRID = 12;
+const FPS = 24;
+type Expression = [sheet: Sheet, start: number, end: number];
+type Scene = {
+  duration: number;
+  sheets: Sheet[];
+  visitor?: { src: string; expressions: Expression[] };
+};
+function renderedScene(src: string, expressions: Expression[]): Scene {
+  return {
+    duration: GRID * GRID / FPS,
+    sheets: expressions.map(([sheet]) => sheet),
+    visitor: { src, expressions },
+  };
+}
+
+export type SceneName = "butterfly" | "bubble" | "ball" | "paperPlane" | "bluebird" | "mapleLeaf" | "duckling";
+export const SCENES: Record<SceneName, Scene> = {
   butterfly: { duration: 6.4, sheets: ["thinking", "sniff", "happy"] },
   bubble: { duration: 4.8, sheets: ["wink"] },
   ball: { duration: 6.6, sheets: ["thinking", "happy"] },
   paperPlane: { duration: 7.2, sheets: ["thinking", "wink", "happy"] },
+  bluebird: renderedScene(bluebird, [["thinking", 0.15, 1.8], ["wink", 1.8, 3.5], ["happy", 3.5, 5.9]]),
+  mapleLeaf: renderedScene(mapleLeaf, [["thinking", 0.15, 1.7], ["sniff", 1.7, 4.25], ["wink", 4.25, 5.9]]),
+  duckling: renderedScene(duckling, [["happy", 0.1, 1.65], ["happyHop", 1.65, 5.65]]),
 };
 
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
@@ -53,7 +76,15 @@ export function sampleScene(name: SceneName, elapsed: number): SceneSample {
   let lift = 0;
   let visitor: Record<string, number>;
 
-  if (name === "ball") {
+  if (scene.visitor) {
+    const { expressions } = scene.visitor;
+    [sheet, expressionStart, expressionEnd] =
+      expressions.find(([, , end]) => time < end) ?? expressions[expressions.length - 1];
+    visitor = {
+      frame: Math.min(GRID * GRID - 1, Math.floor(time * FPS)),
+      opacity: time > 0 && time < scene.duration ? 1 : 0,
+    };
+  } else if (name === "ball") {
     // Three smaller bounces, a pause by her paw, then a delighted nudge away.
     const arrival = phase(time, 0.35, 2.75);
     const departing = ease(phase(time, 3.8, 5.95));
@@ -229,49 +260,19 @@ function SceneDetails({ name, sample }: { name: SceneName; sample: SceneSample }
 /** One scene, played once; `onDone` when its clock runs out. The clock pauses while the
  *  window is hidden (a floating pet behind another app should not burn frames). */
 export function MimiScene({ name, onDone }: { name: SceneName; onDone: () => void }) {
-  const scene = SCENES[name];
-  const [time, setTime] = useState(0);
   const reduced = useReducedMotion();
-  const done = useRef(onDone);
-  done.current = onDone;
+  return <ScenePlayer key={`${name}:${reduced}`} name={name} onDone={onDone} reduced={reduced} />;
+}
 
-  useEffect(() => {
-    if (reduced) {
-      const timer = window.setTimeout(() => done.current(), scene.duration * 1000);
-      return () => window.clearTimeout(timer);
-    }
-    let raf = 0;
-    let cancelled = false;
-    let finished = false;
-    let previous: number | null = null;
-    let elapsed = 0;
-    const tick = (stamp: number) => {
-      if (cancelled || finished || document.hidden) return;
-      if (previous !== null) elapsed += (stamp - previous) / 1000;
-      previous = stamp;
-      setTime(Math.min(elapsed, scene.duration));
-      if (elapsed >= scene.duration) {
-        finished = true;
-        done.current();
-      } else {
-        raf = requestAnimationFrame(tick);
-      }
-    };
-    const visibility = () => {
-      cancelAnimationFrame(raf);
-      previous = null;
-      if (!document.hidden && !finished) raf = requestAnimationFrame(tick);
-    };
-    visibility();
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf);
-      document.removeEventListener("visibilitychange", visibility);
-    };
-  }, [name, scene.duration, reduced]);
-
-  const sample = sampleScene(name, reduced ? 0 : time);
+function ScenePlayer({ name, onDone, reduced }: { name: SceneName; onDone: () => void; reduced: boolean }) {
+  const scene = SCENES[name];
+  const [atlas, setAtlas] = useState<"loading" | "ready" | "missing">(scene.visitor ? "loading" : "ready");
+  // A missing visitor still leaves Mimi's expressions and completion intact.
+  const time = useMimiClock({
+    duration: scene.duration, loading: !reduced && atlas === "loading", still: reduced,
+    fps: scene.visitor ? FPS : undefined, onDone,
+  });
+  const sample = sampleScene(name, time);
   return (
     <div
       data-testid="companion-sprite"
@@ -282,9 +283,17 @@ export function MimiScene({ name, onDone }: { name: SceneName; onDone: () => voi
       style={{ position: "relative", width: SIZE, height: SIZE, overflow: "hidden", filter: "drop-shadow(0 4px 10px rgba(0,0,0,0.25))" }}
     >
       <div style={{ position: "absolute", inset: 0, transformOrigin: "50% 94%", transform: `translateY(${-sample.lift}px) rotate(${sample.lean}deg)` }}>
-        <MimiSheetFrame name={sample.sheet} frame={sample.frame} still={reduced} />
+        {/* The visitors touch her cap and nose. Keep those anchors fixed during the facial expressions. */}
+        <MimiSheetFrame name={sample.sheet} frame={sample.frame} still={reduced || !!scene.visitor} />
       </div>
-      <SceneDetails name={name} sample={sample} />
+      {scene.visitor ? !reduced && atlas !== "missing" && (
+        <MimiAtlas
+          src={scene.visitor.src} columns={GRID} rows={GRID}
+          frame={sample.visitor.frame} opacity={sample.visitor.opacity}
+          onLoad={() => setAtlas("ready")}
+          onError={() => setAtlas("missing")}
+        />
+      ) : <SceneDetails name={name} sample={sample} />}
     </div>
   );
 }
@@ -298,12 +307,22 @@ export function MimiGallery() {
       <h1 style={{ fontSize: 16, fontWeight: 600, margin: "0 0 16px" }}>Mimi's animations</h1>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
         {(Object.keys(SCENES) as SceneName[]).map((name) => (
-          <GalleryTile key={name} label={{ butterfly: "Butterfly visit", bubble: "Bubble pop", ball: "Play ball", paperPlane: "Paper airplane" }[name]}>
+          <GalleryTile key={name} label={{
+            butterfly: "Butterfly visit", bubble: "Bubble pop", ball: "Play ball", paperPlane: "Paper airplane",
+            bluebird: "Bluebird", mapleLeaf: "Maple leaf", duckling: "Duckling",
+          }[name]}>
             {(replay) => <MimiScene name={name} onDone={replay} />}
           </GalleryTile>
         ))}
+        {(["idle", "sleep", "alert", "nap", "wake"] as const).map((phase) => (
+          <GalleryTile key={`3d-${phase}`} label={`3D Mimi, ${{
+            idle: "idle", sleep: "working", alert: "needs attention", nap: "asleep", wake: "finished",
+          }[phase]}`}>
+            {(replay) => <Mimi3DSprite phase={phase} onDone={replay} />}
+          </GalleryTile>
+        ))}
         {names.map((name) => (
-          <GalleryTile key={name} label={`${name} · ${SHEETS[name].frames}f`}>
+          <GalleryTile key={name} label={`${name}, ${SHEETS[name].frames} frames`}>
             {(replay) => <MimiSheet name={name} onDone={replay} />}
           </GalleryTile>
         ))}

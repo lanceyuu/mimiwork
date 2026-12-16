@@ -1,13 +1,16 @@
 import { useSyncExternalStore } from "react";
 
-export type CompanionStyle = "classic" | "teal";
+export type CompanionStyle = "classic" | "teal" | "3d";
+// "sleep" is the original name for busy. "nap" means a period of inactivity.
+export type CompanionPhase = "sleep" | "wake" | "idle" | "alert" | "nap";
 export const COMPANION_STYLE_KEY = "mimiwork-companion-style";
 const CHANGED = "mimiwork:companion-style";
 let sessionStyle: CompanionStyle = "classic";
 
 export function getCompanionStyle(): CompanionStyle {
   try {
-    return localStorage.getItem(COMPANION_STYLE_KEY) === "teal" ? "teal" : "classic";
+    const saved = localStorage.getItem(COMPANION_STYLE_KEY);
+    return saved === "teal" || saved === "3d" ? saved : "classic";
   } catch {
     return sessionStyle;
   }

@@ -6,6 +6,19 @@ test("the saved Mimi choice updates the floating pet in another window", async (
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const card = page.getByTestId("companion-style-card");
   await expect(card.getByRole("radio", { name: "Classic Mimi" })).toBeChecked();
+  await expect(card.getByRole("radio")).toHaveCount(3);
+  const rows = () => card.locator("label").evaluateAll((choices) =>
+    new Set(choices.map((choice) => choice.getBoundingClientRect().top)).size,
+  );
+  expect(await rows()).toBe(1);
+  const viewport = page.viewportSize()!;
+  // The navigation rail collapses below 1100px, leaving room for all three
+  // choices even at 900px. Exercise a window narrow enough to wrap them.
+  await page.setViewportSize({ width: 760, height: viewport.height });
+  await expect.poll(rows).toBeGreaterThan(1);
+  expect(await card.getByRole("radiogroup").evaluate((group) => group.scrollWidth <= group.clientWidth)).toBe(true);
+  await card.screenshot({ path: testInfo.outputPath("narrow-mimi-settings.png") });
+  await page.setViewportSize(viewport);
 
   const pet = await context.newPage();
   await mockApi(pet);
@@ -13,6 +26,20 @@ test("the saved Mimi choice updates the floating pet in another window", async (
   await pet.route("**/v1/activity", (route) => route.fulfill({ json: { busy: pending > 0, pending_input: pending, running_sessions: 0, running_automations: 0 } }));
   await pet.goto("/#companion");
   await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-style", "classic");
+  await card.getByRole("radio", { name: "3D Mimi" }).check();
+  const sprite = pet.getByTestId("companion-sprite");
+  await expect(sprite).toHaveAttribute("data-style", "3d");
+  await expect(sprite).toHaveAttribute("data-phase", "idle");
+  await pet.bringToFront();
+  await expect(sprite).not.toHaveAttribute("data-frame", "0");
+  expect(await sprite.locator("img").evaluate((image) => [image.naturalWidth, image.naturalHeight])).toEqual([1536, 1536]);
+  await card.screenshot({ path: testInfo.outputPath("3d-mimi-settings.png") });
+  await sprite.screenshot({ path: testInfo.outputPath("3d-mimi.png") });
+  await pet.reload();
+  await expect(sprite).toHaveAttribute("data-style", "3d");
+  await pet.emulateMedia({ reducedMotion: "reduce" });
+  await expect(sprite).toHaveAttribute("data-frame", "0");
+  await pet.emulateMedia({ reducedMotion: "no-preference" });
   await card.getByRole("radio", { name: "Teal Mimi" }).check();
   await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-style", "teal");
   await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-row", "0");
@@ -39,4 +66,26 @@ test("the saved Mimi choice updates the floating pet in another window", async (
   await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-style", "classic");
   await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-phase", "alert");
   await pet.close();
+});
+
+test("the gallery loads the Classic visitors and 3D poses at their expected sizes", async ({ page }, testInfo) => {
+  await page.goto("/#companion-gallery");
+  for (const name of ["bluebird", "mapleLeaf", "duckling"]) {
+    const sprite = page.locator(`[data-scene="${name}"]`);
+    const visitor = sprite.locator("img");
+    await expect(visitor).toHaveCSS("opacity", "1");
+    await expect(visitor).toHaveCSS("pointer-events", "none");
+    await expect(visitor).toHaveCSS("width", "1320px");
+    await expect(sprite).toHaveCSS("width", "110px");
+    await expect(sprite).toHaveCSS("overflow", "hidden");
+  }
+  for (const [phase, rows] of Object.entries({ idle: 8, sleep: 6, alert: 4, nap: 6, wake: 4 })) {
+    const sheet = page.locator(`[data-style="3d"][data-phase="${phase}"] img`);
+    await expect(sheet).toHaveCSS("opacity", "1");
+    const dimensions = await sheet.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]);
+    expect(dimensions).toEqual([1536, 192 * rows]);
+  }
+  await page.screenshot({ path: testInfo.outputPath("mimi-gallery.png") });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator("[data-scene] img")).toHaveCount(0);
 });

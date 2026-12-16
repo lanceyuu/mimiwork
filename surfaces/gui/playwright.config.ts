@@ -22,13 +22,13 @@ export default defineConfig({
     // sandboxed frame: what it refuses to run or load, and whether a selection made inside
     // it can be read from outside and survives a press on a button. Chromium passing says
     // nothing about that, so the safety tests and the commenting test run in WebKit as
-    // well. Also exercise the actual starter apps, agent editor, schedules and
-    // delayed chat responses against the macOS web engine.
+    // well. Also exercise the actual starter apps, agent editor, schedules,
+    // companion sprite decoding and delayed chat responses against the macOS web engine.
     ...(process.env.CI || existsSync(webkit.executablePath())
       ? [{
           name: "webkit",
           use: { ...devices["Desktop Safari"] },
-          testMatch: /\/(mail-safety|mail-comments|agents|apps|app-templates|ask-upgrades|automations-(manage|quickstart|run-settings)|session-history-race)\.spec\.ts$/,
+          testMatch: /\/(mail-safety|mail-comments|agents|apps|app-templates|ask-upgrades|automations-(manage|quickstart|run-settings)|session-history-race|companion-style)\.spec\.ts$/,
         }]
       : []),
   ],

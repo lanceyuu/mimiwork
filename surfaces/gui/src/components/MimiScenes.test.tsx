@@ -1,9 +1,146 @@
 /** The playful scenes' clock: what the sprite and the visitor do at a given second. */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SIZE } from "../mimiSheets";
+import { Mimi3DSprite } from "./Mimi3DSprite";
 import { MimiScene, SCENES, sampleScene, type SceneName } from "./MimiScenes";
 
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+function sceneClock() {
+  let callback: FrameRequestCallback | undefined;
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { callback = fn; return 1; });
+  vi.stubGlobal("cancelAnimationFrame", () => { callback = undefined; });
+  return {
+    pending: () => Boolean(callback),
+    tick(time: number) {
+      const fn = callback!;
+      callback = undefined;
+      act(() => fn(time));
+    },
+  };
+}
+
+describe("3D Mimi", () => {
+  const sprite = () => screen.getByTestId("companion-sprite");
+  const image = () => sprite().querySelector("img")!;
+
+  it("keeps the preview visible until the webview can draw the decoded sheet", async () => {
+    const { pending } = sceneClock();
+    render(<Mimi3DSprite phase="idle" onDone={vi.fn()} />);
+    let decoded!: () => void;
+    image().decode = () => new Promise<void>((resolve) => { decoded = resolve; });
+    fireEvent.load(image());
+    expect(sprite().style.backgroundImage).toContain("preview.png");
+    expect(pending()).toBe(false);
+    await act(async () => decoded());
+    expect(image().style.opacity).toBe("1");
+    expect(pending()).toBe(true);
+  });
+
+  it.each([
+    ["idle", "idle", 64], ["sleep", "working", 48], ["nap", "nap", 48], ["alert", "alert", 32],
+  ] as const)("loops the %s sheet at 16 fps after it loads", (phase, filename, frames) => {
+    const { tick, pending } = sceneClock();
+    const onDone = vi.fn();
+    render(<Mimi3DSprite phase={phase} onDone={onDone} />);
+    expect(image().src).toContain(`/${filename}.webp`);
+    expect(image().style.opacity).toBe("0");
+    expect(pending()).toBe(false);
+    fireEvent.load(image());
+    expect(image().style.opacity).toBe("1");
+    tick(0);
+    tick((frames - 1) * 62.5);
+    expect(sprite().dataset.frame).toBe(String(frames - 1));
+    expect(image().style.transform).toBe(`translate(${-7 * SIZE}px, ${-(frames / 8 - 1) * SIZE}px)`);
+    tick(frames * 62.5);
+    expect(sprite().dataset.frame).toBe("0");
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("holds the last celebration frame for a full beat and finishes once", () => {
+    const { tick, pending } = sceneClock();
+    const onDone = vi.fn();
+    render(<Mimi3DSprite phase="wake" onDone={onDone} />);
+    fireEvent.load(image());
+    tick(0);
+    tick(1999);
+    expect(sprite().dataset.frame).toBe("31");
+    expect(onDone).not.toHaveBeenCalled();
+    tick(2000);
+    expect(onDone).toHaveBeenCalledOnce();
+    expect(pending()).toBe(false);
+  });
+
+  it("cancels the celebration when an approval arrives and restarts on the new first frame", () => {
+    const { tick, pending } = sceneClock();
+    const onDone = vi.fn();
+    const view = render(<Mimi3DSprite phase="wake" onDone={onDone} />);
+    fireEvent.load(image());
+    tick(0);
+    tick(1000);
+    view.rerender(<Mimi3DSprite phase="alert" onDone={onDone} />);
+    expect(pending()).toBe(false);
+    expect(sprite().dataset.frame).toBe("0");
+    fireEvent.load(image());
+    tick(2500);
+    tick(4000);
+    expect(onDone).not.toHaveBeenCalled();
+    view.unmount();
+    expect(pending()).toBe(false);
+  });
+
+  it("preserves the remaining celebration time when motion is reduced and the window hides", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const { tick, pending } = sceneClock();
+    let change = () => {};
+    const media = {
+      matches: false,
+      addEventListener: vi.fn((_event, callback) => { change = callback; }),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal("matchMedia", () => media);
+    const onDone = vi.fn();
+    render(<Mimi3DSprite phase="wake" onDone={onDone} />);
+    fireEvent.load(image());
+    tick(0);
+    tick(1000);
+    media.matches = true;
+    act(() => change());
+    expect(sprite().dataset.frame).toBe("0");
+    expect(pending()).toBe(false);
+    act(() => vi.advanceTimersByTime(500));
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    act(() => vi.advanceTimersByTime(6000));
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    act(() => vi.advanceTimersByTime(499));
+    expect(onDone).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it.each(["reduced motion", "a missing atlas"])("finishes a still celebration with %s", (reason) => {
+    vi.useFakeTimers();
+    const reduced = reason === "reduced motion";
+    vi.stubGlobal("matchMedia", () => ({ matches: reduced, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const onDone = vi.fn();
+    render(<Mimi3DSprite phase="wake" onDone={onDone} />);
+    if (reduced) fireEvent.load(image());
+    else {
+      fireEvent.error(image());
+      expect(image()).toBeNull();
+      expect(sprite().style.backgroundImage).toContain("preview.png");
+    }
+    act(() => vi.advanceTimersByTime(1999));
+    expect(sprite().dataset.frame).toBe("0");
+    expect(onDone).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+});
 
 describe("sampleScene", () => {
   it("butterfly: notice, investigate, delight — the visitor arrives, perches and leaves", () => {
@@ -47,6 +184,81 @@ describe("sampleScene", () => {
     expect(start.y).toBeCloseTo(end.y);
     expect(opposite.x).toBeLessThan(start.x - 30);
     expect(sampleScene("paperPlane", 5).sheet).toBe("happy");
+  });
+
+  it.each([
+    ["bluebird", "thinking", "wink", "happy"],
+    ["mapleLeaf", "thinking", "sniff", "wink"],
+    ["duckling", "happy", "happyHop", "happyHop"],
+  ] as const)("%s follows the visitor's timing without moving the whole viewport", (name, first, middle, last) => {
+    expect([1, 2.4, 5].map((time) => sampleScene(name, time).sheet)).toEqual([first, middle, last]);
+    expect(SCENES[name].duration).toBe(6);
+    for (let frame = 0; frame < 144; frame++) {
+      const sample = sampleScene(name, (frame + 0.5) / 24);
+      expect(sample.visitor.frame).toBe(frame);
+      expect(sample.lift).toBe(0);
+      expect(sample.lean).toBe(0);
+    }
+    for (const time of [0, 6, 100]) {
+      const sample = sampleScene(name, time);
+      expect(sample.frame).toBe(0);
+      expect(sample.visitor.opacity).toBe(0);
+      expect(sample.visitor.frame).toBe(time === 0 ? 0 : 143);
+    }
+  });
+
+  it("waits for the visitor, pauses both layers while hidden and finishes only once", () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const { pending, tick } = sceneClock();
+    const onDone = vi.fn();
+    render(<MimiScene name="bluebird" onDone={onDone} />);
+    const sprite = screen.getByTestId("companion-sprite");
+    const atlas = sprite.querySelector("img")!;
+    expect(pending()).toBe(false);
+    expect(atlas.style.opacity).toBe("0");
+    fireEvent.load(atlas);
+    tick(0);
+    tick(2250);
+    expect(sprite.dataset.sheet).toBe("wink");
+    expect(atlas.style.transform).toBe(`translate(${-6 * SIZE}px, ${-4 * SIZE}px)`);
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(pending()).toBe(false);
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    tick(30000);
+    expect(sprite.dataset.sheet).toBe("wink");
+    tick(33750);
+    expect(onDone).toHaveBeenCalledOnce();
+    expect(atlas.style.opacity).toBe("0");
+    expect(pending()).toBe(false);
+  });
+
+  it("completes the expressions even if a visitor image is unavailable", () => {
+    const { tick } = sceneClock();
+    const onDone = vi.fn();
+    render(<MimiScene name="mapleLeaf" onDone={onDone} />);
+    const sprite = screen.getByTestId("companion-sprite");
+    fireEvent.error(sprite.querySelector("img")!);
+    expect(sprite.querySelector("img")).toBeNull();
+    tick(0);
+    tick(2500);
+    expect(sprite.dataset.sheet).toBe("sniff");
+    tick(6000);
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it("skips loading the visitor atlas entirely under reduced motion", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const onDone = vi.fn();
+    render(<MimiScene name="duckling" onDone={onDone} />);
+    const sprite = screen.getByTestId("companion-sprite");
+    expect(sprite.querySelector("img")).toBeNull();
+    act(() => vi.advanceTimersByTime(3000));
+    expect(sprite.dataset.sheet).toBe("happy");
+    act(() => vi.advanceTimersByTime(3000));
+    expect(onDone).toHaveBeenCalledOnce();
   });
 
   it.each(["ball", "paperPlane"] as SceneName[])("%s stays in the pet window and returns to a neutral pose", (name) => {

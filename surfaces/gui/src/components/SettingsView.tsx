@@ -57,6 +57,7 @@ import { alertUser, useAlertPrefs, type AlertPrefs } from "../alerts";
 import { useCompanionStyle } from "../companionStyle";
 import classicMimiPreview from "../assets/mimi-pet/mimi-static.png";
 import tealMimiPreview from "../assets/mimi-teal/preview.png";
+import mimi3DPreview from "../assets/mimi-3d/preview.png";
 import { Icon } from "./Icon";
 import { PanelHead } from "./IntegrationsView";
 import { AliveCard } from "./AliveCard";
@@ -532,15 +533,21 @@ function AppearanceSection() {
       <div className={CARD + " p-4 mb-4"} data-testid="companion-style-card">
         <div className={FIELD_LABEL}>{tr("Mimi style")}</div>
         <p className={FIELD_HELP}>{tr("Choose the look of your floating desktop companion.")}</p>
-        <div className="flex flex-wrap gap-3 mt-3" role="radiogroup" aria-label={tr("Mimi style")}>
+        <div
+          className="grid gap-3 mt-3"
+          style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 172px), 1fr))" }}
+          role="radiogroup"
+          aria-label={tr("Mimi style")}
+        >
           {([
             { id: "classic", name: "Classic Mimi", image: classicMimiPreview },
             { id: "teal", name: "Teal Mimi", image: tealMimiPreview },
+            { id: "3d", name: "3D Mimi", image: mimi3DPreview },
           ] as const).map((pet) => (
-            <label key={pet.id} className={`flex items-center gap-3 rounded-lg border p-3 cursor-pointer ${petStyle === pet.id ? "border-accent bg-paper" : "border-line"}`}>
+            <label key={pet.id} className={`flex min-w-0 items-center gap-2 rounded-lg border p-3 cursor-pointer ${petStyle === pet.id ? "border-accent bg-paper" : "border-line"}`}>
               <input type="radio" name="companion-style" value={pet.id} checked={petStyle === pet.id} onChange={() => setPetStyle(pet.id)} />
-              <img src={pet.image} alt="" className="w-14 h-14 object-contain" />
-              <span className="text-[13px] text-ink">{tr(pet.name)}</span>
+              <img src={pet.image} alt="" className="w-14 h-14 object-contain shrink-0" />
+              <span className="min-w-0 break-words text-[13px] text-ink">{tr(pet.name)}</span>
             </label>
           ))}
         </div>

@@ -1,28 +1,24 @@
 /** The floating Mimi companion — a tiny always-on-top window the desktop shell
  * shows when the main window is minimized or closed to tray.
  *
- * The metaphor is deliberate: while the coworker is BUSY, Mimi sleeps ("work is
- * running, nothing to do but wait"); the moment the last task finishes she wakes
- * up — a glance at the corner of the screen answers "is it done yet?". Clicking
+ * While the coworker is busy, Mimi works. The moment the last task finishes she
+ * celebrates. A glance at the corner of the screen answers "is it done yet?". Clicking
  * her restores the app; dragging moves the window anywhere on screen (the Rust
  * shell remembers the spot across restarts).
  *
  * State comes from the sidecar: GET /v1/activity for the initial snapshot, then
  * {"type":"activity"} frames on /ws/events whenever the app-wide busy boolean
- * flips. Sprites are the QualiTaTi Mimi pet sheets (horizontal strips).
+ * flips. All three styles share this activity state.
  */
 import { useEffect, useRef, useState } from "react";
 import { connectEvents, getActivity, type Activity } from "../api";
-import { useCompanionStyle } from "../companionStyle";
+import { useCompanionStyle, type CompanionPhase as Phase } from "../companionStyle";
 import { TealMimiSprite } from "./TealMimiSprite";
+import { Mimi3DSprite } from "./Mimi3DSprite";
 import { SHEETS, SIZE, type Sheet } from "../mimiSheets";
 import { MimiScene, SCENES, type SceneName } from "./MimiScenes";
 import { useReducedMotion } from "../useReducedMotion";
 import { MimiSheet } from "./MimiSheet";
-
-// The state machine's phases. "sleep" is the historical name for BUSY (the coworker is
-// working); "nap" is the real thing — nothing has happened for a few minutes.
-type Phase = "sleep" | "wake" | "idle" | "alert" | "nap";
 
 // What each phase shows when no vignette is playing. Busy is "thinking" now, as in
 // QualiTaTi (the nap it replaced was a joke that read as "not working" — 2026-09-17);
@@ -38,9 +34,9 @@ const PHASE_SHEET: Record<Phase, Sheet> = {
 // Advanced in order, never drawn at random: a random pick repeats.
 export type IdleAction = Sheet | SceneName;
 export const IDLE_ACTIONS: IdleAction[] = [
-  "ball", "butterfly", "paperPlane", "bubble", "yawn", "happyHop", "wink", "sniff", "groom", "love", "sniff", "happy",
-  "wink", "tired", "groom", "sniff", "love", "wink", "yawn", "groom", "happy",
-  "sniff", "tired", "wink",
+  "bluebird", "wink", "ball", "sniff", "mapleLeaf", "yawn", "duckling", "groom",
+  "butterfly", "love", "happyHop", "sniff", "paperPlane", "happy", "wink", "tired",
+  "bubble", "groom", "sniff", "love", "wink", "yawn", "groom", "happy", "sniff", "tired", "wink",
 ];
 // The cadence, QualiTaTi's numbers. A test shortens them.
 export const COMPANION_TIMING = { idleActionMin: 12_000, idleActionMax: 25_000, napMin: 180_000, napMax: 300_000 };
@@ -174,12 +170,11 @@ export function MimiCompanion() {
       img.src = src;
     }
   }, [petStyle]);
-  // Idle vignettes on QualiTaTi's cadence, one after another in sequence — never while
-  // anything else is going on, never under reduced motion, never for the teal puppy
-  // (its atlas has no such poses).
+  // Only Classic Mimi plays the idle vignettes. Switching styles cancels the
+  // current visit so it cannot start over when Classic returns.
   useEffect(() => {
     if (phase !== "idle" || vignette || reduced || petStyle !== "classic") {
-      if (phase !== "idle" || reduced) setVignette(null);
+      if (phase !== "idle" || reduced || petStyle !== "classic") setVignette(null);
       return;
     }
     const { idleActionMin, idleActionMax } = COMPANION_TIMING;
@@ -189,14 +184,14 @@ export function MimiCompanion() {
     }, delay);
     return () => window.clearTimeout(id);
   }, [phase, vignette, reduced, petStyle]);
-  // A real nap: after minutes of nothing, she curls up (zzz) until you hover or
-  // something happens. Hovering wakes her, and the poll above leaves her be.
+  // Only work and hover reset the nap deadline. Counting Mimi's own visits
+  // as activity would restart this timer every 12–25 seconds.
   useEffect(() => {
     if (phase !== "idle" || hovered) return;
     const { napMin, napMax } = COMPANION_TIMING;
     const id = window.setTimeout(() => setPhase("nap"), napMin + Math.random() * Math.max(0, napMax - napMin));
     return () => window.clearTimeout(id);
-  }, [phase, hovered, vignette]);
+  }, [phase, hovered]);
   useEffect(() => {
     if (hovered) setPhase((p) => (p === "nap" ? "idle" : p));
   }, [hovered]);
@@ -470,7 +465,9 @@ export function MimiCompanion() {
         style={{ position: "relative", width: SIZE + 84, height: SIZE, cursor: "pointer" }}
       >
         <div style={{ position: "absolute", bottom: 0, left: "50%", marginLeft: -SIZE / 2 }}>
-          {petStyle === "teal" ? (
+          {petStyle === "3d" ? (
+            <Mimi3DSprite phase={phase} onDone={() => setPhase((p) => p === "wake" ? "idle" : p)} />
+          ) : petStyle === "teal" ? (
             <TealMimiSprite key={phase} phase={phase} onDone={() => setPhase("idle")} />
           ) : (
             vignette && vignette in SCENES ? (
