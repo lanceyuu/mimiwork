@@ -17,6 +17,8 @@ from mathutils import Vector
 MOTIONS = {"idle": 64, "working": 48, "alert": 32, "nap": 48, "wake": 32}
 TAU = 2 * pi
 FPS = 16
+# Keep the eyes, eyelids and opening in the coat aligned as the face is edited.
+EYE_SCALE = 0.85
 
 
 def color(code):
@@ -349,7 +351,9 @@ def comb(
                 p.y -= 0.53 * sin(pi * t)
             if name in ("Brow", "Parting", "Tear shading", "Moustache"):
                 # Comb hair away from the lid so blinks read clearly at 110 px.
-                ratio = ((p.x * side - 6.61) / 3.17) ** 2 + ((p.z - 8.72) / 3.47) ** 2
+                ratio = ((p.x * side - 6.61) / (3.17 * EYE_SCALE)) ** 2 + (
+                    (p.z - 8.72) / (3.47 * EYE_SCALE)
+                ) ** 2
                 p.y += max(0, 1.22 - ratio) * 3.12
             if name == "Brow":
                 p.y += min(3.6, max(0, p.z - 10.16) * 0.65)
@@ -474,16 +478,17 @@ def puppy_face(head):
         "Lip",
         head,
         [
-            (-2.48, -21.6, -4.32),
-            (-1.26, -22.95, -3.92),
-            (0, -23.38, -3.87),
-            (1.26, -22.95, -3.92),
-            (2.48, -21.6, -4.32),
+            (-3.2, -23.84, -4.38),
+            (-1.65, -23.96, -4.22),
+            (0, -23.92, -4.02),
+            (1.65, -23.96, -4.22),
+            (3.2, -23.84, -4.38),
         ],
-        0.18,
+        0.29,
         ink,
     )
-    line("Philtrum", head, [(0, -24.4, -1.62), (0, -23.9, -2.86), (0, -23.26, -3.94)], 0.228, ink)
+    line("Philtrum", head, [(0, -24.4, -1.62), (0, -24.02, -2.86), (0, -23.92, -4.02)], 0.23, ink)
+    oval("Lower lip", head, (0, -23.66, -4.31), (2.43, 0.32, 0.58), leather)
     oval("Nose", head, (0, -23.95, 0.13), (3.32, 2.75, 2.48), leather, taper=0.24)
     ears, eyes, lids = [], [], []
     for s in (-1, 1):
@@ -532,7 +537,13 @@ def puppy_face(head):
             0.42,
             0.03,
         )
-        oval("Socket", head, (s * 6.66, -15.13, 8.48), (3.28, 1.95, 3.12), tear)
+        oval(
+            "Socket",
+            head,
+            (s * 6.66, -15.13, 8.48),
+            (3.28 * EYE_SCALE, 1.95, 3.12 * EYE_SCALE),
+            tear,
+        )
         socket = node("Blink", head, (s * 6.61, -16.71, 8.72))
         eyes.append(socket)
         socket.rotation_euler.z = s * 0.16
@@ -559,7 +570,7 @@ def puppy_face(head):
                 )
             )
         fibers("Resting lids", lid, silk, patch)
-        line(
+        lash = line(
             "Lash",
             lid,
             [
@@ -572,6 +583,7 @@ def puppy_face(head):
             0.258,
             ink,
         )
+        lash.scale.x = EYE_SCALE
         comb(
             "Tear shading",
             head,
@@ -579,28 +591,28 @@ def puppy_face(head):
             s,
             [
                 [
-                    (20, 153, 16.1),
+                    (20, 158, 16.1),
                     (19, 168, 16.6),
                     (22, 175, 16.81),
                     (24, 184, 17.4),
                     (29, 193, 17.7),
                 ],
                 [
-                    (25, 154, 16.56),
+                    (25, 159, 16.56),
                     (21, 163, 17),
                     (23, 176, 17.4),
                     (32, 187, 17.4),
                     (46, 199, 17.4),
                 ],
                 [
-                    (34, 151, 16.2),
+                    (34, 156, 16.2),
                     (41, 159, 16.8),
                     (45, 175, 16.54),
                     (51, 188, 16.9),
                     (57, 205, 16.1),
                 ],
                 [
-                    (41, 150, 15.2),
+                    (41, 155, 15.2),
                     (49, 160, 15.75),
                     (50, 176, 16),
                     (55, 187, 16.9),
@@ -742,7 +754,7 @@ def puppy_face(head):
         comb(
             "Inner whiskers",
             head,
-            honey,
+            cream,
             s,
             [
                 [
@@ -1159,7 +1171,9 @@ def animate(scene):
                 pose(
                     eyes[i],
                     frame,
-                    scale=(1, 1, max(0.001, 1 - eyes_closed)) if not closed else (0.001,) * 3,
+                    scale=(EYE_SCALE, 1, EYE_SCALE * (1 - eyes_closed))
+                    if not closed
+                    else (0.001,) * 3,
                 )
                 pose(lids[i], frame, scale=(1, 1, 1) if closed else (0.001,) * 3)
             if index == 0:

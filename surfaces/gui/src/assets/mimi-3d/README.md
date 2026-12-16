@@ -19,9 +19,11 @@ bash scripts/pack_mimi_3d.sh "$out"
 
 The first command also saves a self-contained `Mimi.blend` in the output
 directory. Press Space in the camera view to preview the timeline. Use F12 to
-see the lit coat, brown eyes and black tassel. The face follows the proportions
-of the Classic portrait, with larger eyes for the launcher. Hair curves follow
-the head, ears, muzzle, chest and legs. The rig also controls the eyelids, paws,
+see the lit coat, brown eyes and black tassel. The eyes follow the proportions
+of the Classic portrait. `EYE_SCALE` keeps the openings in the coat aligned
+with the eyes and lashes. Cream fur around the wider, relaxed mouth keeps it
+visible at 110 px. Hair curves follow the head, ears, muzzle, chest and legs.
+The rig also controls the eyelids, paws,
 tail, tassel and book. The timeline markers identify the actions. To inspect a
 few frames, append `--test 1 80 113 160 205` to the Blender command.
 
