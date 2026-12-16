@@ -11,7 +11,8 @@ const solid = [
   "dream", "wake", "nap", "rise", "idle", "thinking", "sniff", "wink", "tongue", "groom",
   "happyHop", "scratch", "working", "alert", "done",
 ];
-const teal = ["follow", "listen", "scamper", "nap", "idle", "working", "alert", "done"];
+const work = solid.indexOf("working");
+const teal = [...solid.slice(0, work), "follow", "listen", "scamper", ...solid.slice(work)];
 
 // Advance browser time without waiting for several minutes of playback. Keep
 // real image decoding, React state changes and the actual production renderer.
@@ -52,7 +53,7 @@ function clock() {
 }
 
 async function playEveryClip({ style, order }) {
-  const sprite = () => document.querySelector(".artwork > div");
+  const sprite = () => document.querySelector("[data-testid=companion-sprite]");
   const current = () => document.querySelector(".stage").dataset.name;
   const queue = () => [...document.querySelectorAll(".queue li")].map(li => li.dataset.name);
   await click("#" + style);
@@ -65,24 +66,26 @@ async function playEveryClip({ style, order }) {
     const body = sprite();
     const images = [...body.querySelectorAll("img")];
     const is3d = style === "solid";
-    if (is3d) {
-      check(body.dataset.action === name && images.length > 0, "Missing 3D motion " + name);
-      await Promise.all(images.map(image => image.decode()));
-      for (const image of images) {
-        const columns = parseFloat(image.style.width) / 100;
-        const rows = parseFloat(image.style.height) / 100;
-        const cell = columns === 12 ? 256 : 192;
-        check(image.naturalWidth === columns * cell && image.naturalHeight === rows * cell, "Sheet dimensions for " + name);
-      }
-      check(images.every(i => i.complete && i.naturalWidth && i.src.startsWith("data:image/")), "Incomplete " + name);
-    } else {
-      check(body.dataset.style === "teal", "Missing Teal poses");
-      if (name === order[0]) {
+    check(body.dataset.action === name && body.dataset.style === (is3d ? "3d" : "teal"), "Wrong renderer for " + name);
+    await Promise.all(images.map(image => image.decode()));
+    for (const image of images) {
+      const columns = parseFloat(image.style.width) / 100;
+      const rows = parseFloat(image.style.height) / 100;
+      const cell = columns === 12 ? 256 : 192;
+      check(image.naturalWidth === columns * cell && image.naturalHeight === rows * cell, "Sheet dimensions for " + name);
+      check(image.complete && image.src.startsWith("data:image/"), "Missing embedded sheet for " + name);
+    }
+    const drawings = new Set();
+    if (!is3d) {
+      const background = body.firstElementChild.style.backgroundImage;
+      if (name === "idle") {
+        check(background.startsWith('url("data:image/'), "Missing Teal atlas");
         const image = new Image();
-        image.src = body.firstElementChild.style.backgroundImage.slice(5, -2);
+        image.src = background.slice(5, -2);
         await image.decode();
         check(image.naturalWidth === 1536 && image.naturalHeight === 2288, "Teal sheet dimensions");
       }
+      check(background || body.querySelector("svg"), "Missing Teal pose for " + name);
     }
     await tick();
     const frames = new Set();
@@ -92,33 +95,41 @@ async function playEveryClip({ style, order }) {
       check(current() === name && position() > 0, "Unexpected timing for " + name);
       frames.add([body.dataset.sheet, body.dataset.row, body.dataset.frame].join());
       if (is3d) check(images.some(i => i.style.opacity === "1"), "Invisible body " + name);
+      else if (body.firstElementChild.tagName === "svg") drawings.add(body.firstElementChild.outerHTML);
       if (i === 8 && ["duckling", "bluebird", "mapleLeaf"].includes(name)) {
         check(images.at(-1).style.width === "1200%" && +images.at(-1).style.opacity > 0, "Hidden visitor " + name);
       }
     }
     check(frames.size > 1, "Frozen " + name);
+    check(drawings.size !== 1, "Static Teal drawing for " + name);
     await tick(ms / 16 + 1);
     await tick();
   }
   check(current() === order[0], "Did not loop " + style);
 }
 
-async function controls() {
+async function controls(style) {
   const $ = selector => document.querySelector(selector);
   const current = () => $(".stage").dataset.name;
   const queue = () => [...document.querySelectorAll(".queue li")].map(node => node.dataset.name).join();
-  await click("#solid");
+  await click("#" + style);
+  if (!$(".transport input").checked) await click(".transport input");
   await tick();
   await tick(850);
   await click("#playback");
   await tick(900);
   check(position() === 850, "Pause moved");
   await click("#actual");
-  check($(".artwork > div").offsetWidth === 110 && position() === 850, "App size reset");
+  const width = () => Math.round($("[data-testid=companion-sprite]").getBoundingClientRect().width);
+  check(width() === 110 && position() === 850, "App size reset");
   await click("#large");
-  check($(".artwork > div").offsetWidth === 240, "Large size");
+  check(width() === (style === "solid" ? 240 : 208), "Large size");
   await seek(2650);
-  check(position() === 2650 && $(".artwork > div").dataset.sheet === "happyHop", "Seek to duckling hop");
+  check(position() === 2650, "Seek to duckling hop");
+  if (style === "solid") check($(".artwork > div").dataset.sheet === "happyHop", "Seek to 3D hop");
+  $("#progress").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  await tick();
+  check(position() === Math.round(2650 + 1000 / (style === "solid" ? 16 : 24)), "Keyboard seek");
   await click("#replay");
   check(position() === 0, "Replay failed");
   await tick();
@@ -138,12 +149,12 @@ async function controls() {
   await click("#still");
   await click("Sleep");
   await click(".scene[data-name=nap]");
-  const sleeping = $(".artwork img");
+  const sleeping = $("[data-testid=companion-sprite]").firstElementChild;
   await tick();
-  await tick(3100);
-  check(current() === "nap" && position() === 0 && sleeping === $(".artwork img"), "Nap repeat reloaded");
+  await tick(Number($("#progress").max) + 1);
+  check(current() === "nap" && position() === 0 && sleeping === $("[data-testid=companion-sprite]").firstElementChild, "Nap repeat reloaded");
   await click(".scene[data-name=rise]");
-  check(current() === "rise" && $("#progress").max === "2000", "Gentle rise");
+  check(current() === "rise" && Number($("#progress").max) > 0, "Gentle rise");
   await click(".transport input");
   await click("Try bedtime");
   check(queue() === "tired,yawn,sleep,wake", "Bedtime order");
@@ -154,7 +165,7 @@ async function controls() {
     await tick(Number($("#progress").max) + 1);
     await tick();
   }
-  check(current() === "wake" && position() === 1500 && $("#playback").textContent.trim() === "Play", "Repeat off");
+  check(current() === "wake" && position() === Number($("#progress").max) && $("#playback").textContent.trim() === "Play", "Repeat off");
   await click("#playback");
   check(current() === "tired", "Restart mix");
   await click("Clear");
@@ -175,11 +186,29 @@ async function controls() {
   check(queue() !== "happy,sad,sad", "Shuffle");
   await click(".queue li [aria-label^=Remove]");
   const saved = queue();
-  await click("#teal");
+  await click(style === "solid" ? "#teal" : "#solid");
   check(!queue(), "Shared queue");
-  await click("#solid");
-  check(saved.split(",").length === 2 && queue() === saved, "Lost 3D mix");
+  await click("#" + style);
+  check(saved.split(",").length === 2 && queue() === saved, "Lost " + style + " mix");
   await click("Clear");
+}
+
+async function checkScamper() {
+  await click("#teal");
+  await click("Gestures");
+  await click(".scene[data-name=scamper]");
+  const stage = document.querySelector(".stage").getBoundingClientRect();
+  const sprite = document.querySelector("[data-testid=companion-sprite]");
+  for (const mode of ["#actual", "#large"]) {
+    await click(mode);
+    const ms = Number(document.querySelector("#progress").max);
+    for (let i = 0; i <= 32; i++) {
+      await seek(Math.floor(i * ms / 32));
+      const pose = sprite.firstElementChild.getBoundingClientRect();
+      check(pose.left >= stage.left && pose.right <= stage.right, "Clipped scamper at " + innerWidth + " px");
+    }
+  }
+  await seek(1050);
 }
 
 async function test(engine) {
@@ -193,7 +222,7 @@ async function test(engine) {
     page.on("pageerror", e => errors.push(e.message));
     page.on("request", r => { if (/^https?:/.test(r.url())) errors.push(r.url()); });
     await page.goto(pathToFileURL(file).href);
-    await page.waitForFunction(() => Number(document.querySelector("#progress")?.value) > 900
+    await page.waitForFunction(() => Number(document.querySelector("#progress")?.value) > 1200
       && Number(document.querySelector("[data-action=duckling]")?.dataset.frame) > 0);
     if (shots) {
       fs.mkdirSync(shots, { recursive: true });
@@ -208,25 +237,29 @@ async function test(engine) {
     await page.waitForSelector(".stage");
     assert.equal(await page.locator("nav a").getAttribute("href"), "./Classic.html");
     assert.equal(await page.locator(".stage").getAttribute("data-name"), "duckling");
+    assert.equal(await page.locator("#teal").getAttribute("aria-pressed"), "true");
     assert.equal(await page.evaluate(async () => {
       await document.fonts.ready;
       return [...document.fonts].some(font => font.status === "loaded" && font.family.includes("Public Sans"));
     }), true);
     await page.evaluate(playEveryClip, { style: "solid", order: solid });
     await page.evaluate(playEveryClip, { style: "teal", order: teal });
-    await page.evaluate(controls);
+    await page.evaluate(controls, "solid");
+    await page.evaluate(controls, "teal");
     for (const width of [1250, 800, 390, 320]) {
       await page.setViewportSize({ width, height: 840 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "Overflow " + width);
-      if (shots) {
+      if (width === 320) await page.evaluate(checkScamper);
+      if (shots && width !== 320) {
         await page.evaluate(async width => {
-          await click(width === 800 ? "#teal" : "#solid");
+          await click(width === 800 ? "#solid" : "#teal");
           if (width === 390) await click("Try bedtime");
-          if (width === 320) await click("Clear");
           await seek(1200);
           await Promise.all([...document.images].map(image => image.decode()));
           await tick();
         }, width);
+      }
+      if (shots) {
         await page.screenshot({ path: path.join(shots, engine.name() + "-" + width + ".png"), fullPage: true });
       }
     }
@@ -242,7 +275,7 @@ async function test(engine) {
       check(position() === 1800, "Reduced-motion frame selection");
     });
     assert.deepEqual(errors, []);
-    console.log(engine.name(), "passed 33 3D animations, 8 Teal animations, controls, mixes, layout and reduced motion");
+    console.log(engine.name(), "passed 33 3D animations, 36 Teal animations, controls, mixes, layout and reduced motion");
   } finally {
     await browser.close();
   }

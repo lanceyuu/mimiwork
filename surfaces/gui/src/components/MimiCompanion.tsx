@@ -13,7 +13,7 @@
 import { useEffect, useRef, useState } from "react";
 import { connectEvents, getActivity, type Activity } from "../api";
 import { useCompanionStyle, type CompanionPhase as Phase } from "../companionStyle";
-import { TealMimiSprite } from "./TealMimiSprite";
+import { TealMimiSprite, type TealAction } from "./TealMimiSprite";
 import { Mimi3DSprite, type ThreeDAction } from "./Mimi3DSprite";
 import { SHEETS, SIZE, type Sheet } from "../mimiSheets";
 import { MimiScene, SCENES, type SceneName } from "./MimiScenes";
@@ -44,7 +44,18 @@ export const THREE_D_IDLE_ACTIONS: ThreeDAction[] = [
   "butterfly", "love", "happyHop", "thinking", "paperPlane", "happy", "tongue", "tired",
   "bubble", "scratch", "starlight", "wink", "ball", "sniff",
 ];
-type Vignette = { style: "classic"; name: IdleAction } | { style: "3d"; name: ThreeDAction };
+// Give Teal's original movements a turn between the shared visits.
+const TEAL_EXTRAS: Partial<Record<ThreeDAction, TealAction>> = {
+  bluebird: "follow", delight: "listen", mapleLeaf: "scamper",
+};
+export const TEAL_IDLE_ACTIONS = THREE_D_IDLE_ACTIONS.flatMap((name): TealAction[] => {
+  const extra = TEAL_EXTRAS[name];
+  return extra ? [name, extra] : [name];
+});
+type Vignette =
+  | { style: "classic"; name: IdleAction }
+  | { style: "3d"; name: ThreeDAction }
+  | { style: "teal"; name: TealAction };
 // The cadence, QualiTaTi's numbers. A test shortens them.
 export const COMPANION_TIMING = { idleActionMin: 12_000, idleActionMax: 25_000, napMin: 180_000, napMax: 300_000 };
 
@@ -92,7 +103,7 @@ export function MimiCompanion() {
   const [phase, setPhase] = useState<Phase>("idle");
   // A vignette (wink, yawn, groom…) playing over the idle loop, or null.
   const [vignette, setVignette] = useState<Vignette | null>(null);
-  const actionIdx = useRef({ classic: 0, "3d": 0 });
+  const actionIdx = useRef({ classic: 0, "3d": 0, teal: 0 });
   const reduced = useReducedMotion();
   const [snap, setSnap] = useState<Activity | null>(null);
   const [lineIdx, setLineIdx] = useState(0);
@@ -180,7 +191,7 @@ export function MimiCompanion() {
   // Each style keeps its place in the rotation. Switching cancels the current
   // visit so a late callback cannot interrupt the new activity or pet.
   useEffect(() => {
-    if (phase !== "idle" || reduced || petStyle === "teal" || vignette) {
+    if (phase !== "idle" || reduced || vignette) {
       if (vignette && (phase !== "idle" || reduced || vignette.style !== petStyle)) setVignette(null);
       return;
     }
@@ -188,9 +199,13 @@ export function MimiCompanion() {
     const delay = idleActionMin + Math.random() * Math.max(0, idleActionMax - idleActionMin);
     const id = window.setTimeout(() => {
       const index = actionIdx.current[petStyle]++;
-      setVignette(petStyle === "3d"
-        ? { style: petStyle, name: THREE_D_IDLE_ACTIONS[index % THREE_D_IDLE_ACTIONS.length] }
-        : { style: petStyle, name: IDLE_ACTIONS[index % IDLE_ACTIONS.length] });
+      if (petStyle === "teal") {
+        setVignette({ style: petStyle, name: TEAL_IDLE_ACTIONS[index % TEAL_IDLE_ACTIONS.length] });
+      } else if (petStyle === "3d") {
+        setVignette({ style: petStyle, name: THREE_D_IDLE_ACTIONS[index % THREE_D_IDLE_ACTIONS.length] });
+      } else {
+        setVignette({ style: petStyle, name: IDLE_ACTIONS[index % IDLE_ACTIONS.length] });
+      }
     }, delay);
     return () => window.clearTimeout(id);
   }, [phase, vignette, reduced, petStyle]);
@@ -209,7 +224,7 @@ export function MimiCompanion() {
     setPhase((p) => p === "nap" ? "idle" : p);
     if (reduced) return;
     if (petStyle === "classic") setVignette({ style: petStyle, name: "wake" });
-    if (petStyle === "3d") setVignette({ style: petStyle, name: "rise" });
+    else setVignette({ style: petStyle, name: "rise" });
   };
 
   const restore = () => {
@@ -347,7 +362,12 @@ export function MimiCompanion() {
   }, [bubble, phase, hovered, petStyle]);
 
   // Give work and approvals priority even on the first frame of an interruption.
-  const action = phase === "idle" && !reduced && vignette?.style === petStyle ? vignette.name : undefined;
+  const active = phase === "idle" && !reduced && vignette?.style === petStyle ? vignette : null;
+  const action = active?.style === "classic" ? active.name : undefined;
+  const finishMotion = () => {
+    if (active) setVignette((current) => current === active ? null : current);
+    else setPhase((p) => p === "wake" ? "idle" : p);
+  };
   return (
     <div
       data-testid="mimi-companion"
@@ -484,12 +504,9 @@ export function MimiCompanion() {
       >
         <div style={{ position: "absolute", bottom: 0, left: "50%", marginLeft: -SIZE / 2 }}>
           {petStyle === "3d" ? (
-            <Mimi3DSprite
-              phase={phase} action={action}
-              onDone={() => action ? setVignette(null) : setPhase((p) => p === "wake" ? "idle" : p)}
-            />
+            <Mimi3DSprite phase={phase} action={active?.style === "3d" ? active.name : undefined} onDone={finishMotion} />
           ) : petStyle === "teal" ? (
-            <TealMimiSprite key={phase} phase={phase} onDone={() => setPhase("idle")} />
+            <TealMimiSprite phase={phase} action={active?.style === "teal" ? active.name : undefined} onDone={finishMotion} />
           ) : (
             action && action in SCENES ? (
               <MimiScene name={action as SceneName} onDone={() => setVignette(null)} />

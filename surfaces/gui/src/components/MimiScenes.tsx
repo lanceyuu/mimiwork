@@ -265,7 +265,7 @@ function Breath({ progress }: { progress: number }) {
   );
 }
 
-function MoodDetails({ name, time, threeD }: { name: Mood; time: number; threeD: boolean }) {
+function MoodDetails({ name, time, threeD, teal }: { name: Mood; time: number; threeD: boolean; teal: boolean }) {
   const ramp = (start: number, end: number) => ease(phase(time, start, end));
   const hold = (start: number, peak: number, release: number, end: number) => ramp(start, peak) * (1 - ramp(release, end));
   if (name === "bored") return <Breath progress={ramp(2.15, 3.85)} />;
@@ -279,7 +279,8 @@ function MoodDetails({ name, time, threeD }: { name: Mood; time: number; threeD:
     const tear = hold(1.2, 2.1, 4.1, 4.95);
     return (
       <>
-        {[-1, 1].map((side) => (
+        {/* Teal's brows and tear move with the articulated head. */}
+        {!teal && [-1, 1].map((side) => (
           <g key={side} opacity={brow * (angry ? 0.88 : 0.56)}
             transform={`translate(${center + side * offset} ${eyeY - 3.7 + .8 * brow}) scale(${-side} 1) rotate(${(angry ? 22 : -17) * brow})`}>
             <path d="M-4.1 .65 Q-2.55 -1.65 2.9 -.69 Q4 -.42 3.24 .8 Q2.97 1.05 2.26 .8 Q-1.6 -.4 -4.1 .65Z" fill="#48352B" />
@@ -300,7 +301,7 @@ function MoodDetails({ name, time, threeD }: { name: Mood; time: number; threeD:
             })}
             <Breath progress={ramp(3.82, 5.24)} />
           </>
-        ) : (
+        ) : !teal && (
           <g opacity={tear} transform={`translate(${center - offset - 0.9 - 2.25 * drop} ${eyeY + 2.25 + 13.8 * drop}) scale(${tear * .94})`}>
             <path d="M0 -1.2 C-.55 .25 -2.35 2 -2.35 3.65 A2.35 2.35 0 0 0 2.35 3.65 C2.35 2 .55 .25 0 -1.2Z"
               fill="#69BEE9" fillOpacity=".87" stroke="#2E82B0" strokeWidth=".52" />
@@ -358,11 +359,11 @@ function MoodDetails({ name, time, threeD }: { name: Mood; time: number; threeD:
   return null;
 }
 
-export function SceneDetails({ name, sample, threeD = false }: { name: SceneName; sample: SceneSample; threeD?: boolean }) {
+export function SceneDetails({ name, sample, threeD = false, teal = false }: { name: SceneName; sample: SceneSample; threeD?: boolean; teal?: boolean }) {
   const v = sample.visitor;
   return (
     <svg aria-hidden="true" viewBox="0 0 100 100" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
-      {isMood(name) && v.opacity > 0 && <MoodDetails name={name} time={sample.time} threeD={threeD} />}
+      {isMood(name) && v.opacity > 0 && <MoodDetails name={name} time={sample.time} threeD={threeD} teal={teal} />}
       {name === "starlight" && (
         <>
           <path d="M10 21 C27 -1 76 3 76 25" pathLength="1" stroke="#E8B75A" strokeWidth=".7" strokeLinecap="round" fill="none" strokeDasharray={`${v.arrival} 1`} opacity={v.opacity * (1 - v.arrival) * 0.65} />

@@ -4,18 +4,20 @@ import { SHEETS, SIZE, type Sheet } from "../mimiSheets";
 import { Mimi3DSprite, PHASE_ACTION, THREE_D_ACTIONS, type ThreeDAction } from "./Mimi3DSprite";
 import { MimiScene, SCENES, type SceneName } from "./MimiScenes";
 import { MimiSheet } from "./MimiSheet";
+import { TEAL_ACTIONS, TealMimiSprite, type TealAction } from "./TealMimiSprite";
 
 const SCENE_LABELS: Record<SceneName, string> = {
   butterfly: "Butterfly visit", bubble: "Bubble pop", starlight: "Starlight", ball: "Play ball", paperPlane: "Paper airplane",
   bluebird: "Bluebird", mapleLeaf: "Maple leaf", duckling: "Duckling",
   bored: "Bored", angry: "Angry", sad: "Sad", dream: "Dreaming", delight: "Delighted", puzzled: "Puzzled",
 };
-const LABELS: Record<ThreeDAction, string> = {
+const LABELS: Record<TealAction, string> = {
   ...SCENE_LABELS,
   idle: "idle", working: "working", alert: "needs attention", nap: "asleep", done: "finished",
   rise: "rising from a nap", sleep: "dozing", wake: "waking up", thinking: "thinking", tired: "tired",
   wink: "wink", happy: "happy", love: "love", tongue: "tongue", groom: "grooming", yawn: "yawn",
   sniff: "sniff", happyHop: "happy hop", scratch: "scratch",
+  follow: "following", listen: "listening", scamper: "scampering",
 };
 const phases = Object.keys(PHASE_ACTION) as CompanionPhase[];
 
@@ -42,6 +44,11 @@ export function MimiGallery() {
             {(replay) => (
               <Mimi3DSprite action={action} phase={phases.find((p) => PHASE_ACTION[p] === action)} onDone={replay} />
             )}
+          </GalleryTile>
+        ))}
+        {(Object.keys(TEAL_ACTIONS) as TealAction[]).map((action) => (
+          <GalleryTile key={`teal-${action}`} label={`Teal Mimi, ${LABELS[action]}`}>
+            {(replay) => <TealMimiSprite action={action} onDone={replay} />}
           </GalleryTile>
         ))}
       </div>

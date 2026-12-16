@@ -4,8 +4,6 @@ const gui = path.resolve(__dirname, "../../surfaces/gui");
 const modules = path.join(gui, "node_modules");
 const esbuild = require(path.join(modules, "esbuild"));
 
-// Only this preview needs the shorter cuts from Teal Mimi's long idle sequence.
-// Reuse the desktop poses and timing without exposing review controls in the app.
 const previewAssets = {
   name: "preview-assets",
   setup(build) {
@@ -13,16 +11,6 @@ const previewAssets = {
     // Classic has its own HTML, so only its visitor WebPs belong in this file.
     build.onLoad({ filter: /mimi-pet[\\/]mimi-.*\.png$/ }, () => ({
       loader: "js", contents: "export default null;",
-    }));
-    build.onLoad({ filter: /TealMimiSprite\.tsx$/ }, ({ path: file }) => ({
-      loader: "tsx",
-      contents: fs.readFileSync(file, "utf8") + `
-        export { atlas, HEIGHT, WIDTH };
-        export const cuts = {
-          follow, listen, scamper, nap: ANIMATIONS.nap, idle: blink,
-          working: ANIMATIONS.sleep, alert: ANIMATIONS.alert, done: ANIMATIONS.wake,
-        };
-      `,
     }));
   },
 };

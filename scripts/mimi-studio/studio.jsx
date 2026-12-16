@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Mimi3DFrame, THREE_D_ACTIONS } from "../../surfaces/gui/src/components/Mimi3DSprite";
-import { atlas, cuts, HEIGHT, WIDTH } from "../../surfaces/gui/src/components/TealMimiSprite";
+import { TealMimiFrame, TEAL_ACTIONS } from "../../surfaces/gui/src/components/TealMimiSprite";
 import "./studio.css";
 
-const groups = {
+const sharedGroups = {
   Visitors: ["duckling", "bluebird", "mapleLeaf", "butterfly", "bubble", "starlight", "ball", "paperPlane"],
   Feelings: ["bored", "angry", "sad", "puzzled", "delight", "happy", "love"],
   Sleep: ["tired", "yawn", "sleep", "dream", "wake", "nap", "rise"],
@@ -22,31 +22,14 @@ const labels = {
   working: "Working", alert: "Needs attention", done: "Task complete",
   follow: "Looking around", listen: "Head tilt", scamper: "Scamper",
 };
-const all = { solid: Object.values(groups).flat(), teal: Object.keys(cuts) };
+const tealGroups = { ...sharedGroups, Gestures: [...sharedGroups.Gestures, "follow", "listen", "scamper"] };
+const all = { solid: Object.values(sharedGroups).flat(), teal: Object.values(tealGroups).flat() };
+const actions = { solid: THREE_D_ACTIONS, teal: TEAL_ACTIONS };
 const bedtime = ["tired", "yawn", "sleep", "wake"];
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
-const tealImage = `url(${atlas})`;
-const tealDurations = Object.fromEntries(Object.entries(cuts).map(([name, poses]) =>
-  [name, poses.reduce((sum, pose) => sum + pose.ms, 0) / 1000]));
-function duration(style, name) {
-  if (style === "teal") return tealDurations[name];
-  return THREE_D_ACTIONS[name].duration * (name === "sleep" ? 2 : 1);
-}
 
-function TealFrame({ name, time, size }) {
-  const poses = cuts[name];
-  let ms = time * 1000;
-  const { row, column, x, y } = poses.find(pose => (ms -= pose.ms) < 0) || poses.at(-1);
-  return (
-    <div data-style="teal" data-row={row} data-frame={column} style={{
-      width: HEIGHT, height: HEIGHT, overflowY: "clip", display: "flex", justifyContent: "center",
-      transform: `scale(${size / HEIGHT})`,
-    }}>
-      <div style={{ width: WIDTH, height: HEIGHT, transform: `translate(${x}px, ${y}px)`,
-        backgroundImage: tealImage, backgroundSize: `${WIDTH * 8}px ${HEIGHT * 11}px`,
-        backgroundPosition: `${-column * WIDTH}px ${-row * HEIGHT}px`, backgroundRepeat: "no-repeat" }} />
-    </div>
-  );
+function duration(style, name) {
+  return actions[style][name].duration * (name === "sleep" ? 2 : 1);
 }
 
 function Icon({ d }) {
@@ -57,6 +40,7 @@ function Icon({ d }) {
 // inside the stage lets a long custom queue stay untouched between shots.
 function Stage({ run, style, size, name, status, still, repeat, onRepeat, onAdvance, replay, restart }) {
   const seconds = duration(style, name);
+  const Frame = style === "teal" ? TealMimiFrame : Mimi3DFrame;
   const [time, setTime] = useState(0);
   const [paused, setPaused] = useState(false);
   const elapsed = useRef(0);
@@ -114,9 +98,8 @@ function Stage({ run, style, size, name, status, still, repeat, onRepeat, onAdva
         <strong aria-live="polite">{labels[name]}</strong>
         <span>{still ? "Still mode" : time === seconds ? "Finished" : status}</span>
       </div>
-      <div className="artwork" aria-hidden="true">
-        {style === "teal" ? <TealFrame name={name} time={time} size={size} />
-          : <Mimi3DFrame action={name} time={frameTime} size={size} />}
+      <div className="artwork" data-size={size} aria-hidden="true">
+        <Frame action={name} time={frameTime} size={size} />
       </div>
       <div className="seek">
         <input id="progress" type="range" min="0" max={Math.round(seconds * 1000)} step="1"
@@ -126,7 +109,7 @@ function Stage({ run, style, size, name, status, still, repeat, onRepeat, onAdva
           onKeyDown={event => {
             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
             event.preventDefault();
-            const step = event.shiftKey ? 0.5 : 1 / 16;
+            const step = event.shiftKey ? 0.5 : 1 / (style === "teal" ? 24 : 16);
             seek(Math.max(0, Math.min(seconds, time + (event.key === "ArrowRight" ? step : -step))));
           }} />
         <span>{clock}</span>
@@ -159,9 +142,9 @@ function shuffle(items) {
 }
 
 function Studio() {
-  const [style, setStyle] = useState("solid");
+  const [style, setStyle] = useState("teal");
   const [group, setGroup] = useState(null);
-  const [play, setPlay] = useState({ items: all.solid, mode: "All", index: 0, id: 0 });
+  const [play, setPlay] = useState({ items: all.teal, mode: "All", index: 0, id: 0 });
   const [queues, setQueues] = useState({ solid: [], teal: [] });
   const [large, setLarge] = useState(true);
   const [repeat, setRepeat] = useState(true);
@@ -172,6 +155,7 @@ function Studio() {
   const reduced = still || systemStill;
   const name = play.items[play.index];
   const solid = style === "solid";
+  const groups = solid ? sharedGroups : tealGroups;
   const active = group ?? Object.keys(groups).find(key => groups[key].includes(name));
   const mix = queues[style];
 
@@ -229,7 +213,7 @@ function Studio() {
       </header>
       <section className="workspace">
         <div className="preview">
-          <Stage run={play.id} style={style} size={large ? solid ? 240 : 192 : 110}
+          <Stage run={play.id} style={style} size={large ? solid ? 240 : 208 : 110}
             name={name} status={status} still={reduced} repeat={repeat}
             onRepeat={() => setRepeat(!repeat)} replay={() => start([name])} restart={() => start(play.items, play.mode)} onAdvance={advance} />
           <div className="options">
@@ -244,12 +228,12 @@ function Studio() {
           </div>
         </div>
         <aside aria-label="Animations">
-          {solid ? <div className="groups" role="group" aria-label="Animation groups">
+          <div className="groups" role="group" aria-label="Animation groups">
             {Object.keys(groups).map(key =>
               <button key={key} aria-pressed={active === key} onClick={() => setGroup(key)}>{key}</button>)}
-          </div> : <h2>Animations</h2>}
+          </div>
           <div className="list">
-            {(solid ? groups[active] : all.teal).map(key => (
+            {groups[active].map(key => (
               <div className="choice" key={key}>
                 <button className="scene" data-name={key} aria-pressed={key === name}
                   onClick={() => start([key])}>
@@ -276,7 +260,7 @@ function Studio() {
             <button disabled={mix.every(item => item.key === mix[0].key)} onClick={() => edit(shuffle(mix))}>Shuffle</button>
             <button onClick={() => edit([])}>Clear</button>
             <button className="primary" disabled={reduced} onClick={() => playMix()}>Play mix</button>
-          </div> : solid && <button className="outline" onClick={() => {
+          </div> : <button className="outline" onClick={() => {
             edit(bedtime.map(entry));
             start(bedtime, "My mix");
           }}>Try bedtime</button>}

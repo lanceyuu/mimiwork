@@ -16,8 +16,10 @@ vi.mock("../api", () => ({
   },
 }));
 
-import { COMPANION_TIMING, IDLE_ACTIONS, THREE_D_IDLE_ACTIONS, MimiCompanion } from "./MimiCompanion";
+import { COMPANION_TIMING, IDLE_ACTIONS, TEAL_IDLE_ACTIONS, THREE_D_IDLE_ACTIONS, MimiCompanion } from "./MimiCompanion";
+import { MimiGallery } from "./MimiGallery";
 import { SCENES } from "./MimiScenes";
+import { TEAL_ACTIONS } from "./TealMimiSprite";
 import { COMPANION_STYLE_KEY, setCompanionStyle } from "../companionStyle";
 
 // Drive the animation clock independently of the companion's idle timers.
@@ -145,6 +147,58 @@ describe("MimiCompanion", () => {
       expect(SCENES).toHaveProperty(mood);
       expect(IDLE_ACTIONS).not.toContain(mood);
       expect(THREE_D_IDLE_ACTIONS).not.toContain(mood);
+      expect(TEAL_IDLE_ACTIONS).not.toContain(mood);
+    }
+  });
+
+  it("shows all 36 Teal actions beside the Classic and 3D animations", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      const { container } = render(<MimiGallery />);
+      const tiles = container.querySelectorAll<HTMLElement>('[data-style="teal"][data-action]');
+      const names = Array.from(tiles, (tile) => tile.dataset.action);
+      expect(names).toHaveLength(36);
+      expect(names.sort()).toEqual(Object.keys(TEAL_ACTIONS).sort());
+      expect(names).toEqual(expect.arrayContaining(["follow", "listen", "scamper", "dream", "sad", "rise"]));
+      expect(container.querySelectorAll('[data-style="3d"][data-action]')).toHaveLength(33);
+      expect(container.querySelector('[data-style="classic"][data-scene="bluebird"]')).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("follows a Teal visit with an original gesture and yields immediately to work and approvals", async () => {
+    expect(TEAL_IDLE_ACTIONS).toEqual(expect.arrayContaining(THREE_D_IDLE_ACTIONS));
+    for (const extra of ["follow", "listen", "scamper"]) {
+      expect(TEAL_IDLE_ACTIONS.filter((name) => name === extra)).toHaveLength(1);
+    }
+    setCompanionStyle("teal");
+    getActivity.mockResolvedValue({ busy: false, running_sessions: 0, running_automations: 0 });
+    const saved = { ...COMPANION_TIMING };
+    Object.assign(COMPANION_TIMING, { idleActionMin: 100, idleActionMax: 100 });
+    vi.useFakeTimers();
+    const tick = animationClock();
+    try {
+      render(<MimiCompanion />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      const sprite = () => screen.getByTestId("companion-sprite");
+      expect(sprite().dataset.action).toBe("bluebird");
+      sprite().querySelectorAll("img").forEach((img) => fireEvent.load(img));
+      tick(0);
+      tick(TEAL_ACTIONS.bluebird.duration * 1000);
+      expect(sprite().dataset.action).toBe("idle");
+      act(() => vi.advanceTimersByTime(100));
+      expect(sprite().dataset.action).toBe("follow");
+      act(() => activityHandler?.({ type: "activity", data: { busy: true } }));
+      expect(sprite().dataset.action).toBe("working");
+      act(() => activityHandler?.({ type: "activity", data: { busy: true, pending_input: 1 } }));
+      act(() => vi.advanceTimersByTime(5000));
+      expect(sprite().dataset.action).toBe("alert");
+      expect(screen.getByTestId("companion-bubble").textContent).toContain("need your OK");
+    } finally {
+      Object.assign(COMPANION_TIMING, saved);
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
     }
   });
 
@@ -226,11 +280,12 @@ describe("MimiCompanion", () => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
     });
-    const hoverAfterNap = async () => {
+    const hoverAfterNap = async (input: "pointer" | "focus" = "pointer") => {
       render(<MimiCompanion />);
       await act(async () => { await vi.advanceTimersByTimeAsync(50); });
       expect(sprite().phase).toBe("nap");
-      fireEvent.pointerEnter(screen.getByTestId("companion-pet-zone"));
+      if (input === "focus") fireEvent.focus(screen.getByTestId("companion-dismiss"));
+      else fireEvent.pointerEnter(screen.getByTestId("companion-pet-zone"));
       expect(sprite().phase).toBe("idle");
       expect(screen.queryByTestId("companion-zzz")).toBeNull();
       expect(screen.queryByTestId("companion-bubble")).toBeNull();
@@ -252,10 +307,17 @@ describe("MimiCompanion", () => {
       expect(sprite().sheet).toBe("idle");
     });
 
-    it("returns teal straight to idle", async () => {
+    it.each(["pointer", "focus"] as const)("rises quietly in Teal on %s and returns to idle", async (input) => {
+      const tick = animationClock();
       setCompanionStyle("teal");
-      await hoverAfterNap();
-      expect(sprite().style).toBe("teal");
+      await hoverAfterNap(input);
+      expect(sprite().action).toBe("rise");
+      expect(sprite().row).toBe("5");
+      tick(0);
+      tick(TEAL_ACTIONS.rise.duration * 1000);
+      expect(sprite().action).toBe("idle");
+      expect(sprite().row).toBe("0");
+      expect(screen.queryByTestId("companion-bubble")).toBeNull();
     });
 
     it("rises gently in 3D and leaves the celebration for finished work", async () => {
@@ -272,8 +334,8 @@ describe("MimiCompanion", () => {
       expect(screen.queryByTestId("companion-bubble")).toBeNull();
     });
 
-    it("skips 3D rise and idle actions under reduced motion", async () => {
-      setCompanionStyle("3d");
+    it.each(["3d", "teal"] as const)("skips %s rise and idle actions under reduced motion", async (style) => {
+      setCompanionStyle(style);
       vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
       await hoverAfterNap();
       expect(sprite().action).toBe("idle");

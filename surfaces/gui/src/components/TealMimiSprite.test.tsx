@@ -1,6 +1,9 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TealMimiSprite } from "./TealMimiSprite";
+import { TEAL_ACTIONS, TealMimiFrame, TealMimiSprite, type TealAction } from "./TealMimiSprite";
+import { THREE_D_ACTIONS } from "./Mimi3DSprite";
+import { sampleScene } from "./MimiScenes";
+import { tealPose } from "./tealMotion";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -42,21 +45,32 @@ describe("Teal Mimi animation", () => {
 describe("Teal Mimi at rest", () => {
   const sprite = () => screen.getByTestId("companion-sprite");
 
-  it("spaces a gaze sweep, listening tilt and scamper between quiet blinks", () => {
+  it("keeps the blink loop quiet until the companion requests an idle action", () => {
     vi.useFakeTimers();
     const onDone = vi.fn();
     render(<TealMimiSprite phase="idle" onDone={onDone} />);
-    const rows: number[] = [];
-    const moves: string[] = [];
-    for (let step = 0; step < 120; step++) {
-      const row = Number(sprite().dataset.row);
-      if (row !== rows[rows.length - 1]) rows.push(row);
-      if (row === 1 || row === 2) moves.push((sprite().firstElementChild as HTMLElement).style.transform);
+    for (let step = 0; step < 48; step++) {
+      expect(sprite().dataset.row).toBe("0");
+      expect(Number(sprite().dataset.frame)).toBe(step % 6);
       act(() => vi.advanceTimersToNextTimer());
     }
-    expect(rows).toEqual([0, 10, 9, 0, 8, 0, 10, 2, 10, 0, 9, 1, 9, 0]);
-    expect(new Set(moves).size).toBe(8);
     expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original gaze sweep, listening tilt and scamper as separate cuts", () => {
+    const view = render(<TealMimiFrame action="idle" time={0} />);
+    const rows: number[] = [];
+    const moves = new Set<string>();
+    for (const action of ["follow", "listen", "scamper"] as const) {
+      for (let step = 0; step <= TEAL_ACTIONS[action].duration * 25; step++) {
+        view.rerender(<TealMimiFrame action={action} time={step / 25} />);
+        const row = Number(sprite().dataset.row);
+        if (row !== rows[rows.length - 1]) rows.push(row);
+        if (row === 1 || row === 2) moves.add((sprite().firstElementChild as HTMLElement).style.transform);
+      }
+    }
+    expect(rows).toEqual([10, 9, 0, 8, 0, 10, 2, 10, 0, 9, 1, 9, 0]);
+    expect(moves.size).toBe(8);
   });
 
   it("curls up for a nap and resumes work immediately when a task starts", () => {
@@ -113,5 +127,53 @@ describe("Teal Mimi at rest", () => {
     expect(sprite().dataset.row).toBe("5");
     expect(sprite().dataset.frame).toBe("3");
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("Teal Mimi's expressions", () => {
+  it("includes the full library and shows distinct poses for every motion", () => {
+    expect(Object.keys(TEAL_ACTIONS).sort()).toEqual([...Object.keys(THREE_D_ACTIONS), "follow", "listen", "scamper"].sort());
+    const view = render(<TealMimiFrame action="idle" time={0} />);
+    for (const action of Object.keys(TEAL_ACTIONS) as TealAction[]) {
+      const poses = new Set<string>();
+      const duration = TEAL_ACTIONS[action].duration;
+      for (let frame = 0; frame <= 8; frame++) {
+        view.rerender(<TealMimiFrame action={action} time={duration * frame / 8} />);
+        const sprite = screen.getByTestId("companion-sprite");
+        expect(sprite.dataset.action).toBe(action);
+        expect(sprite.dataset.row).not.toBe("3");
+        const pose = sprite.firstElementChild!.outerHTML;
+        expect(pose).not.toMatch(/NaN|Infinity/);
+        poses.add(pose);
+      }
+      expect(poses.size, action).toBeGreaterThan(1);
+    }
+  });
+
+  it("keeps both eyelids closed through the dream and stays awake after the final cue", () => {
+    const at = (time: number) => tealPose({ action: "dream", progress: time / 6, sample: sampleScene("dream", time) });
+    for (const time of [2.19, 2.2, 3.2, 4.19, 4.2]) expect(at(time).blink).toBeCloseTo(1, 2);
+    for (const time of [5.79, 5.8, 5.99, 6]) expect(at(time).blink).toBe(0);
+    expect(at(5.99)).toEqual(at(0));
+  });
+
+  it("works the eyelids, tongue, hind paw and two jumps independently", () => {
+    const wink = tealPose({ action: "wink", progress: .5 });
+    expect(wink.wink).toBe(1);
+    expect(wink.blink).toBe(0);
+    expect(tealPose({ action: "groom", progress: .25 }).lick).toBe(-1);
+    expect(tealPose({ action: "groom", progress: .7 }).lick).toBe(1);
+    expect(tealPose({ action: "scratch", progress: .5 }).scratch).toBe(1);
+    expect([0, .28, .5, .72, 1].map(progress => tealPose({ action: "happyHop", progress }).lift)).toEqual([0, 1, 0, 1, 0]);
+  });
+
+  it("keeps the visitor and puppy on the same clock, including when seeking backward", () => {
+    const { rerender } = render(<TealMimiFrame action="bluebird" time={2} />);
+    const sprite = screen.getByTestId("companion-sprite");
+    expect(sprite.dataset.sheet).toBe("wink");
+    expect(sprite.querySelector("img")!.style.transform).toBe("translate(0px, -440px)");
+    rerender(<TealMimiFrame action="bluebird" time={.5} />);
+    expect(sprite.dataset.sheet).toBe("thinking");
+    expect(sprite.querySelector("img")!.style.transform).toBe("translate(0px, -110px)");
   });
 });

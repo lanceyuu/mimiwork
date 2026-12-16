@@ -42,6 +42,7 @@ test("the saved Mimi choice updates the floating pet in another window", async (
   await pet.emulateMedia({ reducedMotion: "no-preference" });
   await card.getByRole("radio", { name: "Teal Mimi" }).check();
   await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-style", "teal");
+  await expect(sprite).toHaveAttribute("data-action", "idle");
   await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-row", "0");
   const atlasSize = await pet.getByTestId("companion-sprite").locator(":scope > div").evaluate(async (element) => {
     const image = new Image();
@@ -55,6 +56,7 @@ test("the saved Mimi choice updates the floating pet in another window", async (
 
   pending = 1;
   await pet.reload();
+  await expect(sprite).toHaveAttribute("data-action", "alert");
   await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-row", "6");
   await expect(pet.getByTestId("companion-bubble")).toContainText("need your OK");
   await expect(pet.getByTestId("companion-zzz")).toHaveCount(0);
@@ -68,10 +70,10 @@ test("the saved Mimi choice updates the floating pet in another window", async (
   await pet.close();
 });
 
-test("the gallery loads the Classic visitors and 3D actions at their expected sizes", async ({ page }, testInfo) => {
+test("the gallery plays Classic, 3D and Teal actions and respects reduced motion", async ({ page }, testInfo) => {
   await page.goto("/#companion-gallery");
   for (const name of ["bluebird", "mapleLeaf", "duckling"]) {
-    const sprite = page.locator(`[data-scene="${name}"]`);
+    const sprite = page.locator(`[data-style="classic"][data-scene="${name}"]`);
     const visitor = sprite.locator("img");
     await expect(visitor).toHaveCSS("opacity", "1");
     await expect(visitor).toHaveCSS("pointer-events", "none");
@@ -90,8 +92,17 @@ test("the gallery loads the Classic visitors and 3D actions at their expected si
   const visitors = page.locator('[data-style="3d"] img[src*="mimi-pet/"]');
   await expect(visitors).toHaveCount(3);
   await expect(visitors.first()).toHaveCSS("opacity", "1");
+  const teal = page.locator('[data-style="teal"][data-action]');
+  await expect(teal).toHaveCount(36);
+  const tealDrawings = page.locator('[data-style="teal"][data-action]:not([data-row])');
+  await expect(tealDrawings).toHaveCount(27);
+  await expect(tealDrawings.locator("img")).toHaveCount(3);
+  await expect(page.locator('[data-style="teal"][data-action="dream"] svg').first()).toBeVisible();
+  for (const extra of ["follow", "listen", "scamper"]) {
+    await expect(page.locator(`[data-style="teal"][data-action="${extra}"]`)).toHaveAttribute("data-row", /^\d+$/);
+  }
   // Allow one full six-second replay when the first sheets take longer to decode.
-  const dream = page.locator('[data-action="dream"]');
+  const dream = page.locator('[data-style="3d"][data-action="dream"]');
   await expect(dream.locator('img[src*="sleep.webp"]')).toHaveCSS("opacity", "1", { timeout: 8500 });
   await expect(dream.locator('img[src*="awaken.webp"]')).toHaveCSS("opacity", "1", { timeout: 8500 });
   await page.screenshot({ path: testInfo.outputPath("mimi-gallery.png"), fullPage: true });
@@ -99,4 +110,6 @@ test("the gallery loads the Classic visitors and 3D actions at their expected si
   await expect(page.locator("[data-scene] img")).toHaveCount(0);
   await expect(visitors).toHaveCount(0);
   await expect(page.locator('[data-style="3d"][data-frame="0"]')).toHaveCount(33);
+  await expect(tealDrawings.locator("img")).toHaveCount(0);
+  await expect(page.locator('[data-style="teal"][data-action]:not([data-row])[data-frame="0"]')).toHaveCount(27);
 });

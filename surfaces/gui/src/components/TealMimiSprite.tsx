@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import atlas from "../assets/mimi-teal/spritesheet.webp";
 import { useReducedMotion } from "../useReducedMotion";
+import type { CompanionPhase as Phase } from "../companionStyle";
+import { MimiAtlas, useMimiClock } from "./MimiAtlas";
+import { sampleScene, SCENES, SceneDetails, type SceneName } from "./MimiScenes";
+import { TealPortrait } from "./TealPortrait";
+import { GESTURES, hold, type Gesture } from "./tealMotion";
 
-type Phase = "idle" | "sleep" | "wake" | "alert" | "nap";
 type Row = 0 | 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 const HEIGHT = 110;
 const WIDTH = HEIGHT * 192 / 208;
@@ -17,7 +21,6 @@ function strip(row: Row, durations: number[]) {
 }
 
 const blink = strip(0, [1480, 130, 100, 110, 150, 1420]);
-const quiet = [...blink, ...blink, ...blink, ...blink];
 
 // Follow an arc from lower left to overhead, then down to the right paw.
 const follow = [
@@ -43,7 +46,7 @@ const scamper = [
 ];
 
 const ANIMATIONS = {
-  idle: [...quiet, ...follow, ...quiet, ...listen, ...quiet, ...scamper],
+  idle: blink,
   // "sleep" is the companion's historical name for a task in progress.
   sleep: strip(7, [120, 120, 120, 120, 120, 220]),
   nap: [pose(5, 3, 1650, 0, 166), pose(5, 4, 2050, 0, 163)],
@@ -51,17 +54,134 @@ const ANIMATIONS = {
   alert: strip(6, [150, 150, 150, 150, 150, 260]),
 };
 
-type Props = { phase: Phase; onDone: () => void };
+// The quiet rise reverses the curl-up drawings, with pauses for a blink
+// before Mimi straightens her legs. The task-completion jump lives on row 4.
+const rise = [
+  pose(5, 3, 250, 0, 166), pose(5, 4, 240, 0, 163), pose(5, 5, 380, 0, 182),
+  pose(5, 6, 220), pose(8, 1, 260), pose(0, 2, 170), pose(0, 5, 360),
+];
 
-export function TealMimiSprite({ phase, onDone }: Props) {
-  const reduced = useReducedMotion();
-  // Completion still has a deadline in still mode. A preference change during
-  // the jump must neither restart that deadline nor report completion twice.
-  const playing = !reduced || phase === "wake";
-  return <Playback key={phase + playing} phase={phase} onDone={onDone} reduced={reduced} playing={playing} />;
+const cuts = {
+  idle: blink, follow, listen, scamper, rise,
+  nap: ANIMATIONS.nap, alert: ANIMATIONS.alert, working: ANIMATIONS.sleep, done: ANIMATIONS.wake,
+};
+type Cut = keyof typeof cuts;
+export type TealAction = Cut | Gesture | SceneName;
+const phaseAction: Record<Phase, Cut> = {
+  idle: "idle", sleep: "working", wake: "done", alert: "alert", nap: "nap",
+};
+
+function duration(action: TealAction) {
+  if (action in cuts) return cuts[action as Cut].reduce((sum, p) => sum + p.ms, 0) / 1000;
+  if (action in SCENES) return SCENES[action as SceneName].duration;
+  return GESTURES[action as Gesture];
+}
+export const TEAL_ACTIONS = Object.fromEntries(
+  (Object.keys({ ...cuts, ...GESTURES, ...SCENES }) as TealAction[]).map(action => [action, { duration: duration(action) }]),
+) as Record<TealAction, { duration: number }>;
+
+type FrameProps = { action: TealAction; time: number; size?: number };
+type Props = { phase?: Phase; action?: TealAction; onDone: () => void };
+const noop = () => {};
+
+/** A controlled view for the studio. The desktop supplies its own visible-time clock. */
+export function TealMimiFrame({ action, time, size }: FrameProps) {
+  return <Motion key={action} action={action} time={time} size={size} onDone={noop} />;
 }
 
-function Playback({ phase, onDone, reduced, playing }: Props & { reduced: boolean; playing: boolean }) {
+export function TealMimiSprite({ phase, action, onDone }: Props) {
+  const reduced = useReducedMotion();
+  if (action && (!phase || phase === "idle")) {
+    return <Motion key={action} action={action} phase={phase} reduced={reduced} onDone={onDone} />;
+  }
+  const current = phase ?? "idle";
+  // A preference change during the jump must neither restart the deadline
+  // nor report completion twice. Preserve the atlas's variable frame times.
+  const playing = !reduced || current === "wake";
+  return <Playback key={current + playing} phase={current} onDone={onDone} reduced={reduced} playing={playing} />;
+}
+
+function AtlasPose({ cell, size }: { cell: ReturnType<typeof pose>; size: number }) {
+  const { row, column, x, y } = cell;
+  const scale = size / HEIGHT;
+  const width = WIDTH * scale;
+  return (
+    <div style={{
+      width, height: size, flexShrink: 0,
+      transform: `translate(${x * scale}px, ${y * scale}px)`,
+      backgroundImage: `url(${atlas})`,
+      backgroundRepeat: "no-repeat",
+      backgroundSize: `${width * 8}px ${size * 11}px`,
+      backgroundPosition: `${-column * width}px ${-row * size}px`,
+    }} />
+  );
+}
+
+function sampleCut(action: Cut, time: number) {
+  const cells = cuts[action];
+  let remaining = 1000 * time;
+  return cells.find(cell => (remaining -= cell.ms) < 0) || cells[cells.length - 1];
+}
+
+type MotionProps = Partial<FrameProps> & Props & { action: TealAction; reduced?: boolean };
+function Motion({ action, time, phase, size = HEIGHT, reduced = false, onDone }: MotionProps) {
+  const scene = action in SCENES ? action as SceneName : undefined;
+  const visitor = !reduced && scene ? SCENES[scene].visitorSrc : undefined;
+  const [status, setStatus] = useState<"loading" | "ready" | "missing">("loading");
+  const { duration } = TEAL_ACTIONS[action];
+  const elapsed = useMimiClock({
+    duration, fps: 24, still: reduced, onDone,
+    loop: !phase && (action === "sleep" || action === "nap"),
+    loading: time !== undefined || (!!visitor && status === "loading"),
+  });
+  const raw = time ?? elapsed;
+  const seconds = Number.isFinite(raw) ? Math.min(duration, Math.max(0, raw)) : 0;
+  const cut = action in cuts ? sampleCut(action as Cut, seconds) : undefined;
+  const sample = scene ? sampleScene(scene, seconds) : undefined;
+  // The bird perches lower on Teal Mimi's ear than on Classic's cap.
+  // Guide the butterfly between the wider-set eyes as it approaches the nose.
+  const perch = action === "bluebird" ? hold(seconds, .7, 1.48, 3.79, 4.19) : 0;
+  if (sample && scene === "butterfly") {
+    const approach = hold(seconds, .89, 1.55, 2.25, 2.43);
+    sample.visitor.x += (50 - sample.visitor.x) * approach;
+    sample.visitor.y += 1.2 * hold(seconds, 1.36, 1.76, 4.46, 4.88);
+    sample.visitor.wing *= 1 - .52 * hold(seconds, 1.36, 1.6, 2, 2.26);
+  }
+  return (
+    <div
+      data-testid="companion-sprite"
+      data-style="teal"
+      data-phase={phase}
+      data-action={action}
+      data-row={cut?.row}
+      data-frame={cut?.column ?? Math.floor(seconds * 24)}
+      data-sheet={sample?.sheet ?? action}
+      style={{
+        width: size, height: size, display: "flex", justifyContent: "center",
+        position: "relative", overflowY: "clip", overflowX: cut ? "visible" : "clip",
+      }}
+    >
+      {cut ? <AtlasPose cell={cut} size={size} /> : (
+        <TealPortrait action={action as Gesture | SceneName} progress={seconds / duration} sample={sample} />
+      )}
+      {visitor && sample && status !== "missing" && (
+        <div style={{
+          position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none",
+          transform: perch ? `translate(${4.4 * perch}%, ${2.8 * perch}%)` : undefined,
+        }}>
+          <MimiAtlas
+            src={visitor} size={size} columns={12} rows={12}
+            frame={sample.visitor.frame} opacity={status === "ready" ? sample.visitor.opacity : 0}
+            onLoad={() => setStatus("ready")} onError={() => setStatus("missing")}
+          />
+        </div>
+      )}
+      {!reduced && scene && sample && !visitor && <SceneDetails name={scene} sample={sample} teal />}
+    </div>
+  );
+}
+
+function Playback({ phase, onDone, reduced, playing }: Props & { phase: Phase; reduced: boolean; playing: boolean }) {
   const [index, setIndex] = useState(0);
   const done = useRef(onDone);
   useEffect(() => { done.current = onDone; }, [onDone]);
@@ -109,25 +229,18 @@ function Playback({ phase, onDone, reduced, playing }: Props & { reduced: boolea
     };
   }, [animation, phase, playing]);
 
-  const { row, column, x, y } = animation[reduced ? 0 : index];
+  const cell = animation[reduced ? 0 : index];
   return (
     <div
       data-testid="companion-sprite"
       data-phase={phase}
       data-style="teal"
-      data-row={row}
-      data-frame={column}
+      data-action={phaseAction[phase]}
+      data-row={cell.row}
+      data-frame={cell.column}
       style={{ width: HEIGHT, height: HEIGHT, display: "flex", justifyContent: "center", overflowY: "clip" }}
     >
-      <div style={{
-        width: WIDTH,
-        height: HEIGHT,
-        transform: `translate(${x}px, ${y}px)`,
-        backgroundImage: `url(${atlas})`,
-        backgroundRepeat: "no-repeat",
-        backgroundSize: `${WIDTH * 8}px ${HEIGHT * 11}px`,
-        backgroundPosition: `${-column * WIDTH}px ${-row * HEIGHT}px`,
-      }} />
+      <AtlasPose cell={cell} size={HEIGHT} />
     </div>
   );
 }
