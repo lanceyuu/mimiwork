@@ -16,9 +16,21 @@ vi.mock("../api", () => ({
   },
 }));
 
-import { COMPANION_TIMING, IDLE_ACTIONS, MimiCompanion } from "./MimiCompanion";
+import { COMPANION_TIMING, IDLE_ACTIONS, THREE_D_IDLE_ACTIONS, MimiCompanion } from "./MimiCompanion";
 import { SCENES } from "./MimiScenes";
 import { COMPANION_STYLE_KEY, setCompanionStyle } from "../companionStyle";
+
+// Drive the animation clock independently of the companion's idle timers.
+function animationClock() {
+  let callback: FrameRequestCallback | undefined;
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { callback = fn; return 1; });
+  vi.stubGlobal("cancelAnimationFrame", () => { callback = undefined; });
+  return (time: number) => {
+    const fn = callback!;
+    callback = undefined;
+    act(() => fn(time));
+  };
+}
 
 describe("MimiCompanion", () => {
   beforeEach(() => {
@@ -132,6 +144,50 @@ describe("MimiCompanion", () => {
     for (const mood of ["bored", "angry", "sad", "dream", "puzzled"]) {
       expect(SCENES).toHaveProperty(mood);
       expect(IDLE_ACTIONS).not.toContain(mood);
+      expect(THREE_D_IDLE_ACTIONS).not.toContain(mood);
+    }
+  });
+
+  it("plays 3D visits on the idle timer and cancels them for approvals or style changes", async () => {
+    expect(THREE_D_IDLE_ACTIONS).toEqual(expect.arrayContaining(["scratch", "tongue", "starlight", "delight"]));
+    setCompanionStyle("3d");
+    getActivity.mockResolvedValue({ busy: false, running_sessions: 0, running_automations: 0 });
+    const saved = { ...COMPANION_TIMING };
+    Object.assign(COMPANION_TIMING, { idleActionMin: 100, idleActionMax: 100 });
+    vi.useFakeTimers();
+    const tick = animationClock();
+    try {
+      render(<MimiCompanion />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      const sprite = () => screen.getByTestId("companion-sprite");
+      expect(sprite().dataset.action).toBe("bluebird");
+      sprite().querySelectorAll("img").forEach((img) => fireEvent.load(img));
+      tick(0);
+      tick(2400);
+      expect(sprite().dataset.sheet).toBe("wink");
+      act(() => activityHandler?.({ type: "activity", data: { busy: true, pending_input: 1 } }));
+      expect(sprite().dataset.action).toBe("alert");
+      expect(sprite().querySelectorAll("img")).toHaveLength(1);
+      act(() => vi.advanceTimersByTime(5000));
+      expect(sprite().dataset.action).toBe("alert");
+      act(() => activityHandler?.({ type: "activity", data: { busy: true } }));
+      expect(sprite().dataset.action).toBe("working");
+      act(() => activityHandler?.({ type: "activity", data: { busy: false } }));
+      expect(sprite().dataset.action).toBe("done");
+      fireEvent.load(sprite().querySelector("img")!);
+      tick(7500);
+      tick(9600);
+      expect(sprite().dataset.action).toBe("idle");
+      act(() => vi.advanceTimersByTime(100));
+      expect(sprite().dataset.action).toBe("wink");
+      act(() => setCompanionStyle("classic"));
+      expect(sprite().dataset.sheet).toBe("idle");
+      act(() => setCompanionStyle("3d"));
+      expect(sprite().dataset.action).toBe("idle");
+    } finally {
+      Object.assign(COMPANION_TIMING, saved);
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
     }
   });
 
@@ -196,10 +252,33 @@ describe("MimiCompanion", () => {
       expect(sprite().sheet).toBe("idle");
     });
 
-    it.each(["teal", "3d"] as const)("returns %s straight to idle", async (style) => {
-      setCompanionStyle(style);
+    it("returns teal straight to idle", async () => {
+      setCompanionStyle("teal");
       await hoverAfterNap();
-      expect(sprite().style).toBe(style);
+      expect(sprite().style).toBe("teal");
+    });
+
+    it("rises gently in 3D and leaves the celebration for finished work", async () => {
+      const tick = animationClock();
+      setCompanionStyle("3d");
+      await hoverAfterNap();
+      expect(sprite().action).toBe("rise");
+      const img = screen.getByTestId("companion-sprite").querySelector("img")!;
+      expect(img.src).toContain("/rise.webp");
+      fireEvent.load(img);
+      tick(0);
+      tick(2100);
+      expect(sprite().action).toBe("idle");
+      expect(screen.queryByTestId("companion-bubble")).toBeNull();
+    });
+
+    it("skips 3D rise and idle actions under reduced motion", async () => {
+      setCompanionStyle("3d");
+      vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+      await hoverAfterNap();
+      expect(sprite().action).toBe("idle");
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPANION_TIMING.idleActionMax); });
+      expect(sprite().action).toBe("idle");
     });
 
     it.each([[0, "sleep", "thinking"], [1, "alert", "happy"]] as const)(

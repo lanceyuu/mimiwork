@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SHEETS, SIZE } from "../mimiSheets";
-import { Mimi3DSprite } from "./Mimi3DSprite";
+import { Mimi3DFrame, Mimi3DSprite, sample3DAction, THREE_D_ACTIONS, type ThreeDAction } from "./Mimi3DSprite";
 import { MimiScene, SCENES, sampleScene, type SceneName } from "./MimiScenes";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -24,6 +24,110 @@ function sceneClock() {
 describe("3D Mimi", () => {
   const sprite = () => screen.getByTestId("companion-sprite");
   const image = () => sprite().querySelector("img")!;
+
+  it("covers all Classic actions and keeps every sampled cell inside its 3D atlas", () => {
+    const cells = {
+      idle: 64, working: 48, alert: 32, nap: 48, done: 32, rise: 32,
+      thinking: 64, wink: 32, tired: 32, happy: 32, love: 32, tongue: 32, groom: 64,
+      yawn: 64, sniff: 48, happyHop: 64, scratch: 32, sleep: 16, wake: 24,
+      angry: 48, sad: 48, puzzled: 48,
+    };
+    const names = Object.keys(THREE_D_ACTIONS) as ThreeDAction[];
+    expect(names.sort()).toEqual(Object.keys({ ...cells, ...SCENES }).sort());
+    expect(names).toHaveLength(33);
+    for (const name of names) {
+      const { duration, sheets } = THREE_D_ACTIONS[name];
+      const seen = new Set<string>();
+      for (let i = 0; i <= duration * 48; i++) {
+        const { sheet, frame } = sample3DAction(name, i / 48);
+        if (frame > 0) seen.add(sheet);
+        expect(Number.isInteger(frame) && frame >= 0 && frame < cells[sheet]).toBe(true);
+      }
+      expect([...seen]).toEqual(sheets);
+      expect(sample3DAction(name, Number.NaN).frame).toBe(0);
+    }
+  });
+
+  it("keeps the eyes closed from yawn 50 through two breaths and opens them before resting", () => {
+    for (const [time, sheet, frame] of [
+      [2.19, "yawn", 50], [2.2, "sleep", 0], [2.7, "sleep", 8], [3.7, "sleep", 8],
+      [4.2, "wake", 0], [5.79, "wake", 23], [5.8, "yawn", 0],
+    ] as const) {
+      expect(sample3DAction("dream", time)).toMatchObject({ sheet, frame });
+    }
+  });
+
+  it.each([["rise", "nap"], ["wake", "sleep"]] as const)(
+    "holds the previous sleeping pose until the %s animation decodes", (action, previous) => {
+      render(<Mimi3DFrame action={action} time={0} />);
+      expect(sprite().style.backgroundImage).toContain(`/${previous}.webp`);
+      fireEvent.load(image());
+      expect(sprite().style.backgroundImage).toBe("");
+      expect(image().style.opacity).toBe("1");
+    },
+  );
+
+  it("loops upright sleep without a pause between breaths", () => {
+    const { tick } = sceneClock();
+    const onDone = vi.fn();
+    render(<Mimi3DSprite action="sleep" onDone={onDone} />);
+    fireEvent.load(image());
+    tick(0);
+    tick(999);
+    expect(sprite().dataset.frame).toBe("15");
+    tick(1000);
+    expect(sprite().dataset.frame).toBe("0");
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("seeks across visitor cues at studio size without a second clock or a body transform", () => {
+    const { pending } = sceneClock();
+    const view = render(<Mimi3DFrame action="bluebird" size={192} time={2.25} />);
+    const layers = [...sprite().querySelectorAll("img")];
+    expect(layers).toHaveLength(4);
+    layers.forEach((layer) => fireEvent.load(layer));
+    expect(sprite().style.width).toBe("192px");
+    expect(sprite().style.transform).toBe("");
+    expect(layers[1].src).toContain("/wink.webp");
+    expect(layers.map((layer) => layer.style.opacity)).toEqual(["0", "1", "0", "1"]);
+    expect(layers[3].style.transform).toBe("translate(-1152px, -768px)");
+    view.rerender(<Mimi3DFrame action="bluebird" size={192} time={4.5} />);
+    expect(layers.map((layer) => layer.style.opacity)).toEqual(["0", "0", "1", "1"]);
+    view.rerender(<Mimi3DFrame action="bluebird" size={192} time={0} />);
+    expect(layers.map((layer) => layer.style.opacity)).toEqual(["1", "0", "0", "0"]);
+    expect(pending()).toBe(false);
+  });
+
+  it.each(["angry", "sad", "puzzled", "starlight", "ball", "paperPlane"] as const)(
+    "pairs %s with 3D body movement and vector details", (action) => {
+      render(<Mimi3DFrame action={action} time={2.5} />);
+      const layers = [...sprite().querySelectorAll("img")];
+      layers.forEach((layer) => fireEvent.load(layer));
+      const sheet = sample3DAction(action, 2.5).sheet;
+      if (["angry", "sad", "puzzled"].includes(action)) expect(sheet).toBe(action);
+      expect(layers.find((layer) => layer.style.opacity === "1")?.src).toContain(`/mimi-3d/${sheet}.webp`);
+      expect(sprite().querySelector("svg path")).toBeTruthy();
+      expect(sprite().style.transform).toBe("");
+    },
+  );
+
+  it("waits for the entire visit, continues after a missing visitor and finishes once", () => {
+    const { tick, pending } = sceneClock();
+    const onDone = vi.fn();
+    render(<Mimi3DSprite phase="idle" action="duckling" onDone={onDone} />);
+    const [happy, hop, guest] = sprite().querySelectorAll("img");
+    fireEvent.load(happy);
+    fireEvent.error(guest);
+    expect(pending()).toBe(false);
+    fireEvent.load(hop);
+    tick(0);
+    tick(2750);
+    expect(sprite().dataset.sheet).toBe("happyHop");
+    expect(hop.style.opacity).toBe("1");
+    tick(6000);
+    expect(onDone).toHaveBeenCalledOnce();
+    expect(pending()).toBe(false);
+  });
 
   it("keeps the preview visible until the webview can draw the decoded sheet", async () => {
     const { pending } = sceneClock();

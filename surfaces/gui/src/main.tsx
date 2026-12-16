@@ -2,7 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import { MimiCompanion } from "./components/MimiCompanion";
-import { MimiGallery } from "./components/MimiScenes";
+import { MimiGallery } from "./components/MimiGallery";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { applyLook, initTextSizeKeys, initTheme } from "./theme";
 import { platformOS } from "./tauri";

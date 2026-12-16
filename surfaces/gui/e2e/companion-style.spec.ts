@@ -68,7 +68,7 @@ test("the saved Mimi choice updates the floating pet in another window", async (
   await pet.close();
 });
 
-test("the gallery loads the Classic visitors and 3D poses at their expected sizes", async ({ page }, testInfo) => {
+test("the gallery loads the Classic visitors and 3D actions at their expected sizes", async ({ page }, testInfo) => {
   await page.goto("/#companion-gallery");
   for (const name of ["bluebird", "mapleLeaf", "duckling"]) {
     const sprite = page.locator(`[data-scene="${name}"]`);
@@ -85,7 +85,18 @@ test("the gallery loads the Classic visitors and 3D poses at their expected size
     const dimensions = await sheet.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]);
     expect(dimensions).toEqual([1536, 192 * rows]);
   }
-  await page.screenshot({ path: testInfo.outputPath("mimi-gallery.png") });
+  const actions = page.locator('[data-style="3d"][data-action]');
+  await expect(actions).toHaveCount(33);
+  const visitors = page.locator('[data-style="3d"] img[src*="mimi-pet/"]');
+  await expect(visitors).toHaveCount(3);
+  await expect(visitors.first()).toHaveCSS("opacity", "1");
+  // Allow one full six-second replay when the first sheets take longer to decode.
+  const dream = page.locator('[data-action="dream"]');
+  await expect(dream.locator('img[src*="sleep.webp"]')).toHaveCSS("opacity", "1", { timeout: 8500 });
+  await expect(dream.locator('img[src*="awaken.webp"]')).toHaveCSS("opacity", "1", { timeout: 8500 });
+  await page.screenshot({ path: testInfo.outputPath("mimi-gallery.png"), fullPage: true });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(page.locator("[data-scene] img")).toHaveCount(0);
+  await expect(visitors).toHaveCount(0);
+  await expect(page.locator('[data-style="3d"][data-frame="0"]')).toHaveCount(33);
 });

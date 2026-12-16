@@ -1,14 +1,15 @@
 # 3D Mimi
 
 Select **3D Mimi** in Settings under **Mimi style**. Classic remains the default.
-The floating desktop companion renders one transparent sheet at a time. Blender
-is only needed when changing the model or the animation.
+3D Mimi has the 28 Classic actions and five additional work and rest actions.
+The desktop app combines transparent character renders with the same timed
+visitors and mood details as Classic. It runs without Blender.
 
 ## Editable scene
 
 From the repository root, render to a fresh directory with Blender 5, then pack
-the frames with FFmpeg and cwebp. The second command replaces the five WebP
-files and the settings preview in this directory.
+the frames with FFmpeg, cwebp and Python 3 with Pillow. The second command
+validates and replaces 22 WebP sheets and the settings preview in this directory.
 
 ```sh
 out="$(mktemp -d)"
@@ -23,9 +24,12 @@ see the lit coat, brown eyes and black tassel. The eyes follow the proportions
 of the Classic portrait. `EYE_SCALE` keeps the openings in the coat aligned
 with the eyes and lashes. Cream fur around the wider, relaxed mouth keeps it
 visible at 110 px. Hair curves follow the head, ears, muzzle, chest and legs.
-The rig also controls the eyelids, paws,
-tail, tassel and book. The timeline markers identify the actions. To inspect a
-few frames, append `--test 1 80 113 160 205` to the Blender command.
+The rig controls the eyelids, pupils, jaw, tongue, paws, tail, tassel and book. The timeline markers identify the actions. To inspect a
+few frames, append `--test 1 304 400 544 700` to the Blender command.
+For a partial render, append `--actions wink yawn` and pass the same names
+after `"$out"` in the pack command. The Blender file always includes every
+action. Run `python3 scripts/check_mimi_3d.py` to check the packed sheets,
+or add `--frames "$out/frames"` to check alpha against a full render.
 
 Cycles lights the fur from above and to the right, with a cooler fill and
 a rim light. A soft cast shadow and four paw shadows share the transparent
@@ -41,16 +45,50 @@ as Mimi lifts off. Check the lit render on light and dark backgrounds.
 | 113–144 | alert | Tilts her head and perks up her ears |
 | 145–192 | nap | Rests her head above her paws and breathes slowly |
 | 193–224 | wake | Crouches, jumps and settles back to idle |
+| 225–288 | thinking | Follows movement overhead |
+| 289–320 | wink | Closes one eye and tips her head |
+| 321–352 | tired | Blinks heavily and nods off |
+| 353–384 | happy | Pants and wags her tail |
+| 385–416 | love | Leans into a heart with her eyes closed |
+| 417–448 | tongue | Sticks out her tongue |
+| 449–512 | groom | Licks both sides of her nose |
+| 513–576 | yawn | Opens her mouth wide and lowers her head |
+| 577–624 | sniff | Sniffs twice with an ear flick |
+| 625–688 | happyHop | Crouches, hops twice and lands |
+| 689–720 | scratch | Rubs her ear with a hind paw |
+| 721–736 | sleep | Breathes with her eyes closed while sitting up |
+| 737–760 | awaken | Wakes from upright sleep |
+| 761–792 | rise | Lifts her head and stands up after a nap |
+| 793–840 | angry | Tenses her ears and huffs |
+| 841–888 | sad | Looks down and lowers her ears and tail |
+| 889–936 | puzzled | Tilts her head both ways and squints |
 
 ## Playback
 
-The camera, scale and floor stay fixed across all five actions. Each sheet
-contains eight columns of 192 px cells. The player runs at 16 fps. The internal
-`sleep` phase selects `working`. The `wake` action plays once. The remaining
-actions loop for as long as their phase is active. The first idle frame also
-serves as the settings thumbnail and loading fallback. A hidden window pauses
-the clock. Reduced motion keeps a single pose and preserves completion timing.
+Each sheet contains eight columns of 192 px cells at 16 fps. The camera and
+floor stay fixed, including during jumps. The 14 scenes in `MimiScenes.tsx`
+combine timed gestures, visitors and mood effects. Angry, Sad and Puzzled each
+use a dedicated render within their scene, giving 33 distinct choices in
+`Mimi3DSprite.tsx`. The simultaneous 24 fps visitor sheets live in
+`../mimi-pet/`. Their source is in the QualiTaTi v5 repository under
+`frontend/scripts/mimi-pet/`.
 
-Use the local GUI's `#companion-gallery` to inspect all five actions together.
-The Classic visitors use separate 24 fps sheets in `../mimi-pet/`. Their source
-is in the QualiTaTi v5 repository under `frontend/scripts/mimi-pet/`.
+The desktop phase `sleep` means a task is running and uses the reading loop.
+Phase `wake` means completion and plays the jump once (action `done`, sheet
+`wake.webp`). The sleep gesture uses `sleep.webp` and wakes with action `wake`
+(sheet `awaken.webp`). Leaving an inactivity nap plays `rise` quietly.
+Hidden windows pause playback. Reduced motion keeps a single pose.
+
+## Reviewing the animations
+
+Open `#companion-gallery` in the local GUI for the Classic and 3D loops.
+To preview one action or play a sequence offline, run these commands from
+the repository root with the GUI development dependencies installed.
+
+```sh
+node scripts/mimi-studio/build.cjs "$out/MimiWork.html"
+node scripts/mimi-studio/check.cjs "$out/MimiWork.html"
+```
+
+The preview includes 3D and Teal. Put the web studio's `Classic.html` beside
+it to enable the link to Classic Mimi.

@@ -1,0 +1,117 @@
+@font-face {
+  font-family: "Public Sans";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./public-sans-latin-wght-normal.woff2") format("woff2");
+}
+* { box-sizing: border-box }
+body { margin: 0; background: #fafafa; color: #141d1b; font-family: "Public Sans", system-ui, sans-serif }
+button, a, input { color: inherit; font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent }
+button, a {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; color: #22564f;
+  min-height: 40px; padding: 0 14px; background: transparent; border: 0; border-radius: 9px;
+  font-size: 14px; text-decoration: none;
+}
+button:disabled, input:disabled { opacity: .48; cursor: default }
+button:not(:disabled):hover, a:hover { background: #e5f1ee }
+:focus-visible { outline: 3px solid #0d9488; outline-offset: 2px }
+button svg, a svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round }
+.primary { border-radius: 24px; background: #0b7c72; color: white; padding-inline: 18px; font-weight: 500 }
+.primary:not(:disabled):hover { background: #08695f }
+.outline { color: #08695f; font-weight: 500; background: white; border: 1px solid #bddbd6 }
+main { max-width: 1152px; margin: auto; padding: 32px 40px 36px }
+header, nav, .transport, .options, .sizes, .caption, .scene, .seek, .groups, .actions, .mix-head, .tools {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+header, .options, .mix-head { flex-wrap: wrap }
+header { margin-bottom: 24px }
+h1 { margin: 0; font-size: clamp(36px, 5vw, 48px); font-weight: 300; line-height: 1.15; letter-spacing: -.04em }
+h2 { font-size: 22px; font-weight: 500; margin: 0; letter-spacing: -.02em }
+h2 span { color: #586762; font-size: 17px; font-variant-numeric: tabular-nums }
+nav, .sizes, .groups { background: white; border: 1px solid #dfe6e4; border-radius: 12px; padding: 4px; gap: 2px }
+nav a, nav button, .groups button, .sizes button { color: #42534f }
+nav a svg { width: 13px; height: 13px }
+button[aria-pressed=true]:not(.scene) { color: #07695e; background: #e5f5f2; font-weight: 500 }
+.workspace { display: grid; grid-template-columns: minmax(0, 1.13fr) minmax(0, 1fr); gap: 36px; align-items: start }
+.stage {
+  display: grid; grid-template-rows: auto 1fr auto auto; min-height: 422px;
+  background: #e9f6f4; border-radius: 18px; padding: 21px 24px; color: #20554e; overflow: hidden;
+}
+.caption { font-size: 14px; color: #41655f; font-variant-numeric: tabular-nums }
+.caption strong { font-size: 18px; font-weight: 500; color: #20554e }
+.artwork { display: grid; place-items: center; min-width: 0; min-height: 240px; pointer-events: none }
+.seek, .scene span { font-variant-numeric: tabular-nums; font-size: 13px }
+.seek { padding: 4px 0 8px }
+.seek span { min-width: 90px; text-align: end }
+input { accent-color: #0b7c72; margin: 0 }
+#progress {
+  appearance: none; flex: 1; min-width: 0; height: 28px;
+  background: linear-gradient(to right,#0b7c72 var(--seen),#bfddd8 var(--seen)) no-repeat center / 100% 5px;
+}
+#progress::-webkit-slider-thumb { appearance: none; background: #0b7c72; width: 15px; height: 15px; border-radius: 50% }
+#progress::-moz-range-thumb { background: #0b7c72; width: 15px; height: 15px; border: 0; border-radius: 50% }
+.transport { gap: 4px; justify-content: flex-start }
+.transport button { font-weight: 500; border-radius: 24px }
+.transport label { margin-left: auto }
+#playback { min-width: 108px }
+#playback svg { stroke-width: 2.5 }
+.options { margin-top: 16px; color: #42534f }
+.sizes button { min-height: 36px; font-size: 13px }
+label { display: flex; align-items: center; gap: 7px; min-height: 36px; cursor: pointer; font-size: 13px }
+input[type=checkbox] { width: 16px; height: 16px }
+.groups { flex-wrap: wrap }
+.groups button { padding: 0 9px; flex: 1 1 auto; min-height: 38px }
+aside h2 { font-size: 18px; padding: 12px 14px }
+.list { display: grid; gap: 3px; margin-block: 10px }
+.choice { display: grid; grid-template-columns: minmax(0, 1fr) 44px; align-items: center; gap: 5px }
+.scene {
+  width: 100%; padding-inline: 14px; min-height: 44px; border: 1px solid transparent;
+  text-align: start; color: #141d1b; font-size: 16px;
+}
+.scene[aria-pressed=true] { border-color: #aed9d3; background: white; color: #09675e; font-weight: 500 }
+.scene span { color: #536662 }
+.add { font-size: 23px; line-height: 1; min-height: 42px; color: #09675e; font-weight: 300 }
+.actions { padding-top: 8px; border-top: 1px solid #dde4e3 }
+.mix { margin-top: 24px }
+.mix p { color: #536662; font-size: 14px; line-height: 1.55; margin: 4px 0 0 }
+.tools { gap: 3px }
+.queue {
+  position: relative; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,285px),1fr));
+  gap: 4px 20px; padding: 4px; max-height: 220px; overflow-y: auto; margin: 10px -4px 0; list-style: none;
+}
+.queue li { display: flex; gap: 2px; align-items: center; min-width: 0; border-radius: 8px; padding: 0 4px 0 8px }
+.queue li[aria-current=step] { background: #e9f6f4; color: #09675e }
+.queue span { color: #536662; min-width: 22px; font-size: 13px; font-variant-numeric: tabular-nums }
+.queue button { padding: 8px; min-width: 34px; font-size: 18px }
+.queue .cue { flex: 1; font-size: 14px; color: inherit; justify-content: flex-start; text-align: start; overflow-wrap: anywhere }
+
+@media (max-width: 960px) {
+  main { padding: 24px 20px }
+  .workspace { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 18px }
+  .stage { padding: 18px }
+  .groups button { padding-inline: 6px; font-size: 13px }
+  .sizes button { padding-inline: 10px }
+}
+@media (max-width: 760px) {
+  main { padding: 20px 14px }
+  header { margin-bottom: 18px; gap: 16px }
+  nav { width: 100% }
+  nav button, nav a { padding-inline: 7px; flex: 1 0 auto; gap: 4px; font-size: 13px }
+  .workspace { grid-template-columns: 1fr; gap: 18px }
+  .stage { min-height: 360px; padding: 14px }
+  .options { gap: 8px; margin-top: 12px }
+  .scene { font-size: 15px }
+  .mix-head { gap: 6px }
+  .tools button { padding-inline: 9px }
+}
+@media (max-width: 395px) {
+  main { padding: 16px 12px }
+  nav button, nav a { font-size: 12px; padding-inline: 5px }
+  .groups button { padding-inline: 5px; font-size: 12px }
+  label, .sizes button, .caption { font-size: 12px }
+  .caption strong { font-size: 16px }
+  .sizes button, .transport button { padding-inline: 7px }
+  .transport { gap: 0 }
+  #playback { min-width: 84px }
+  .transport label { gap: 4px }
+}

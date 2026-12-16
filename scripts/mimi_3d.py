@@ -1,7 +1,7 @@
 """Mimi, an articulated desktop companion. Run from Blender 5 in background mode.
 
 One self-contained file builds the character, materials, lights, camera and the
-five actions. Every action is baked on the same timeline for editing in Blender.
+animation library. Every action is baked on the same timeline for editing in Blender.
 """
 
 import argparse
@@ -14,7 +14,30 @@ from random import Random
 import bpy
 from mathutils import Vector
 
-MOTIONS = {"idle": 64, "working": 48, "alert": 32, "nap": 48, "wake": 32}
+MOTIONS = {
+    "idle": 64,
+    "working": 48,
+    "alert": 32,
+    "nap": 48,
+    "wake": 32,
+    "thinking": 64,
+    "wink": 32,
+    "tired": 32,
+    "happy": 32,
+    "love": 32,
+    "tongue": 32,
+    "groom": 64,
+    "yawn": 64,
+    "sniff": 48,
+    "happyHop": 64,
+    "scratch": 32,
+    "sleep": 16,
+    "awaken": 24,
+    "rise": 32,
+    "angry": 48,
+    "sad": 48,
+    "puzzled": 48,
+}
 TAU = 2 * pi
 FPS = 16
 # Keep the eyes, eyelids and opening in the coat aligned as the face is edited.
@@ -1076,6 +1099,175 @@ def pulse(x, a, b, c):
     return ease(x, a, b) * (1 - ease(x, b, c))
 
 
+def hold(u, start, full, release, end):
+    return ease(u, start, full) * (1 - ease(u, release, end))
+
+
+def heart_charm():
+    """A rounded, bevelled heart for the love gesture."""
+    curve = bpy.data.curves.new("Heart", "CURVE")
+    curve.dimensions = "2D"
+    curve.fill_mode = "BOTH"
+    curve.bevel_depth, curve.bevel_resolution, curve.extrude = 0.62, 4, 0.43
+    spline = curve.splines.new("BEZIER")
+    points = [(0, 3.2), (-3.29, 5), (-6.14, 1.39), (0, -5.44), (6.14, 1.39), (3.29, 5)]
+    spline.bezier_points.add(len(points) - 1)
+    for i, (x, y) in enumerate(points):
+        b = spline.bezier_points[i]
+        b.co = (x, y, 0)
+        b.handle_left_type = b.handle_right_type = "VECTOR" if i in (0, 3) else "AUTO"
+    spline.use_cyclic_u = True
+    curve.materials.append(material("Rose", "ED5879", 0.32))
+    return node("Affection", data=curve)
+
+
+def scratch_leg(foot):
+    # The left hind leg usually hides behind the haunch. Reveal the tapered
+    # coat, toes and ankle as she lifts the paw into the fur below her ear.
+    hock = node("Hock", foot.parent)
+    foot_details = node("Hind toes", foot)
+    oval("Raised leg", hock, (0, 0, 0), (4.72, 4.65, 16.9), ear_fur, taper=-0.16)
+    for i in (-1, 0, 1):
+        oval(
+            "Small toe",
+            foot_details,
+            (i * 3.19, 7.61 - 0.96 * abs(i), 0.36),
+            (2.91, 3.55, 2.92),
+            fur,
+        )
+    # Use the same strand material as the leg feathers on the front paws.
+    tuft_rng = Random(107)
+    for parent, dims in ((hock, (4.72, 4.65, 16.9)), (foot_details, (6.92, 10.45, 4.27))):
+        locks = []
+        for _ in range(1080):
+            a = tuft_rng.uniform(0, TAU)
+            start = tuft_rng.uniform(-0.49, 1)
+            length = tuft_rng.uniform(0.35, 0.84)
+            points = []
+            for j in range(6):
+                f = j / 5
+                q = start - length * f
+                radius = (1 + 0.08 * sin(pi * f)) * max(0.05, 1 - max(-0.95, q) ** 2) ** 0.5
+                if parent is hock:
+                    radius *= 1 - 0.16 * q
+                theta = a + 0.105 * f
+                points.append(
+                    (dims[0] * radius * cos(theta), dims[1] * radius * sin(theta), dims[2] * q)
+                )
+            locks.append((points, tuft_rng.uniform(0.063, 0.111)))
+        fibers("Soft socks", parent, cotton, locks)
+    return hock, foot_details
+
+
+class ExpressionRig:
+    def __init__(self, head, eyes):
+        # The pupils can look up without moving the perch under the bluebird.
+        self.pupils = [
+            next(child for child in eye.children if child.name.startswith("Pupil")) for eye in eyes
+        ]
+        self.cheeks = [child for child in head.children if child.name.startswith("Beard")]
+        self.nose = bpy.data.objects["Nose"]
+        self.lower_lip = bpy.data.objects["Lower lip"]
+        self.cavity = oval(
+            "Mouth",
+            head,
+            (0, -24, -4.1),
+            (1, 0.42, 1),
+            material("Mouth interior", "351B22", 0.86),
+            taper=0.28,
+        )
+        # A gentle curve at the corners keeps the open mouth expressive
+        # while the original neutral lips remain in place when it closes.
+        for point in self.cavity.data.vertices:
+            point.co.z += 0.32 * point.co.x**2
+        self.tongue = node("Tongue base", head)
+        pink = material("Petal pink", "FA8296", 0.40, glow=0.10)
+        oval("Tongue", self.tongue, (0, 0, -3.1), (2.34, 0.91, 3.83), pink, taper=-0.08)
+        line(
+            "Tongue groove",
+            self.tongue,
+            [(0, -0.75, -1.32), (0, -0.91, -3.2), (0, -0.84, -4.5)],
+            0.092,
+            material("Rose crease", "B64561", 0.56),
+        )
+        self.heart = heart_charm()
+        # The left hind paw reaches the ear from behind the haunch.
+        self.foot = bpy.data.objects["Hind paw"]
+        self.hock, self.toes = scratch_leg(self.foot)
+
+
+def animate_expression(rig, frame, look_x, look_z, jaw, pant, lick, heart, sniff, scratch, rub, u):
+    for pupil, side in zip(rig.pupils, (-1, 1)):
+        pose(pupil, frame, (-0.16 * side + look_x, -0.79, 0.15 + look_z))
+    pose(
+        rig.nose,
+        frame,
+        (0, -23.95 - sniff * 0.5, 0.13 + sniff * 0.56),
+        scale=(1 + 0.12 * sniff, 1 + sniff * 0.08, 1 + sniff * 0.06),
+    )
+    for cheek in rig.cheeks:
+        pose(cheek, frame, (0, 0.4 * jaw, -2.5 * jaw))
+    pose(rig.lower_lip, frame, (0, -23.66 - 0.46 * jaw, -4.31 - 8.53 * jaw))
+    # The upper lip remains attached to the nose as the lower jaw opens.
+    pose(
+        rig.cavity,
+        frame,
+        (0, -24.86, -4.07 - 4.09 * jaw),
+        scale=(0.001 + 4.76 * ease(jaw, 0, 0.41), 1, 0.001 + 4.18 * jaw),
+    )
+    if lick:
+        amount = abs(lick)
+        pose(
+            rig.tongue,
+            frame,
+            (0.53 * lick, -25.49 - 2.31 * amount, -4.73),
+            (0, -(1 if lick > 0 else -1) * (1.42 + 1.39 * amount), 0),
+            (0.82 * amount, amount, 1.06 * amount),
+        )
+    else:
+        size = max(0.001, ease(pant, 0, 0.27))
+        pose(
+            rig.tongue,
+            frame,
+            (0, -25.42, -4.33 - 3.64 * jaw),
+            (0, 0.073 * sin(4 * pi * u) * pant, 0),
+            (size, size, max(0.001, pant)),
+        )
+    pose(
+        rig.heart,
+        frame,
+        (-33.5 + 2.51 * sin(TAU * u), -18, 45 + 24 * u),
+        (pi / 2, -0.20, 0.31 * sin(TAU * u)),
+        (max(0.001, heart),) * 3,
+    )
+    # Anchor the ankle to the haunch. Aim the lower leg towards the paw as
+    # the dog rubs her ear. The inactive hock folds inside the body.
+    foot = Vector(
+        (
+            -20.52 - scratch * (5.85 - 1.88 * rub),
+            1.33 - 11.6 * scratch,
+            6.99 + scratch * (31.4 + 4.45 * rub),
+        )
+    )
+    ankle = Vector((-19.9 - scratch * 5.84, 3.8, 8.15 + 3.86 * scratch))
+    leg = foot - ankle
+    pose(
+        rig.foot,
+        frame,
+        foot,
+        (scratch * (1.15 + 0.14 * rub), radians(16) + scratch * 0.14, 0),
+        (1 - 0.14 * scratch, 1 - 0.11 * scratch, 1),
+    )
+    pose(rig.toes, frame, scale=(max(0.001, scratch),) * 3)
+    pose(
+        rig.hock,
+        frame,
+        (ankle + foot) * 0.5,
+        leg.to_track_quat("Z", "Y").to_euler(),
+        (max(0.001, scratch), max(0.001, scratch), max(0.001, leg.length * 0.040 * scratch)),
+    )
+
+
 def animate(scene):
     root = node("Mimi")
 
@@ -1085,18 +1277,23 @@ def animate(scene):
     body, paws, tail = body_rig(root)
     book, turn = reading()
     shadows = shadow_rig()
+    expression = ExpressionRig(head, eyes)
     start = 1
     for action, count in MOTIONS.items():
         scene.timeline_markers.new(action, frame=start)
         for index in range(count):
             frame = start + index
-            u = index / (count if action != "wake" else count - 1)
+            u = index / (
+                count if action in ("idle", "working", "alert", "nap", "sleep") else count - 1
+            )
             t = u * TAU
             breath = sin(t)
             roll, nod, gaze = 0, 0, 0
             lift = crouch = ear_flick = wag = 0
             eyes_closed = 0
             swing, droop, tail_drop = 0, 0, 0
+            look_x = look_z = wink = 0
+            jaw = pant = lick = heart = sniff = scratch = rub = 0
             if action == "idle":
                 look = pulse(u, 0.14, 0.30, 0.59)
                 back = pulse(u, 0.53, 0.70, 0.91)
@@ -1136,6 +1333,159 @@ def animate(scene):
                 swing = 0.19 * sin(t * 2) * sin(t / 2)
                 eyes_closed = pulse(u, 0.06, 0.146, 0.24) + pulse(u, 0.55, 0.64, 0.72)
 
+            elif action == "thinking":
+                # Follow something overhead. The cap stays level for the bluebird.
+                ponder = hold(u, 0.04, 0.24, 0.74, 0.96)
+                nod = -0.036 * ponder
+                look_z = 0.65 * ponder
+                look_x = -0.49 * ponder + 0.80 * ease(u, 0.43, 0.54) * ponder
+                ear_flick = 0.09 * pulse(u, 0.25, 0.33, 0.54)
+                eyes_closed = pulse(u, 0.70, 0.74, 0.78)
+                wag = 0.10 * sin(2 * t)
+            elif action == "wink":
+                wink = hold(u, 0.23, 0.37, 0.60, 0.74)
+                roll = 0.052 * pulse(u, 0.12, 0.48, 0.89)
+                nod = 0.033 * wink
+                ear_flick = 0.14 * pulse(u, 0.19, 0.38, 0.59)
+                swing = 0.066 * sin(2 * t) * sin(t / 2)
+                wag = 0.14 * sin(3 * t)
+            elif action == "tired":
+                # Two heavy blinks, the second ending in a little nod.
+                first = pulse(u, 0.02, 0.20, 0.36)
+                second = hold(u, 0.33, 0.50, 0.64, 0.89)
+                eyes_closed = 0.76 * first + second
+                nod = 0.076 * first + 0.143 * pulse(u, 0.31, 0.67, 1)
+                crouch = 1.93 * pulse(u, 0.31, 0.65, 1)
+                roll = -0.029 * second
+                ear_flick = -0.068 * second
+                tail_drop = -0.09 * pulse(u, 0, 0.66, 1)
+            elif action == "happy":
+                joy = hold(u, 0.06, 0.31, 0.70, 0.96)
+                jaw = 0.44 * joy
+                pant = 0.46 * joy
+                nod = -0.065 * joy
+                eyes_closed = 0.16 * joy
+                wag = 0.24 * sin(4 * t) * joy
+                ear_flick = 0.064 * joy
+            elif action == "love":
+                heart = hold(u, 0.10, 0.30, 0.71, 0.92)
+                joy = hold(u, 0.06, 0.26, 0.76, 0.97)
+                jaw, pant = 0.44 * joy, 0.49 * joy
+                roll = -0.126 * joy
+                gaze = -0.067 * joy
+                eyes_closed = hold(u, 0.32, 0.405, 0.60, 0.69)
+                wag = 0.21 * sin(3 * t)
+                swing = 0.15 * sin(t) * joy
+            elif action == "tongue":
+                out = hold(u, 0.14, 0.34, 0.71, 0.89)
+                jaw, pant = 0.31 * out, 0.78 * out
+                nod = 0.045 * out * sin(t * 3)
+                roll = 0.047 * out
+                eyes_closed = pulse(u, 0.52, 0.58, 0.65)
+                wag = 0.165 * sin(4 * t)
+            elif action == "groom":
+                # Lick the two sides of the nose in succession. The tongue
+                # pivots from its root and curls towards the nose on contact.
+                left = hold(u, 0.09, 0.22, 0.26, 0.39)
+                right = hold(u, 0.55, 0.70, 0.75, 0.90)
+                lick = right - left
+                jaw = 0.18 * (left + right)
+                roll = 0.079 * lick
+                gaze = -0.031 * lick
+                nod = -0.052 * (left + right)
+                eyes_closed = pulse(u, 0.18, 0.24, 0.31) + pulse(u, 0.64, 0.72, 0.78)
+                wag = 0.067 * sin(t * 2)
+            elif action == "yawn":
+                open_wide = hold(u, 0.12, 0.43, 0.53, 0.72)
+                jaw = open_wide
+                pant = 0.59 * open_wide
+                eyes_closed = hold(u, 0.10, 0.35, 0.80, 0.95)
+                nod = -0.155 * open_wide + 0.064 * pulse(u, 0.55, 0.79, 1)
+                ear_flick = -0.067 * open_wide
+                crouch = 0.81 * pulse(u, 0.57, 0.79, 1)
+                wag = 0.082 * sin(t * 1.5)
+            elif action == "sniff":
+                # Two small inhalations without lifting away from the visitor.
+                sniff = pulse(u, 0.08, 0.245, 0.45) + pulse(u, 0.48, 0.65, 0.87)
+                nod = -0.041 * sniff
+                look_z = 0.25 * sniff
+                ear_flick = 0.089 * sniff
+                wag = 0.09 * sin(t * 2)
+            elif action == "happyHop":
+                # Each hop has a short crouch, parabolic flight and a softer
+                # landing, with ears and tassel trailing the head.
+                joy = hold(u, 0.04, 0.16, 0.79, 0.95)
+                jaw, pant = 0.45 * joy, 0.52 * joy
+                for centre, height in ((0.29, 3.84), (0.70, 4.12)):
+                    local = u - centre
+                    airborne = max(0, 1 - (local / 0.102) ** 2)
+                    lift += height * airborne
+                    crouch += 3.1 * pulse(local, -0.25, -0.155, -0.1)
+                    crouch += 3.4 * pulse(local, 0.093, 0.146, 0.236)
+                    ear_flick += 0.38 * pulse(local, -0.035, 0.083, 0.199)
+                    swing += 0.15 * pulse(local, -0.094, 0.049, 0.18)
+                    eyes_closed += pulse(local, 0.095, 0.144, 0.199)
+                nod = 0.028 * crouch - 0.009 * lift
+                wag = 0.19 * sin(5 * t)
+            elif action == "scratch":
+                # Turn into the paw as the ankle moves and the ear flicks.
+                scratch = hold(u, 0.03, 0.24, 0.72, 0.95)
+                rub = 0.5 * (1 - cos(6 * t))
+                gaze = -0.12 * scratch
+                roll = -0.104 * scratch - 0.068 * scratch * rub
+                nod = (0.071 + 0.057 * rub) * scratch
+                eyes_closed = hold(u, 0.17, 0.30, 0.70, 0.85)
+                ear_flick = (0.066 + 0.187 * rub) * scratch
+                crouch = (1.7 + 0.63 * rub) * scratch
+                swing = 0.067 * scratch * sin(t * 6)
+            elif action == "sleep":
+                eyes_closed, nod, crouch = 1, 0.064, 0.81
+                breath *= 0.46
+            elif action in ("awaken", "rise"):
+                # The two entrances start exactly in the upright sleep or
+                # reclining nap pose. Both finish at the idle rest pose.
+                sleepy = 1 - ease(u, 0.12, 0.73)
+                droop = sleepy if action == "rise" else 0
+                eyes_closed = 1 - ease(u, 0.15, 0.37) + pulse(u, 0.41, 0.50, 0.58)
+                nod = 0.059 * droop + 0.064 * (sleepy - droop) - 0.098 * pulse(u, 0.28, 0.73, 1)
+                roll = -0.058 * droop + 0.054 * pulse(u, 0.47, 0.74, 1)
+                crouch = 0.81 * (sleepy - droop) - 0.88 * pulse(u, 0.45, 0.79, 1)
+                ear_flick = 0.164 * pulse(u, 0.4, 0.75, 0.92)
+                tail_drop = -0.09 * droop
+                wag = 0.135 * sin(3 * t) * (1 - sleepy)
+                swing = 0.098 * sin(2 * t) * (1 - sleepy)
+            elif action == "angry":
+                huff = pulse(u, 0.15, 0.33, 0.41) + pulse(u, 0.35, 0.47, 0.60)
+                tense = hold(u, 0.07, 0.23, 0.57, 0.83)
+                eyes_closed = 0.22 * tense + 0.91 * pulse(u, 0.69, 0.75, 0.81)
+                ear_flick = 0.145 * tense
+                sniff = 0.8 * huff
+                nod = 0.022 * huff
+                crouch = 0.43 * huff
+                jaw = 0.23 * huff
+                tail_drop = -0.12 * tense
+            elif action == "sad":
+                sigh = hold(u, 0.09, 0.38, 0.66, 0.96)
+                ear_flick = -0.102 * sigh
+                tail_drop = -0.114 * sigh
+                look_z = -0.41 * sigh
+                nod = 0.030 * sigh
+                crouch = 0.44 * sigh
+                eyes_closed = 0.18 * sigh + 0.80 * pulse(u, 0.64, 0.74, 0.84)
+            elif action == "puzzled":
+                query = pulse(u, 0.025, 0.26, 0.49) - pulse(u, 0.475, 0.66, 0.92)
+                roll = -0.17 * query
+                gaze = -0.12 * query
+                ear_flick = 0.13 * abs(query)
+                look_x = -0.39 * query
+                look_z = 0.38 * abs(query)
+                wink = pulse(u, 0.63, 0.76, 0.87)
+                swing = 0.20 * query
+                wag = 0.13 * sin(3 * t)
+
+            animate_expression(
+                expression, frame, look_x, look_z, jaw, pant, lick, heart, sniff, scratch, rub, u
+            )
             # Head and chest settle down onto the front paws for a nap.
             pose_shadows(shadows, frame, lift, droop)
             pose(root, frame, (0, 0, lift), (0, 0, 0))
@@ -1167,15 +1517,15 @@ def animate(scene):
                     loc=(side * (9.8 + 0.78 * droop), -8.2 - 3 * droop, 23.6 - 9.14 * droop),
                     angles=(-0.085 * lift / 10 - 0.84 * droop, -side * 0.021 * lift, 0),
                 )
-                closed = eyes_closed > 0.83
+                closure = max(eyes_closed, wink if i == 0 else 0)
+                closed = closure > 0.83
                 pose(
                     eyes[i],
                     frame,
-                    scale=(EYE_SCALE, 1, EYE_SCALE * (1 - eyes_closed))
-                    if not closed
-                    else (0.001,) * 3,
+                    scale=(EYE_SCALE, 1, EYE_SCALE * (1 - closure)) if not closed else (0.001,) * 3,
                 )
                 pose(lids[i], frame, scale=(1, 1, 1) if closed else (0.001,) * 3)
+
             if index == 0:
                 showing = action == "working"
                 for prop in ["hide_render", "hide_viewport"]:
@@ -1193,6 +1543,7 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("output", type=Path)
     cli.add_argument("--test", type=int, nargs="+")
+    cli.add_argument("--actions", nargs="+", choices=list(MOTIONS))
     opts = cli.parse_args(sys.argv[sys.argv.index("--") + 1 :])
     out = opts.output.resolve()
     out.mkdir(exist_ok=True, parents=True)
@@ -1225,7 +1576,13 @@ def main():
             bpy.ops.render.render(write_still=True)
     else:
         s.render.filepath = str(out / "frames") + "/"
-        bpy.ops.render.render(animation=True)
+        if opts.actions:
+            for name in opts.actions:
+                start = s.timeline_markers[name].frame
+                s.frame_start, s.frame_end = start, start + MOTIONS[name] - 1
+                bpy.ops.render.render(animation=True)
+        else:
+            bpy.ops.render.render(animation=True)
 
 
 if __name__ == "__main__":

@@ -75,6 +75,7 @@ export function useMimiClock({ duration, loading, still, onDone, loop = false, f
 
 type Atlas = {
   src: string;
+  size?: number;
   columns: number;
   rows: number;
   frame: number;
@@ -83,7 +84,7 @@ type Atlas = {
   onError: () => void;
 };
 
-export function MimiAtlas({ src, columns, rows, frame, opacity, onLoad, onError }: Atlas) {
+export function MimiAtlas({ src, size = SIZE, columns, rows, frame, opacity, onLoad, onError }: Atlas) {
   return (
     <img
       src={src} alt="" aria-hidden="true" draggable={false}
@@ -96,7 +97,7 @@ export function MimiAtlas({ src, columns, rows, frame, opacity, onLoad, onError 
       style={{
         position: "absolute", top: 0, left: 0, pointerEvents: "none", maxWidth: "none",
         width: `${columns * 100}%`, height: `${rows * 100}%`, opacity,
-        transform: `translate(${-(frame % columns) * SIZE}px, ${-Math.floor(frame / columns) * SIZE}px)`,
+        transform: `translate(${-(frame % columns) * size}px, ${-Math.floor(frame / columns) * size}px)`,
       }}
     />
   );

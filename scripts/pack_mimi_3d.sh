@@ -1,19 +1,31 @@
 #!/bin/bash
-# Rendered by scripts/mimi_3d.py. Pack in timeline order, eight columns per action.
+# bash scripts/pack_mimi_3d.sh /path/to/render [thinking wink ...]
+# Without action names, pack the entire Blender timeline. A partial render
+# updates only those sheets, including the preview only when idle is selected.
 set -euo pipefail
 frames="${1:?Supply the Blender output directory}/frames"
-dest="$(dirname "$0")/../surfaces/gui/src/assets/mimi-3d"
+shift
+scripts="$(cd "$(dirname "$0")" && pwd)"
+dest="$scripts/../surfaces/gui/src/assets/mimi-3d"
 mkdir -p "$dest"
-pack_motion() {
-  local name=$1 start=$2 rows=$3
-  local last=$(( start + 8*rows - 1 ))
-  for ((i=start; i<=last; i++)); do test -s "$frames/$(printf '%04d' "$i").png"; done
-  ffmpeg -y -v error -start_number "$start" -i "$frames/%04d.png" -vf "tile=8x$rows" -frames:v 1 "$frames/$name.png"
-  cwebp -quiet -q 91 -m 5 -alpha_q 100 -sharp_yuv "$frames/$name.png" -o "$dest/$name.webp"
-}
-cp "$frames/0001.png" "$dest/preview.png"
-pack_motion idle 1 8
-pack_motion working 65 6
-pack_motion alert 113 4
-pack_motion nap 145 6
-pack_motion wake 193 4
+stage="$(mktemp -d "$dest/.pack.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+
+# Check every requested input before encoding. Stage on the destination
+# filesystem so a failed render or encoder never replaces a working sheet.
+python3 "$scripts/check_mimi_3d.py" --plan --frames "$frames" -- "$@" > "$stage/plan"
+while read -r name start rows; do
+  ffmpeg -nostdin -y -v error -start_number "$start" -i "$frames/%04d.png" \
+    -vf "tile=8x$rows" -frames:v 1 "$stage/$name.png"
+  cwebp -quiet -q 91 -m 5 -alpha_q 100 -sharp_yuv "$stage/$name.png" -o "$stage/$name.webp"
+  if [[ "$name" == idle ]]; then
+    cp "$frames/0001.png" "$stage/preview.png"
+  fi
+done < "$stage/plan"
+python3 "$scripts/check_mimi_3d.py" --assets "$stage" --frames "$frames" -- "$@"
+while read -r name start rows; do
+  mv -f "$stage/$name.webp" "$dest/$name.webp"
+done < "$stage/plan"
+if [[ -f "$stage/preview.png" ]]; then
+  mv -f "$stage/preview.png" "$dest/preview.png"
+fi

@@ -9,9 +9,8 @@ import duckling from "../assets/mimi-pet/duckling.webp";
 import mapleLeaf from "../assets/mimi-pet/mapleLeaf.webp";
 import { SHEETS, SIZE, type Sheet } from "../mimiSheets";
 import { useReducedMotion } from "../useReducedMotion";
-import { Mimi3DSprite } from "./Mimi3DSprite";
 import { MimiAtlas, useMimiClock } from "./MimiAtlas";
-import { MimiSheet, MimiSheetFrame } from "./MimiSheet";
+import { MimiSheetFrame } from "./MimiSheet";
 
 const GRID = 12;
 const FPS = 24;
@@ -40,7 +39,7 @@ const MOODS = {
   puzzled: timedScene([["thinking", 0.1, 4.05], ["wink", 4.05, 5.85]]),
 };
 type Mood = keyof typeof MOODS;
-export type SceneName = Mood | "butterfly" | "bubble" | "ball" | "paperPlane" | "bluebird" | "mapleLeaf" | "duckling";
+export type SceneName = Mood | "butterfly" | "bubble" | "starlight" | "ball" | "paperPlane" | "bluebird" | "mapleLeaf" | "duckling";
 function isMood(name: SceneName): name is Mood {
   return name in MOODS;
 }
@@ -48,6 +47,7 @@ function isMood(name: SceneName): name is Mood {
 export const SCENES: Record<SceneName, Scene> = {
   butterfly: { duration: 6.4, sheets: ["thinking", "sniff", "happy"] },
   bubble: { duration: 4.8, sheets: ["wink"] },
+  starlight: { duration: 5.6, sheets: ["happy"] },
   ball: { duration: 6.6, sheets: ["thinking", "happy"] },
   paperPlane: { duration: 7.2, sheets: ["thinking", "wink", "happy"] },
   bluebird: timedScene([["thinking", 0.15, 1.8], ["wink", 1.8, 3.5], ["happy", 3.5, 5.9]], bluebird),
@@ -75,6 +75,8 @@ function bezier(points: [number, number][], progress: number): [number, number] 
 
 export type SceneSample = {
   time: number;
+  expressionStart: number;
+  expressionEnd: number;
   sheet: Sheet;
   frame: number;
   lean: number;
@@ -106,6 +108,17 @@ export function sampleScene(name: SceneName, elapsed: number): SceneSample {
     } else if (name === "puzzled") {
       lean = -3 * envelope(time, 0.2, 1.4, 2.65) + 3.5 * envelope(time, 2.65, 3.9, 5.6);
     }
+  } else if (name === "starlight") {
+    expressionStart = 1.7;
+    expressionEnd = 3.9;
+    const arrival = ease(phase(time, 0.35, 1.9));
+    const [x, y] = bezier([[10, 21], [27, -1], [76, 3], [76, 25]], arrival);
+    visitor = {
+      x, y, arrival,
+      opacity: envelope(time, 0.2, 0.65, 3.15),
+      sparkle: envelope(time, 1.9, 2.3, 4.7),
+      rotation: arrival * 160,
+    };
   } else if (name === "ball") {
     // Three smaller bounces, a pause by her paw, then a delighted nudge away.
     const arrival = phase(time, 0.35, 2.75);
@@ -218,6 +231,8 @@ export function sampleScene(name: SceneName, elapsed: number): SceneSample {
     : Math.round(phase(time, expressionStart, expressionEnd) * lastFrame);
   return {
     time,
+    expressionStart,
+    expressionEnd,
     sheet,
     lean,
     lift,
@@ -228,9 +243,9 @@ export function sampleScene(name: SceneName, elapsed: number): SceneSample {
 
 const TEAL = "#0d9488";
 
-function Star({ x, y, scale, rotation }: { x: number; y: number; scale: number; rotation: number }) {
+function Star({ x, y, scale, rotation, opacity = 1 }: { x: number; y: number; scale: number; rotation: number; opacity?: number }) {
   return (
-    <g transform={`translate(${x} ${y}) rotate(${rotation}) scale(${scale})`}>
+    <g transform={`translate(${x} ${y}) rotate(${rotation}) scale(${scale})`} opacity={opacity}>
       <path d="M0 -5 Q1 -1 5 0 Q1 1 0 5 Q-1 1 -5 0 Q-1 -1 0 -5Z" fill="#E8B75A" />
       <path d="M0 -2.6 Q.5 -.5 2.6 0 Q.5 .5 0 2.6 Q-.5 .5 -2.6 0 Q-.5 -.5 0 -2.6Z" fill="#FFF7DB" />
     </g>
@@ -250,13 +265,15 @@ function Breath({ progress }: { progress: number }) {
   );
 }
 
-function MoodDetails({ name, time }: { name: Mood; time: number }) {
+function MoodDetails({ name, time, threeD }: { name: Mood; time: number; threeD: boolean }) {
   const ramp = (start: number, end: number) => ease(phase(time, start, end));
   const hold = (start: number, peak: number, release: number, end: number) => ramp(start, peak) * (1 - ramp(release, end));
   if (name === "bored") return <Breath progress={ramp(2.15, 3.85)} />;
 
   if (name === "angry" || name === "sad") {
     const angry = name === "angry";
+    // The Blender portrait has a slightly wider, lower pair of eyes.
+    const [center, offset, eyeY] = threeD ? [50, 6.55, 35.2] : [49.45, 6.35, 35];
     const brow = angry ? hold(0.28, 1, 3.5, 4.65) : hold(0.5, 1.7, 4.15, 5.55);
     const drop = ramp(1.7, 4.65);
     const tear = hold(1.2, 2.1, 4.1, 4.95);
@@ -264,7 +281,7 @@ function MoodDetails({ name, time }: { name: Mood; time: number }) {
       <>
         {[-1, 1].map((side) => (
           <g key={side} opacity={brow * (angry ? 0.88 : 0.56)}
-            transform={`translate(${49.45 + side * 6.35} ${31.3 + .8 * brow}) scale(${-side} 1) rotate(${(angry ? 22 : -17) * brow})`}>
+            transform={`translate(${center + side * offset} ${eyeY - 3.7 + .8 * brow}) scale(${-side} 1) rotate(${(angry ? 22 : -17) * brow})`}>
             <path d="M-4.1 .65 Q-2.55 -1.65 2.9 -.69 Q4 -.42 3.24 .8 Q2.97 1.05 2.26 .8 Q-1.6 -.4 -4.1 .65Z" fill="#48352B" />
           </g>
         ))}
@@ -284,7 +301,7 @@ function MoodDetails({ name, time }: { name: Mood; time: number }) {
             <Breath progress={ramp(3.82, 5.24)} />
           </>
         ) : (
-          <g opacity={tear} transform={`translate(${42.2 - 2.25 * drop} ${37.25 + 13.8 * drop}) scale(${tear * .94})`}>
+          <g opacity={tear} transform={`translate(${center - offset - 0.9 - 2.25 * drop} ${eyeY + 2.25 + 13.8 * drop}) scale(${tear * .94})`}>
             <path d="M0 -1.2 C-.55 .25 -2.35 2 -2.35 3.65 A2.35 2.35 0 0 0 2.35 3.65 C2.35 2 .55 .25 0 -1.2Z"
               fill="#69BEE9" fillOpacity=".87" stroke="#2E82B0" strokeWidth=".52" />
             <path d="M-1.12 3.84 Q-1.25 3.18 -.65 2.38" stroke="white" strokeWidth=".76" strokeLinecap="round" fill="none" />
@@ -341,11 +358,20 @@ function MoodDetails({ name, time }: { name: Mood; time: number }) {
   return null;
 }
 
-function SceneDetails({ name, sample }: { name: SceneName; sample: SceneSample }) {
+export function SceneDetails({ name, sample, threeD = false }: { name: SceneName; sample: SceneSample; threeD?: boolean }) {
   const v = sample.visitor;
   return (
     <svg aria-hidden="true" viewBox="0 0 100 100" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
-      {isMood(name) && v.opacity > 0 && <MoodDetails name={name} time={sample.time} />}
+      {isMood(name) && v.opacity > 0 && <MoodDetails name={name} time={sample.time} threeD={threeD} />}
+      {name === "starlight" && (
+        <>
+          <path d="M10 21 C27 -1 76 3 76 25" pathLength="1" stroke="#E8B75A" strokeWidth=".7" strokeLinecap="round" fill="none" strokeDasharray={`${v.arrival} 1`} opacity={v.opacity * (1 - v.arrival) * 0.65} />
+          <Star x={v.x} y={v.y} opacity={v.opacity} rotation={v.rotation} scale={0.85} />
+          {[[22, 29], [30, 12], [83, 37]].map(([x, y], index) => (
+            <Star key={x} x={x} y={y} opacity={v.sparkle} scale={v.sparkle * (0.42 + 0.13 * Math.sin(sample.time * 4 + index * 2))} rotation={index * 15} />
+          ))}
+        </>
+      )}
       {name === "ball" && (
         <g opacity={v.opacity}>
           <ellipse cx={v.x} cy="95" rx={5 * v.shadow} ry="1.2" fill="#184B45" opacity={0.18 * v.shadow} />
@@ -432,52 +458,6 @@ function ScenePlayer({ name, onDone, reduced }: { name: SceneName; onDone: () =>
           onError={() => setAtlas("missing")}
         />
       ) : <SceneDetails name={name} sample={sample} />}
-    </div>
-  );
-}
-
-/** Every animation at once, looping — the browser dev build's `#companion-gallery`, so
- *  the owner can watch them without waiting for the idle rotation. */
-export function MimiGallery() {
-  const names = Object.keys(SHEETS) as Sheet[];
-  return (
-    <div style={{ padding: 24, fontFamily: "-apple-system, sans-serif", color: "#111", background: "#fafafa", minHeight: "100vh" }}>
-      <h1 style={{ fontSize: 16, fontWeight: 600, margin: "0 0 16px" }}>Mimi's animations</h1>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
-        {(Object.keys(SCENES) as SceneName[]).map((name) => (
-          <GalleryTile key={name} label={{
-            butterfly: "Butterfly visit", bubble: "Bubble pop", ball: "Play ball", paperPlane: "Paper airplane",
-            bluebird: "Bluebird", mapleLeaf: "Maple leaf", duckling: "Duckling",
-            bored: "Bored", angry: "Angry", sad: "Sad", dream: "Dreaming", delight: "Delighted", puzzled: "Puzzled",
-          }[name]}>
-            {(replay) => <MimiScene name={name} onDone={replay} />}
-          </GalleryTile>
-        ))}
-        {(["idle", "sleep", "alert", "nap", "wake"] as const).map((phase) => (
-          <GalleryTile key={`3d-${phase}`} label={`3D Mimi, ${{
-            idle: "idle", sleep: "working", alert: "needs attention", nap: "asleep", wake: "finished",
-          }[phase]}`}>
-            {(replay) => <Mimi3DSprite phase={phase} onDone={replay} />}
-          </GalleryTile>
-        ))}
-        {names.map((name) => (
-          <GalleryTile key={name} label={`${name}, ${SHEETS[name].frames} frames`}>
-            {(replay) => <MimiSheet name={name} onDone={replay} />}
-          </GalleryTile>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function GalleryTile({ label, children }: { label: string; children: (replay: () => void) => JSX.Element }) {
-  const [round, setRound] = useState(0);
-  return (
-    <div style={{ width: 150, textAlign: "center" }}>
-      <div style={{ display: "flex", justifyContent: "center", height: SIZE + 8, alignItems: "flex-end" }} key={round}>
-        {children(() => setTimeout(() => setRound((r) => r + 1), 400))}
-      </div>
-      <div style={{ fontSize: 11.5, color: "#555", marginTop: 6 }}>{label}</div>
     </div>
   );
 }
