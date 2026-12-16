@@ -122,6 +122,19 @@ describe("MimiCompanion", () => {
     }
   });
 
+  it("plays delight between quiet gestures and keeps other moods available for deliberate playback", () => {
+    const index = IDLE_ACTIONS.indexOf("delight");
+    expect(index).toBeGreaterThan(0);
+    expect(IDLE_ACTIONS.filter((name) => name === "delight")).toHaveLength(1);
+    expect(IDLE_ACTIONS[index - 1] in SCENES).toBe(false);
+    expect(IDLE_ACTIONS[index + 1] in SCENES).toBe(false);
+    expect(IDLE_ACTIONS).toContain("tired");
+    for (const mood of ["bored", "angry", "sad", "dream", "puzzled"]) {
+      expect(SCENES).toHaveProperty(mood);
+      expect(IDLE_ACTIONS).not.toContain(mood);
+    }
+  });
+
   it("counts time spent watching a visitor toward the original nap deadline", async () => {
     getActivity.mockResolvedValue({ busy: false, running_sessions: 0, running_automations: 0 });
     const saved = { ...COMPANION_TIMING };
@@ -142,6 +155,66 @@ describe("MimiCompanion", () => {
       Object.assign(COMPANION_TIMING, saved);
       vi.useRealTimers();
     }
+  });
+
+  describe("waking from a nap on hover", () => {
+    const saved = { ...COMPANION_TIMING };
+    const sprite = () => screen.getByTestId("companion-sprite").dataset;
+    beforeEach(() => {
+      getActivity.mockResolvedValue({ busy: false, running_sessions: 0, running_automations: 0 });
+      Object.assign(COMPANION_TIMING, { napMin: 50, napMax: 50 });
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      Object.assign(COMPANION_TIMING, saved);
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+    const hoverAfterNap = async () => {
+      render(<MimiCompanion />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(sprite().phase).toBe("nap");
+      fireEvent.pointerEnter(screen.getByTestId("companion-pet-zone"));
+      expect(sprite().phase).toBe("idle");
+      expect(screen.queryByTestId("companion-zzz")).toBeNull();
+      expect(screen.queryByTestId("companion-bubble")).toBeNull();
+    };
+
+    it("plays Classic's wake sheet once without announcing a completed task", async () => {
+      await hoverAfterNap();
+      expect(sprite().sheet).toBe("wake");
+      act(() => vi.advanceTimersByTime(1599));
+      expect(sprite().sheet).toBe("wake");
+      act(() => vi.advanceTimersByTime(1));
+      expect(sprite().sheet).toBe("idle");
+      expect(screen.queryByTestId("companion-bubble")).toBeNull();
+    });
+
+    it("skips the wake sheet under reduced motion", async () => {
+      vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+      await hoverAfterNap();
+      expect(sprite().sheet).toBe("idle");
+    });
+
+    it.each(["teal", "3d"] as const)("returns %s straight to idle", async (style) => {
+      setCompanionStyle(style);
+      await hoverAfterNap();
+      expect(sprite().style).toBe(style);
+    });
+
+    it.each([[0, "sleep", "thinking"], [1, "alert", "happy"]] as const)(
+      "yields to activity with %i pending approvals and stays interrupted",
+      async (pending, phase, sheet) => {
+        await hoverAfterNap();
+        expect(sprite().sheet).toBe("wake");
+        act(() => vi.advanceTimersByTime(400));
+        act(() => activityHandler?.({ type: "activity", data: { busy: true, pending_input: pending } }));
+        expect(sprite().sheet).toBe(sheet);
+        act(() => vi.advanceTimersByTime(1300));
+        expect(sprite().phase).toBe(phase);
+        expect(screen.getByTestId("companion-bubble").textContent).toContain(pending ? "need your OK" : "Working on");
+      },
+    );
   });
 
   it("wakes up when the work finishes", async () => {

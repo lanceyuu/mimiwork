@@ -1,4 +1,4 @@
-/** Mimi's playful scenes — small visitors give her something to notice and play with.
+/** Mimi's playful scenes and moods.
  *
  * Ported from QualiTaTi (mimiPlayfulScenes.js + MimiPlayfulScene.js, 2026-09-17). One
  * clock drives both the sprite's frame (an expression played once across its window,
@@ -19,25 +19,41 @@ type Expression = [sheet: Sheet, start: number, end: number];
 type Scene = {
   duration: number;
   sheets: Sheet[];
-  visitor?: { src: string; expressions: Expression[] };
+  visitorSrc?: string;
+  expressions?: Expression[];
 };
-function renderedScene(src: string, expressions: Expression[]): Scene {
+function timedScene(expressions: Expression[], visitorSrc?: string): Scene {
   return {
-    duration: GRID * GRID / FPS,
+    duration: visitorSrc ? GRID * GRID / FPS : 6,
     sheets: expressions.map(([sheet]) => sheet),
-    visitor: { src, expressions },
+    expressions,
+    visitorSrc,
   };
 }
 
-export type SceneName = "butterfly" | "bubble" | "ball" | "paperPlane" | "bluebird" | "mapleLeaf" | "duckling";
+const MOODS = {
+  bored: timedScene([["thinking", 0.15, 2.2], ["tired", 2.2, 3.45], ["yawn", 3.45, 5.95]]),
+  angry: timedScene([["sniff", 0.15, 3.65], ["tired", 3.65, 5.85]]),
+  sad: timedScene([["tired", 0.35, 5.85]]),
+  dream: timedScene([["yawn", 0.1, 2.2], ["sleep", 2.2, 4.2], ["wake", 4.2, 5.8]]),
+  delight: timedScene([["happyHop", 0.05, 3.95], ["happy", 3.95, 5.95]]),
+  puzzled: timedScene([["thinking", 0.1, 4.05], ["wink", 4.05, 5.85]]),
+};
+type Mood = keyof typeof MOODS;
+export type SceneName = Mood | "butterfly" | "bubble" | "ball" | "paperPlane" | "bluebird" | "mapleLeaf" | "duckling";
+function isMood(name: SceneName): name is Mood {
+  return name in MOODS;
+}
+
 export const SCENES: Record<SceneName, Scene> = {
   butterfly: { duration: 6.4, sheets: ["thinking", "sniff", "happy"] },
   bubble: { duration: 4.8, sheets: ["wink"] },
   ball: { duration: 6.6, sheets: ["thinking", "happy"] },
   paperPlane: { duration: 7.2, sheets: ["thinking", "wink", "happy"] },
-  bluebird: renderedScene(bluebird, [["thinking", 0.15, 1.8], ["wink", 1.8, 3.5], ["happy", 3.5, 5.9]]),
-  mapleLeaf: renderedScene(mapleLeaf, [["thinking", 0.15, 1.7], ["sniff", 1.7, 4.25], ["wink", 4.25, 5.9]]),
-  duckling: renderedScene(duckling, [["happy", 0.1, 1.65], ["happyHop", 1.65, 5.65]]),
+  bluebird: timedScene([["thinking", 0.15, 1.8], ["wink", 1.8, 3.5], ["happy", 3.5, 5.9]], bluebird),
+  mapleLeaf: timedScene([["thinking", 0.15, 1.7], ["sniff", 1.7, 4.25], ["wink", 4.25, 5.9]], mapleLeaf),
+  duckling: timedScene([["happy", 0.1, 1.65], ["happyHop", 1.65, 5.65]], duckling),
+  ...MOODS,
 };
 
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
@@ -76,14 +92,20 @@ export function sampleScene(name: SceneName, elapsed: number): SceneSample {
   let lift = 0;
   let visitor: Record<string, number>;
 
-  if (scene.visitor) {
-    const { expressions } = scene.visitor;
+  if (scene.expressions) {
+    const { expressions } = scene;
+    // The wake sheet starts asleep, so settle back onto the first neutral
+    // expression after the final cue.
     [sheet, expressionStart, expressionEnd] =
-      expressions.find(([, , end]) => time < end) ?? expressions[expressions.length - 1];
-    visitor = {
-      frame: Math.min(GRID * GRID - 1, Math.floor(time * FPS)),
-      opacity: time > 0 && time < scene.duration ? 1 : 0,
-    };
+      expressions.find(([, , end]) => time < end) ?? expressions[0];
+    visitor = { opacity: time > 0 && time < scene.duration ? 1 : 0 };
+    if (scene.visitorSrc) {
+      visitor.frame = Math.min(GRID * GRID - 1, Math.floor(time * FPS));
+    } else if (name === "bored") {
+      lean = -2.3 * envelope(time, 0.15, 1.35, 2.65);
+    } else if (name === "puzzled") {
+      lean = -3 * envelope(time, 0.2, 1.4, 2.65) + 3.5 * envelope(time, 2.65, 3.9, 5.6);
+    }
   } else if (name === "ball") {
     // Three smaller bounces, a pause by her paw, then a delighted nudge away.
     const arrival = phase(time, 0.35, 2.75);
@@ -188,26 +210,142 @@ export function sampleScene(name: SceneName, elapsed: number): SceneSample {
       rotation: leaving ? -18 + progress * 40 : -22 * (1 - progress),
     };
   }
-  const frames = SHEETS[sheet].frames;
+  const { frames, fps } = SHEETS[sheet];
+  // The yawn reopens her eyes after frame 37. Let her settle straight into sleep.
+  const lastFrame = name === "dream" && sheet === "yawn" ? 37 : frames - 1;
+  const expressionFrame = sheet === "sleep"
+    ? Math.floor((time - expressionStart) * fps) % frames
+    : Math.round(phase(time, expressionStart, expressionEnd) * lastFrame);
   return {
     time,
     sheet,
     lean,
     lift,
     visitor,
-    frame:
-      time <= expressionStart || time >= expressionEnd
-        ? 0
-        : Math.round(phase(time, expressionStart, expressionEnd) * (frames - 1)),
+    frame: time <= expressionStart || time >= expressionEnd ? 0 : expressionFrame,
   };
 }
 
 const TEAL = "#0d9488";
 
+function Star({ x, y, scale, rotation }: { x: number; y: number; scale: number; rotation: number }) {
+  return (
+    <g transform={`translate(${x} ${y}) rotate(${rotation}) scale(${scale})`}>
+      <path d="M0 -5 Q1 -1 5 0 Q1 1 0 5 Q-1 1 -5 0 Q-1 -1 0 -5Z" fill="#E8B75A" />
+      <path d="M0 -2.6 Q.5 -.5 2.6 0 Q.5 .5 0 2.6 Q-.5 .5 -2.6 0 Q-.5 -.5 0 -2.6Z" fill="#FFF7DB" />
+    </g>
+  );
+}
+
+// Details use Mimi's normalized viewport (100 units, eyes at 43/56, 35).
+// Sample everything on the same clock as the face so a pause holds the pose.
+function Breath({ progress }: { progress: number }) {
+  const fade = Math.sin(progress * Math.PI);
+  return (
+    <g transform={`translate(${42 - 19 * progress} ${49 + 9 * progress}) rotate(-16)`}
+      stroke="#74929B" strokeWidth="1.25" fill="none" strokeLinecap="round" opacity={0.85 * fade}>
+      <path d="M0 0 Q-5 -2 -10 0 T-17 -1" />
+      <path d="M-1 3 Q-5 2 -12 4" />
+    </g>
+  );
+}
+
+function MoodDetails({ name, time }: { name: Mood; time: number }) {
+  const ramp = (start: number, end: number) => ease(phase(time, start, end));
+  const hold = (start: number, peak: number, release: number, end: number) => ramp(start, peak) * (1 - ramp(release, end));
+  if (name === "bored") return <Breath progress={ramp(2.15, 3.85)} />;
+
+  if (name === "angry" || name === "sad") {
+    const angry = name === "angry";
+    const brow = angry ? hold(0.28, 1, 3.5, 4.65) : hold(0.5, 1.7, 4.15, 5.55);
+    const drop = ramp(1.7, 4.65);
+    const tear = hold(1.2, 2.1, 4.1, 4.95);
+    return (
+      <>
+        {[-1, 1].map((side) => (
+          <g key={side} opacity={brow * (angry ? 0.88 : 0.56)}
+            transform={`translate(${49.45 + side * 6.35} ${31.3 + .8 * brow}) scale(${-side} 1) rotate(${(angry ? 22 : -17) * brow})`}>
+            <path d="M-4.1 .65 Q-2.55 -1.65 2.9 -.69 Q4 -.42 3.24 .8 Q2.97 1.05 2.26 .8 Q-1.6 -.4 -4.1 .65Z" fill="#48352B" />
+          </g>
+        ))}
+        {angry ? (
+          <>
+            {[-1, 1].map((side, index) => {
+              const puff = phase(time, 1.15 + index * .72, 2.92 + index * .72);
+              return (
+                <g key={side} opacity={Math.sin(Math.PI * puff) * .93}
+                  transform={`translate(${50 + side * (26 + 12 * ease(puff))} ${44 - 17 * puff}) scale(${side * (.28 + puff)} ${.28 + puff})`}>
+                  <path d="M-6 7 Q-5 4 -7 2 C-12 -3 -6 -9 -2 -7 C0 -13 9 -9 8 -4 C15 -1 8 7 3 4 Q-2 2 -6 7Z"
+                    fill="#F2ECE5" stroke="#998779" strokeWidth="1.05" />
+                  <path d="M-5 -2 Q-6 -5 -3 -5 M1 -6 Q3 -9 5 -6" fill="none" stroke="white" strokeWidth="1.4" strokeLinecap="round" />
+                </g>
+              );
+            })}
+            <Breath progress={ramp(3.82, 5.24)} />
+          </>
+        ) : (
+          <g opacity={tear} transform={`translate(${42.2 - 2.25 * drop} ${37.25 + 13.8 * drop}) scale(${tear * .94})`}>
+            <path d="M0 -1.2 C-.55 .25 -2.35 2 -2.35 3.65 A2.35 2.35 0 0 0 2.35 3.65 C2.35 2 .55 .25 0 -1.2Z"
+              fill="#69BEE9" fillOpacity=".87" stroke="#2E82B0" strokeWidth=".52" />
+            <path d="M-1.12 3.84 Q-1.25 3.18 -.65 2.38" stroke="white" strokeWidth=".76" strokeLinecap="round" fill="none" />
+          </g>
+        )}
+      </>
+    );
+  }
+
+  if (name === "dream") {
+    const glow = hold(1.05, 2.32, 4.17, 5.3);
+    return (
+      <g opacity={glow}>
+        <g transform={`translate(15 ${31 - 7 * glow + Math.sin(time * 2)}) rotate(${-16 + 6 * Math.sin(time * 2)}) scale(${glow})`}>
+          <path d="M2 -8.7 A9 9 0 1 0 7.7 5.3 A9.7 9.7 0 0 1 2 -8.7Z" fill="#F5C45A" stroke="#CE9136" strokeWidth=".65" />
+          <path d="M-6.7 0 Q-6.8 -4 -3.2 -6" fill="none" stroke="#FFF1BF" strokeWidth="1.15" strokeLinecap="round" />
+        </g>
+        {[[26, 10], [12, 39], [83, 12], [87, 30]].map(([x, y], i) => (
+          <Star key={x} x={x} y={y} scale={glow * (.62 + .25 * Math.sin(4.5 * time + i * 1.8))} rotation={12 * i} />
+        ))}
+      </g>
+    );
+  }
+
+  if (name === "delight") {
+    return [0.64, 1.98, 3.59].map((start, i) => {
+      const progress = phase(time, start, start + 2.22);
+      const side = i === 1 ? 1 : -1;
+      const scale = hold(start, start + .43, start + 1.55, start + 2.22);
+      const x = 50 + side * (28 + 9 * progress + 2 * Math.sin(6 * progress));
+      return (
+        <g key={start} opacity={scale} transform={`translate(${x} ${57 - 47 * progress}) rotate(${side * (12 + 10 * Math.sin(6 * progress))}) scale(${scale})`}>
+          <path d="M0 7 C-3.1 3.6 -8 .5 -8 -3.4 C-8 -8.35 -2.15 -9.25 0 -5.2 C2.15 -9.25 8 -8.35 8 -3.4 C8 .5 3.1 3.6 0 7Z"
+            fill="#EE7082" stroke="#BE5063" strokeWidth=".68" />
+          <path d="M-5.8 -3.4 Q-5.55 -5.5 -3.65 -5.42" stroke="#FFE1E2" strokeWidth="1.28" strokeLinecap="round" fill="none" />
+        </g>
+      );
+    });
+  }
+
+  if (name === "puzzled") {
+    return [0.56, 2.62].map((start, i) => {
+      const pop = hold(start, start + .33, start + 1.74, start + 2.55);
+      const scale = pop + .13 * envelope(time, start + .18, start + .41, start + .7);
+      return (
+        <g key={start} transform={`translate(${i ? 87 : 12} ${39 - 9 * pop - 2 * Math.sin(3 * time)}) rotate(${i ? 15 : -13}) scale(${scale})`}
+          opacity={pop} fill={TEAL} stroke={TEAL}>
+          <path d="M-4.8 -4.4 C-4.4 -11 5.2 -10 4.6 -4.4 C4.3 -.5 .1 -1.1 0 2" strokeWidth="2.85" strokeLinecap="round" fill="none" />
+          <circle cy="7.1" r="1.32" />
+        </g>
+      );
+    });
+  }
+  return null;
+}
+
 function SceneDetails({ name, sample }: { name: SceneName; sample: SceneSample }) {
   const v = sample.visitor;
   return (
     <svg aria-hidden="true" viewBox="0 0 100 100" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+      {isMood(name) && v.opacity > 0 && <MoodDetails name={name} time={sample.time} />}
       {name === "ball" && (
         <g opacity={v.opacity}>
           <ellipse cx={v.x} cy="95" rx={5 * v.shadow} ry="1.2" fill="#184B45" opacity={0.18 * v.shadow} />
@@ -266,11 +404,11 @@ export function MimiScene({ name, onDone }: { name: SceneName; onDone: () => voi
 
 function ScenePlayer({ name, onDone, reduced }: { name: SceneName; onDone: () => void; reduced: boolean }) {
   const scene = SCENES[name];
-  const [atlas, setAtlas] = useState<"loading" | "ready" | "missing">(scene.visitor ? "loading" : "ready");
+  const [atlas, setAtlas] = useState<"loading" | "ready" | "missing">(scene.visitorSrc ? "loading" : "ready");
   // A missing visitor still leaves Mimi's expressions and completion intact.
   const time = useMimiClock({
     duration: scene.duration, loading: !reduced && atlas === "loading", still: reduced,
-    fps: scene.visitor ? FPS : undefined, onDone,
+    fps: scene.visitorSrc ? FPS : undefined, onDone,
   });
   const sample = sampleScene(name, time);
   return (
@@ -283,12 +421,12 @@ function ScenePlayer({ name, onDone, reduced }: { name: SceneName; onDone: () =>
       style={{ position: "relative", width: SIZE, height: SIZE, overflow: "hidden", filter: "drop-shadow(0 4px 10px rgba(0,0,0,0.25))" }}
     >
       <div style={{ position: "absolute", inset: 0, transformOrigin: "50% 94%", transform: `translateY(${-sample.lift}px) rotate(${sample.lean}deg)` }}>
-        {/* The visitors touch her cap and nose. Keep those anchors fixed during the facial expressions. */}
-        <MimiSheetFrame name={sample.sheet} frame={sample.frame} still={reduced || !!scene.visitor} />
+        {/* The visitors and mood details are anchored to her cap and face. */}
+        <MimiSheetFrame name={sample.sheet} frame={sample.frame} still={reduced || !!scene.expressions} />
       </div>
-      {scene.visitor ? !reduced && atlas !== "missing" && (
+      {scene.visitorSrc ? !reduced && atlas !== "missing" && (
         <MimiAtlas
-          src={scene.visitor.src} columns={GRID} rows={GRID}
+          src={scene.visitorSrc} columns={GRID} rows={GRID}
           frame={sample.visitor.frame} opacity={sample.visitor.opacity}
           onLoad={() => setAtlas("ready")}
           onError={() => setAtlas("missing")}
@@ -310,6 +448,7 @@ export function MimiGallery() {
           <GalleryTile key={name} label={{
             butterfly: "Butterfly visit", bubble: "Bubble pop", ball: "Play ball", paperPlane: "Paper airplane",
             bluebird: "Bluebird", mapleLeaf: "Maple leaf", duckling: "Duckling",
+            bored: "Bored", angry: "Angry", sad: "Sad", dream: "Dreaming", delight: "Delighted", puzzled: "Puzzled",
           }[name]}>
             {(replay) => <MimiScene name={name} onDone={replay} />}
           </GalleryTile>

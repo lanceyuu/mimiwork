@@ -50,7 +50,6 @@ function Motion({ phase, onDone }: Props) {
         position: "relative", width: SIZE, height: SIZE, overflow: "hidden",
         backgroundImage: status === "ready" ? undefined : `url("${preview}")`,
         backgroundPosition: "center", backgroundSize: "contain", backgroundRepeat: "no-repeat",
-        filter: "drop-shadow(0 3px 6px rgba(0,0,0,0.18))",
       }}
     >
       {status !== "missing" && (

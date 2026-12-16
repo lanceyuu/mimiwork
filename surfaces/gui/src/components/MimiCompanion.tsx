@@ -30,13 +30,14 @@ const PHASE_SHEET: Record<Phase, Sheet> = {
   alert: "happy",
   nap: "sleep",
 };
-// Short play scenes alternate with QualiTaTi's quieter facial expressions.
-// Advanced in order, never drawn at random: a random pick repeats.
+// The rotation alternates short scenes and quieter gestures in a fixed order.
+// Of the moods, only delight plays automatically. A frown or a tear during work
+// could look like feedback on the user's task.
 export type IdleAction = Sheet | SceneName;
 export const IDLE_ACTIONS: IdleAction[] = [
-  "bluebird", "wink", "ball", "sniff", "mapleLeaf", "yawn", "duckling", "groom",
+  "bluebird", "wink", "delight", "sniff", "mapleLeaf", "yawn", "duckling", "groom",
   "butterfly", "love", "happyHop", "sniff", "paperPlane", "happy", "wink", "tired",
-  "bubble", "groom", "sniff", "love", "wink", "yawn", "groom", "happy", "sniff", "tired", "wink",
+  "bubble", "groom", "sniff", "ball", "love", "wink", "yawn", "groom", "happy", "sniff", "tired", "wink",
 ];
 // The cadence, QualiTaTi's numbers. A test shortens them.
 export const COMPANION_TIMING = { idleActionMin: 12_000, idleActionMax: 25_000, napMin: 180_000, napMax: 300_000 };
@@ -192,9 +193,13 @@ export function MimiCompanion() {
     const id = window.setTimeout(() => setPhase("nap"), napMin + Math.random() * Math.max(0, napMax - napMin));
     return () => window.clearTimeout(id);
   }, [phase, hovered]);
-  useEffect(() => {
-    if (hovered) setPhase((p) => (p === "nap" ? "idle" : p));
-  }, [hovered]);
+  const hoverPet = () => {
+    setHovered(true);
+    if (phase !== "nap") return;
+    // The wake phase announces finished work. A nap ends quietly in idle.
+    setPhase((p) => p === "nap" ? "idle" : p);
+    if (petStyle === "classic" && !reduced) setVignette("wake");
+  };
 
   const restore = () => {
     (globalThis as any).__TAURI__?.core?.invoke?.("companion_restore");
@@ -330,6 +335,8 @@ export function MimiCompanion() {
     });
   }, [bubble, phase, hovered, petStyle]);
 
+  // Give work and approvals priority even on the first frame of an interruption.
+  const action = phase === "idle" && !reduced ? vignette : null;
   return (
     <div
       data-testid="mimi-companion"
@@ -456,7 +463,7 @@ export function MimiCompanion() {
       <div
         data-testid="companion-pet-zone"
         ref={petRef}
-        onPointerEnter={() => setHovered(true)}
+        onPointerEnter={hoverPet}
         onPointerLeave={() => setHovered(false)}
         onPointerDown={startDrag}
         onPointerUp={endDrag}
@@ -470,13 +477,13 @@ export function MimiCompanion() {
           ) : petStyle === "teal" ? (
             <TealMimiSprite key={phase} phase={phase} onDone={() => setPhase("idle")} />
           ) : (
-            vignette && vignette in SCENES ? (
-              <MimiScene name={vignette as SceneName} onDone={() => setVignette(null)} />
+            action && action in SCENES ? (
+              <MimiScene name={action as SceneName} onDone={() => setVignette(null)} />
             ) : (
               <Sprite
                 phase={phase}
-                sheet={(vignette as Sheet | null) ?? PHASE_SHEET[phase]}
-                onDone={() => (vignette ? setVignette(null) : setPhase("idle"))}
+                sheet={(action as Sheet | null) ?? PHASE_SHEET[phase]}
+                onDone={() => (action ? setVignette(null) : setPhase("idle"))}
               />
             )
           )}
@@ -486,7 +493,7 @@ export function MimiCompanion() {
           data-visible={hovered ? "true" : "false"}
           onPointerDown={(e) => e.stopPropagation()} // pressing ✕ must not drag the window
           onClick={dismiss}
-          onFocus={() => setHovered(true)}
+          onFocus={hoverPet}
           onBlur={() => setHovered(false)}
           title="Hide Mimi (until the app restarts — turn her off for good in Settings)"
           aria-label="Hide floating Mimi"

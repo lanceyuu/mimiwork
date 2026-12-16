@@ -17,11 +17,20 @@ out="$(mktemp -d)"
 bash scripts/pack_mimi_3d.sh "$out"
 ```
 
-The first command also saves `Mimi.blend` in the output directory. Press Space
-in the camera view to preview the timeline. Use F12 for a lit frame. The rig
-parents meshes to animated controls for the ears, eyelids, head, paws, chest,
-tail, tassel and book. The timeline markers identify the actions. To inspect
-a few frames, append `--test 1 80 113 160 205` to the Blender command.
+The first command also saves a self-contained `Mimi.blend` in the output
+directory. Press Space in the camera view to preview the timeline. Use F12 to
+see the lit coat, brown eyes and black tassel. The face follows the proportions
+of the Classic portrait, with larger eyes for the launcher. Hair curves follow
+the head, ears, muzzle, chest and legs. The rig also controls the eyelids, paws,
+tail, tassel and book. The timeline markers identify the actions. To inspect a
+few frames, append `--test 1 80 113 160 205` to the Blender command.
+
+Cycles lights the fur from above and to the right, with a cooler fill and
+a rim light. A soft cast shadow and four paw shadows share the transparent
+render. These five layers face the camera because the orthographic view
+looks straight across the floor. Their width and transparency follow the
+jump. Keep the 3D player free of CSS shadows so the ground stays in place
+as Mimi lifts off. Check the lit render on light and dark backgrounds.
 
 | Timeline | Sheet | Action |
 | --- | --- | --- |

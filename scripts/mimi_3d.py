@@ -6,8 +6,10 @@ five actions. Every action is baked on the same timeline for editing in Blender.
 
 import argparse
 import sys
-from math import cos, pi, radians, sin
+from array import array
+from math import cos, exp, pi, radians, sin
 from pathlib import Path
+from random import Random
 
 import bpy
 from mathutils import Vector
@@ -115,9 +117,11 @@ def stage():
     s = bpy.context.scene
     s.name = "Mimi"
     s.render.engine = "CYCLES"
-    s.cycles.samples = 32
+    s.cycles.samples = 22
     s.cycles.use_denoising = True
-    s.cycles.max_bounces = 4
+    s.cycles.max_bounces = 3
+    # Trace through all five overlapping shadow layers without stochastic cutoffs.
+    s.cycles.min_transparent_bounces = 5
     s.cycles.use_adaptive_sampling = False
     s.cycles.use_animated_seed = False
     s.render.film_transparent = True
@@ -129,20 +133,21 @@ def stage():
     s.render.image_settings.color_mode = "RGBA"
     s.view_settings.view_transform = "AgX"
     s.view_settings.look = "AgX - Medium High Contrast"
+    s.view_settings.exposure = 0.94
     s.world = bpy.data.worlds.new("Studio fill")
-    s.world.color = (0.44, 0.475, 0.55)
-    camera = node("Portrait", loc=(0, -235, 88), data=bpy.data.cameras.new("Desktop"))
+    s.world.color = (0.078, 0.092, 0.119)
+    camera = node("Portrait", loc=(0, -235, 44.5), data=bpy.data.cameras.new("Desktop"))
     camera.rotation_euler = (
         (Vector((0, 0, 44.5)) - camera.location).to_track_quat("-Z", "Y").to_euler()
     )
     camera.data.type = "ORTHO"
-    camera.data.ortho_scale, camera.data.clip_end = 104, 450
+    camera.data.ortho_scale, camera.data.clip_end = 101, 450
     s.camera = camera
     for name, pos, power, size, rgb in [
-        ("Big softbox", (-75, -100, 145), 252000, 95, (1, 0.895, 0.8)),
-        ("Card", (65, -105, 70), 119000, 88, (0.76, 0.9, 1)),
-        ("Rim", (45, 59, 122), 285000, 65, (1, 0.88, 0.66)),
-        ("Low bounce", (-62, 18, 54), 74000, 62, (0.65, 0.9, 1)),
+        ("Big softbox", (102, -75, 156), 638000, 82, (1, 0.895, 0.8)),
+        ("Card", (-48, -111, 65), 38400, 94, (0.76, 0.9, 1)),
+        ("Rim", (-63, 54, 100), 182000, 68, (1, 0.88, 0.66)),
+        ("Low bounce", (72, -3, 29), 16700, 72, (0.65, 0.9, 1)),
     ]:
         light = node(name, loc=pos, data=bpy.data.lights.new(name, "AREA"))
         light.rotation_euler = (
@@ -153,118 +158,877 @@ def stage():
     return s
 
 
-def mortarboard(head):
-    twill = material("Midnight twill", "151A2C", 0.75, velvet=0.02)
-    trim = material("Silk grosgrain", "30354D", 0.42)
-    board = node("Graduation cap", head, (0, 1, 13))
-    board.rotation_euler = (radians(2), radians(3), radians(-3))
-    crown = cylinder("Crown", board, (0, 0, 2.8), 18.7, 10.1, twill, 1.24)
-    crown.scale.y = 0.94
-    cylinder("Ribbon", board, (0, 0, 1.6), 18.85, 1.45, trim, 0.48).scale.y = 0.94
-    top = box("Mortarboard", board, (0, 0, 8.53), (46.8, 46.8, 2.2), twill, 0.81)
-    top.rotation_euler.z = pi / 4
-    oval("Cap button", board, (0, 0, 9.65), (2, 2, 1.14), gold)
-    line(
-        "Cord",
-        board,
-        [(0, 0, 9.75), (12, -6.5, 9.93), (24, -10.1, 9.3), (25, -10.3, 7.9)],
-        0.52,
-        gold,
+def ground_shadow(name, x, z, width, depth, strength):
+    """Feathered, alpha-only shadow for an orthographic desktop view.
+
+    A horizontal floor would be edge-on to this camera. Each footprint is
+    projected onto the film plane behind Mimi. It only affects camera rays,
+    so the coat and paw shadows from the studio lights stay independent.
+    """
+    bpy.ops.mesh.primitive_plane_add(size=2, location=(x, 35, z), rotation=(pi / 2, 0, 0))
+    plane = bpy.context.object
+    plane.name = name
+    plane.scale = (width, depth, 1)
+    plane.display_type = "WIRE"
+    plane.visible_shadow = plane.visible_diffuse = plane.visible_glossy = False
+    plane.visible_transmission = plane.visible_volume_scatter = False
+    mat = bpy.data.materials.new(name)
+    if not mat.node_tree:
+        mat.use_nodes = True
+    plane.data.materials.append(mat)
+    tree = mat.node_tree
+    tree.nodes.clear()
+    tex = tree.nodes.new("ShaderNodeTexCoord")
+    radius = tree.nodes.new("ShaderNodeVectorMath")
+    radius.operation = "DISTANCE"
+    radius.inputs[1].default_value = (0.5, 0.5, 0)
+    fade = tree.nodes.new("ShaderNodeMapRange")
+    fade.interpolation_type = "SMOOTHSTEP"
+    fade.inputs["From Max"].default_value = 0.5
+    fade.inputs["To Min"].default_value = 1 - strength
+    fade.inputs["To Max"].default_value = 1
+    glass = tree.nodes.new("ShaderNodeBsdfTransparent")
+    out = tree.nodes.new("ShaderNodeOutputMaterial")
+    for i, n in enumerate((tex, radius, fade, glass, out)):
+        n.location = (235 * (i - 4), 0)
+    tree.links.new(tex.outputs["UV"], radius.inputs[0])
+    tree.links.new(radius.outputs["Value"], fade.inputs[0])
+    tree.links.new(fade.outputs[0], glass.inputs[0])
+    tree.links.new(glass.outputs[0], out.inputs[0])
+    return plane, fade.inputs["To Min"], strength, width, depth
+
+
+def shadow_rig():
+    # A broad cast shadow falls opposite the softbox. Closer to the floor
+    # each paw has a darker, narrower contact shadow.
+    shadows = [ground_shadow("Cast shadow", -4, 1.65, 45, 7.3, 0.235)]
+    for side in (-1, 1):
+        shadows.append(ground_shadow("Hind paw shadow", 20 * side, 2.45, 16, 3.86, 0.29))
+        shadows.append(ground_shadow("Front paw shadow", 9.7 * side, 0.46, 16.3, 3.40, 0.43))
+    # Depth separation keeps overlapping transparent footprints from z-fighting.
+    for i, (plane, *_) in enumerate(shadows):
+        plane.location.y += i
+    return shadows
+
+
+def pose_shadows(shadows, frame, lift, droop):
+    airborne = lift / 4.33
+    for i, (plane, transmission, strength, width, depth) in enumerate(shadows):
+        # The penumbra widens as the paws lift and contracts on landing.
+        front = i in (2, 4)
+        width_factor = 1 + (0.06 if not i else 0.21) * airborne + 0.04 * droop
+        height_factor = 1 + (0.07 if not i else 0.58) * airborne + (0.1 if front else 0) * droop
+        pose(plane, frame, scale=(width * width_factor, depth * height_factor, 1))
+        transmission.default_value = 1 - strength * (1 - (0.26 if not i else 0.87) * airborne)
+        transmission.keyframe_insert(data_path="default_value", frame=frame)
+
+
+def coat_material(label, base, tip, variation=0.2):
+    """Satin highlights on the fibers, warmer colour at their roots."""
+    m = material(label, base, 0.68)
+    nt = m.node_tree
+    info = nt.nodes.new("ShaderNodeHairInfo")
+    info.location = (-820, 380)
+    comb = nt.nodes.new("ShaderNodeMixRGB")
+    comb.location = (-600, 350)
+    comb.inputs[1].default_value = color(base)
+    comb.inputs[2].default_value = color(tip)
+    nt.links.new(info.outputs["Intercept"], comb.inputs[0])
+    shade = nt.nodes.new("ShaderNodeMixRGB")
+    shade.location = (-380, 350)
+    shade.blend_type = "MULTIPLY"
+    shade.inputs[2].default_value = (1 - variation,) * 3 + (1,)
+    nt.links.new(info.outputs["Random"], shade.inputs[0])
+    nt.links.new(comb.outputs[0], shade.inputs[1])
+    shader = nt.nodes.get("Principled BSDF")
+    nt.links.new(shade.outputs[0], shader.inputs["Base Color"])
+    shader.inputs["Specular IOR Level"].default_value = 0.115
+    if label in ("Ivory silk", "Chin", "Cotton"):
+        nt.links.new(shade.outputs[0], shader.inputs["Emission Color"])
+        shader.inputs["Emission Strength"].default_value = {
+            "Ivory silk": 0.028,
+            "Chin": 0.096,
+            "Cotton": 0.018,
+        }[label]
+    return m
+
+
+def cubic(a, b, c, d, t):
+    return b + 0.5 * t * ((c - a) + t * ((2 * a - 5 * b + 4 * c - d) + t * ((d - a) + 3 * (b - c))))
+
+
+def interp(points, v):
+    p = min(0.999999, max(0, v)) * (len(points) - 1)
+    i = int(p)
+    return cubic(
+        points[max(0, i - 1)], points[i], points[i + 1], points[min(i + 2, len(points) - 1)], p - i
     )
-    swing = node("Tassel hinge", board, (25, -10.3, 8))
-    line("Braid", swing, [(0, 0, 0), (0.1, 0, -5), (0, 0, -9.1)], 0.49, gold)
-    oval("Knot", swing, (0, 0, -9.2), (1.29, 1.29, 1.4), gold)
-    for n in range(10):
-        a = n * TAU / 10
-        line(
-            "Silk fringe",
-            swing,
-            [
-                (0.52 * cos(a), 0.52 * sin(a), -10),
-                (1.16 * cos(a), 1.16 * sin(a), -14),
-                (2 * cos(a), 2 * sin(a), -18.5 + 0.29 * cos(a * 3)),
-            ],
-            0.64,
-            gold,
+
+
+def loft(name, parent, sections, paint, steps=48):
+    """Soft closed volumes through rings defined by z, x, y, width and depth radii."""
+    verts, faces = [], []
+    rings = (len(sections) - 1) * 4 + 1
+    sections = [Vector(row[:3]) for row in sections], [Vector(row[3:]) for row in sections]
+    for i in range(rings):
+        z, x, y = interp(sections[0], i / (rings - 1))
+        w, d = interp(sections[1], i / (rings - 1))
+        for j in range(steps):
+            a = TAU * j / steps
+            verts.append((x + max(0.015, w) * cos(a), y + max(0.015, d) * sin(a), z))
+            if i:
+                a = (i - 1) * steps + j
+                b = (i - 1) * steps + (j + 1) % steps
+                faces.append((a, b, b + steps, a + steps))
+    faces.append(tuple(reversed(range(steps))))
+    faces.append(tuple(range((rings - 1) * steps, rings * steps)))
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(verts, [], faces)
+    mesh.materials.append(paint)
+    for p in mesh.polygons:
+        p.use_smooth = True
+    return node(name, parent, data=mesh)
+
+
+def fibers(name, parent, paint, locks):
+    """A single editable Curves object per coat region. Radius tapers to each tip."""
+    data = bpy.data.hair_curves.new(name)
+    data.add_curves([len(points) for points, r in locks])
+    vertices, radii = array("f"), array("f")
+    for points, r in locks:
+        for i, point in enumerate(points):
+            vertices.extend(point)
+            radii.append(r * (1 - 0.94 * (i / (len(points) - 1)) ** 2.25))
+    data.attributes["position"].data.foreach_set("vector", vertices)
+    data.attributes.new("radius", "FLOAT", "POINT").data.foreach_set("value", radii)
+    data.materials.append(paint)
+    return node(name, parent, data=data)
+
+
+def comb(
+    name, parent, paint, side, guides, count, radius=0.083, wave=0.18, scatter=0.32, tips=0.055
+):
+    """Groom locks with interpolated flow, independent flyaways and soft ends.
+
+    Face guides use Classic Mimi's 500px portrait landmarks. Each control
+    specifies distance from the midline, image height, and depth toward camera.
+    """
+    guides = [
+        [Vector((side * x / 5, -depth, (214 - y) / 5)) for x, y, depth in row] for row in guides
+    ]
+    locks = []
+    for i in range(count):
+        u = (i + rng.random()) / count
+        rails = [interp(row, u) for row in zip(*guides)]
+        length = rng.uniform(1 - tips, 1 + tips)
+        curl = wave * (rng.random() + 0.52)
+        phase = 6.28 * rng.random()
+        clump = sin(43 * u + cos(97 * u))
+        fly = 2.3 if i % 29 == 0 else 1
+        dx, dy, dz = [rng.gauss(0, scatter) * fly for _ in range(3)]
+        points = []
+        for j in range(10):
+            t = j / 9
+            p = interp(rails, min(0.99999, t * length))
+            if t * length > 1:
+                p += (rails[-1] - rails[-2]) * ((t * length - 1) * (len(rails) - 1))
+            p.x += dx + 0.20 * clump * sin(4 * t) + curl * sin(phase + 6 * t)
+            p.y += dy + 0.19 * clump + curl * cos(phase + 7 * t)
+            p.z += dz + 0.13 * sin(63 * u + 4 * t)
+            if name == "Breast":
+                p.y += max(0, (p.z + 17) * 0.38) + 2.2 * (max(0, t - 0.65) / 0.35) ** 2
+                p.x += side * (
+                    (0.85 * sin(t * 3.43 + u * 2.3) + 0.67 * sin(t * 2.67 + u * 11)) * sin(u * pi)
+                    - 0.68 * (1 - u)
+                )
+            if name in ("Paw feathers", "Leg feathers"):
+                p.x += side * 1.05 * (1 - u) ** 3
+                p.y += 2.6 * (1 - u) ** 6
+            if name == "Paw feathers":
+                p.x += side * (u - 0.5) * t
+                p.y -= 0.53 * sin(pi * t)
+            if name in ("Brow", "Parting", "Tear shading", "Moustache"):
+                # Comb hair away from the lid so blinks read clearly at 110 px.
+                ratio = ((p.x * side - 6.61) / 3.17) ** 2 + ((p.z - 8.72) / 3.47) ** 2
+                p.y += max(0, 1.22 - ratio) * 3.12
+            if name == "Brow":
+                p.y += min(3.6, max(0, p.z - 10.16) * 0.65)
+                p.y += max(0, p.z - 11.9) * 0.54
+            points.append(p)
+        locks.append((points, radius * rng.uniform(0.56, 1.18) / fly**0.53))
+    return fibers(name, parent, paint, locks)
+
+
+def mortarboard(head):
+    cloth = material("Black felt", "151514", 0.8)
+    satin = material("Ribbon", "1B1B1D", 0.38)
+    thread = material("Silk", "101012", 0.63)
+    for m in (cloth, thread):
+        m.node_tree.nodes.get("Principled BSDF").inputs["Specular IOR Level"].default_value = 0.055
+    # The diamond in Classic is the underside. Its front corner is above the eyes.
+    board = node("Graduation cap", head, (0, 0.6, 24.7))
+    square = box("Board", board, (0, 0, 0), (46.55, 46.55, 0.86), cloth, 0.32)
+    square.rotation_euler = (radians(-20.4), 0, pi / 4)
+    square.rotation_mode = "ZXY"
+    for name, bottom, height, rad, mat in [
+        ("Cloth crown", 14.4, 11.4, 16.67, cloth),
+        ("Bound edge", 13.65, 2.73, 17.41, satin),
+    ]:
+        verts, faces = [], []
+        n = 144
+        for z, r in [
+            (bottom, rad - 0.31),
+            (bottom + 0.30, rad),
+            (bottom + height - 0.28, rad - 0.48),
+            (bottom + height, rad - 0.74),
+        ]:
+            for i in range(n):
+                a = i * TAU / n
+                lowered = 1.97 * max(0, -sin(a)) ** 4 * exp(-abs(cos(a)) * 4)
+                y = r * sin(a) * 1.055
+                top = 24.54 - y * 0.364
+                h = top - (bottom + height - z) if height > 6 and z > 21 else z - lowered
+                verts.append((r * cos(a), y, h))
+        for row in range(3):
+            for i in range(n):
+                a = row * n + i
+                b = row * n + (i + 1) % n
+                faces.append((a, b, b + n, a + n))
+        faces.append(tuple(reversed(range(n))))
+        faces.append(tuple(range(n * 3, n * 4)))
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(verts, [], faces)
+        mesh.materials.append(mat)
+        for p in mesh.polygons:
+            p.use_smooth = True
+        node(name, head, data=mesh)
+    line(
+        "Front seam",
+        head,
+        [(0, -18.41, 11.81), (0, -17.62, 15.92), (0, -17.12, 25.03)],
+        0.155,
+        thread,
+    )
+    hinge = node("Tassel hinge", head, (21.7, -10.07, 28.8))
+    line("Cord", hinge, [(0, 0, 0), (0.07, 0, -3), (0, 0, -6.2)], 0.33, thread)
+    oval("Knot", hinge, (0, 0, -6.65), (1.05, 1.05, 1.47), thread)
+    cylinder("Wrap", hinge, (0, 0, -8.19), 1.27, 1.26, satin, 0.26)
+    loft(
+        "Fringe",
+        hinge,
+        [
+            (-28.5, 0, 0, 2.8, 2.2),
+            (-24, 0, 0, 2.59, 2.0),
+            (-12, 0, 0, 2.11, 1.95),
+            (-8.68, 0, 0, 1.06, 1.04),
+        ],
+        thread,
+    )
+    fringe = []
+    for i in range(174):
+        a = i * TAU / 174
+        r = rng.uniform(2.84, 3.54)
+        fringe.append(
+            (
+                [
+                    (r * t * cos(a), r * t * sin(a), z)
+                    for t, z in [
+                        (0.32, -8.4),
+                        (0.73, -13.1),
+                        (0.82, -21),
+                        (1, rng.uniform(-29.25, -28.3)),
+                    ]
+                ],
+                rng.uniform(0.082, 0.137),
+            )
         )
-    cylinder("Binding", swing, (0, 0, -11.2), 1.52, 1.25, teal, 0.3)
-    return swing
+    fibers("Tassel threads", hinge, thread, fringe)
+    return hinge
 
 
 def puppy_face(head):
-    iris = material("Chestnut", "563123", 0.32)
-    eye = material("Onyx", "120E18", 0.18)
-    glint = material("Eye lights", "FFFBF4", 0.2, glow=0.65)
-    pink = material("Rosy pink", "FA7580", 0.45)
-    smile = material("Smile", "4C2530", 0.65)
-    oval("Cotton", head, (0, 0, 0), (24.3, 19.65, 21), fur, taper=-0.08)
+    iris = material("Warm brown", "38221B", 0.32)
+    eye = material("Pupil", "0A0807", 0.18)
+    glint = material("Small catchlight", "FFFAEE", 0.18, glow=0.64)
+    tear = material("Eye contour", "674837", 0.87)
+    leather = material("Nose leather", "151414", 0.41)
+    depth = material("Nostril", "040303", 0.93)
+    loft(
+        "Skull",
+        head,
+        [
+            (-14.6, 0, -2, 2, 2),
+            (-12, 0, -2, 11.9, 12.9),
+            (-6, 0, -0.8, 16.9, 16.25),
+            (2, 0, 0, 16.9, 16.9),
+            (9.2, 0, 0, 15.2, 15.33),
+            (15.3, 0, 0, 14.4, 14.8),
+            (19, 0, 0, 9, 10),
+            (21, 0, 0, 3, 3),
+        ],
+        fur,
+    )
+    oval("Jaw", head, (0, -13, -10.65), (10.45, 7.56, 6.53), fur)
+    oval("Nasal bridge", head, (0, -15.0, 2.52), (5, 5.67, 6.08), fur)
+    line(
+        "Lip",
+        head,
+        [
+            (-2.48, -21.6, -4.32),
+            (-1.26, -22.95, -3.92),
+            (0, -23.38, -3.87),
+            (1.26, -22.95, -3.92),
+            (2.48, -21.6, -4.32),
+        ],
+        0.18,
+        ink,
+    )
+    line("Philtrum", head, [(0, -24.4, -1.62), (0, -23.9, -2.86), (0, -23.26, -3.94)], 0.228, ink)
+    oval("Nose", head, (0, -23.95, 0.13), (3.32, 2.75, 2.48), leather, taper=0.24)
     ears, eyes, lids = [], [], []
-    for side in (-1, 1):
-        ear = node("Ear", head, (side * 18.6, -0.2, 7.4))
+    for s in (-1, 1):
+        oval("Nostril", head, (1.89 * s, -26.18, -0.21), (0.79, 0.58, 0.67), depth, s * 24)
+        line(
+            "Nose wing",
+            head,
+            [(1.6 * s, -26.54, -0.54), (2.34 * s, -25.99, -0.75), (3.03 * s, -25.22, -0.13)],
+            0.16,
+            depth,
+        )
+        oval("Cheek", head, (s * 8.7, -9, -3.88), (8.58, 8.31, 9.98), fur, ry=-13 * s)
+        oval("Whisker pad", head, (s * 5.47, -17.2, -2.38), (6.13, 5.08, 6.82), fur, ry=-27 * s)
+        ear = node("Ear hinge", head, (15.5 * s, 0, 11.3))
         ears.append(ear)
-        oval("Silky ear", ear, (side * 3.9, 0, -10.4), (8.6, 11.6, 15.1), ear_fur, 9 * side, -0.12)
-        for dx, y, z, tilt, r in [
-            (1.3, -6.8, -13.1, -6, 5),
-            (4.8, -5, -12.8, -9, 5.2),
-            (8.4, -1.6, -12, -17, 4.1),
-        ]:
-            oval("Ear curl", ear, (side * dx, y, z), (r, 5, 11.5), ear_fur, tilt * side, 0.16)
-        oval("Cheek", head, (side * 13, -9.2, -6.5), (9.5, 7.35, 10), fur, side * 18)
-        oval("Cheek tuft", head, (side * 17, -8.7, -7.5), (5.95, 4.8, 7.9), fur, -side * 26, 0.21)
-        oval("Fringe", head, (side * 9.9, -12.7, 10.77), (7.38, 3.8, 3.64), fur, -side * 24, 0.14)
-        socket = node("Blink", head, (side * 9.67, -17.8, 1.33))
-        socket.rotation_euler.z = side * 0.32
+        base = node("Ear", ear, (-15.5 * s, 0, -11.3))
+        loft(
+            "Drop ear",
+            base,
+            [
+                (-9.45, 19.1 * s, -0.6, 2.3, 2.5),
+                (-8.14, 20 * s, -0.5, 5.44, 6.73),
+                (-4, 20.2 * s, -0.6, 6, 8.4),
+                (2, 19.2 * s, -0.35, 5.72, 8.45),
+                (9, 16.95 * s, -0.16, 4.46, 7.1),
+                (14.6, 13.4 * s, 0, 2.2, 3.8),
+            ],
+            ear_fur,
+        )
+        comb(
+            "Ear coat",
+            base,
+            silk,
+            s,
+            [
+                [(55, 143, 8), (63, 169, 10), (63, 209, 11), (64, 242, 11), (76, 267, 10)],
+                [(61, 143, 9), (72, 171, 11), (77, 211, 12), (76, 247, 11), (83, 266, 10)],
+                [(67, 143, 9), (85, 169, 11), (93, 211, 10), (94, 245, 10), (102, 259, 9)],
+                [(72, 146, 6), (96, 164, 9.8), (111, 204, 9.43), (115, 241, 8.2), (118, 254, 5.8)],
+                [(76, 147, 4), (102, 160, 6.7), (120, 200, 7.2), (127, 234, 5.3), (131, 248, 3)],
+                [(76, 147, 1), (99, 165, 2), (121, 198, 2.3), (131, 228, 2), (126, 244, 1)],
+            ],
+            1930,
+            0.104,
+            0.255,
+            0.42,
+            0.03,
+        )
+        oval("Socket", head, (s * 6.66, -15.13, 8.48), (3.28, 1.95, 3.12), tear)
+        socket = node("Blink", head, (s * 6.61, -16.71, 8.72))
         eyes.append(socket)
-        oval("Iris", socket, (0, 0, 0), (4.1, 2.43, 4.65), iris)
-        oval("Pupil", socket, (-side * 0.2, -0.8, 0.48), (3.66, 2.14, 3.84), eye)
-        oval("Window", socket, (-1, -2.77, 1.84), (1.02, 0.44, 1.06), glint)
-        oval("Pinpoint", socket, (1.62, -2.71, -0.36), (0.45, 0.32, 0.45), glint)
-        lid = node("Lid", head, (side * 9.67, -18.22, 1.35))
-        lid.rotation_euler.z = side * 0.45
-        line("Sleeping", lid, [(-3.73, 0.21, 0.5), (0, -0.67, -0.82), (3.73, 0.21, 0.5)], 0.59, ink)
+        socket.rotation_euler.z = s * 0.16
+        oval("Rim", socket, (0, 0, 0), (2.67, 1.58, 2.66), ink)
+        oval("Dark eye", socket, (0, -0.42, 0.03), (2.50, 1.67, 2.51), iris)
+        oval("Pupil", socket, (-0.16 * s, -0.79, 0.15), (2.05, 1.54, 2.11), eye)
+        oval("Catchlight", socket, (0.49, -2.16, 0.98), (0.283, 0.205, 0.315), glint)
+        lid = node("Eyelids", head, (s * 6.61, -16.32, 8.52))
         lids.append(lid)
-    mouth = oval("Mouth", head, (0, -21.15, -9.47), (4.39, 2.35, 3.66), smile)
-    tongue = node("Tongue", head, (0, -23.13, -9.84))
-    oval("Tongue tip", tongue, (0, 0, -1.66), (2.96, 1.22, 3.35), pink)
-    line("Crease", tongue, [(0, -1.15, -0.41), (0, -1.21, -2.41)], 0.16, smile)
-    for side in (-1, 1):
-        oval("Muzzle", head, (side * 4.85, -18.8, -5.66), (6.91, 5.97, 5.79), fur, 15 * side)
-    oval("Nose", head, (0, -24.21, -3.1), (4.55, 3.18, 3.45), ink, taper=0.28)
-    return ears, eyes, lids, tongue, mouth
+        oval("Closed eye", lid, (0, 0, 0), (3.02, 1.21, 3.12), ear_fur)
+        patch = []
+        for i in range(136):
+            x = -3.25 + i * 6.5 / 135
+            y = rng.uniform(-1.02, -0.88) + 0.035 * x * x
+            patch.append(
+                (
+                    [
+                        (x + 0.04 * s, y, rng.uniform(3.3, 4.1)),
+                        (x, y - 0.22, 1.24),
+                        (x + 0.14 * s, y - 0.37, -0.43),
+                        (x + 0.37 * s, y + 0.07, rng.uniform(-3.65, -2.36)),
+                    ],
+                    0.078,
+                )
+            )
+        fibers("Resting lids", lid, silk, patch)
+        line(
+            "Lash",
+            lid,
+            [
+                (-2.62, -1.39, 0.19),
+                (-1.2, -1.69, -0.48),
+                (0, -1.83, -0.72),
+                (1.2, -1.69, -0.48),
+                (2.62, -1.39, 0.19),
+            ],
+            0.258,
+            ink,
+        )
+        comb(
+            "Tear shading",
+            head,
+            honey,
+            s,
+            [
+                [
+                    (20, 153, 16.1),
+                    (19, 168, 16.6),
+                    (22, 175, 16.81),
+                    (24, 184, 17.4),
+                    (29, 193, 17.7),
+                ],
+                [
+                    (25, 154, 16.56),
+                    (21, 163, 17),
+                    (23, 176, 17.4),
+                    (32, 187, 17.4),
+                    (46, 199, 17.4),
+                ],
+                [
+                    (34, 151, 16.2),
+                    (41, 159, 16.8),
+                    (45, 175, 16.54),
+                    (51, 188, 16.9),
+                    (57, 205, 16.1),
+                ],
+                [
+                    (41, 150, 15.2),
+                    (49, 160, 15.75),
+                    (50, 176, 16),
+                    (55, 187, 16.9),
+                    (66, 210, 15.4),
+                ],
+            ],
+            360,
+            0.066,
+            0.085,
+            0.11,
+            0.08,
+        )
+        comb(
+            "Brow",
+            head,
+            silk,
+            s,
+            [
+                [(0, 132, 15.3), (1, 146, 16.59), (5, 160, 17.65), (9, 175, 18.3), (12, 187, 19.1)],
+                [
+                    (1, 132, 15.6),
+                    (6, 143, 17.2),
+                    (13, 154, 17.62),
+                    (14, 170, 17.63),
+                    (22, 185, 18.2),
+                ],
+                [
+                    (5, 130, 15.2),
+                    (19, 140, 17.8),
+                    (33, 146, 17.66),
+                    (42, 156, 17.21),
+                    (49, 171, 16.75),
+                ],
+                [
+                    (13, 130, 15.3),
+                    (36, 140, 17.1),
+                    (53, 161, 16.96),
+                    (63, 191, 16.5),
+                    (70, 210, 16.2),
+                ],
+                [
+                    (29, 130, 14.6),
+                    (51, 146, 16.17),
+                    (64, 176, 15.75),
+                    (69, 207, 15.21),
+                    (79, 242, 12.2),
+                ],
+                [
+                    (48, 134, 11.96),
+                    (65, 153, 13.9),
+                    (76, 181, 13.2),
+                    (80, 215, 12.8),
+                    (85, 253, 9.23),
+                ],
+                [
+                    (58, 143, 9.1),
+                    (72, 157, 11.43),
+                    (82, 187, 10.87),
+                    (88, 213, 11),
+                    (88, 252, 9.42),
+                ],
+            ],
+            1420,
+            0.094,
+            0.145,
+            0.22,
+            0.068,
+        )
+        comb(
+            "Parting",
+            head,
+            silk,
+            s,
+            [
+                [
+                    (0, 154, 16.32),
+                    (0, 173, 18.42),
+                    (0, 185, 20.35),
+                    (1, 195, 22.07),
+                    (3, 206, 23.21),
+                ],
+                [
+                    (4, 153, 16.02),
+                    (7, 175, 18.4),
+                    (11, 184, 20.56),
+                    (14, 195, 21.82),
+                    (17, 202, 22.79),
+                ],
+                [
+                    (9, 166, 17.82),
+                    (13, 175, 18.73),
+                    (17, 184, 19.88),
+                    (21, 192, 21.88),
+                    (26, 201, 22.1),
+                ],
+            ],
+            354,
+            0.071,
+            0.11,
+            0.19,
+            0.05,
+        )
+        comb(
+            "Beard",
+            head,
+            cream,
+            s,
+            [
+                [(0, 233, 20.23), (1, 249, 21.5), (3, 267, 21.23), (2, 283, 20.46), (3, 296, 18)],
+                [(4, 231, 20.18), (9, 246, 21.97), (12, 263, 22), (11, 281, 21.17), (10, 296, 18)],
+                [
+                    (13, 234, 20.49),
+                    (19, 246, 22.71),
+                    (26, 265, 22.31),
+                    (25, 286, 20.36),
+                    (22, 298, 17.5),
+                ],
+                [
+                    (27, 229, 19.6),
+                    (35, 248, 21.86),
+                    (40, 266, 21.7),
+                    (43, 283, 19.4),
+                    (34, 296, 16),
+                ],
+                [
+                    (35, 224, 18.3),
+                    (43, 247, 19.25),
+                    (53, 267, 18.44),
+                    (54, 280, 16.2),
+                    (44, 291, 14.3),
+                ],
+            ],
+            950,
+            0.089,
+            0.215,
+            0.38,
+            0.06,
+        )
+        comb(
+            "Inner whiskers",
+            head,
+            honey,
+            s,
+            [
+                [
+                    (1, 212, 22.1),
+                    (6, 217, 23.5),
+                    (10, 225, 23.8),
+                    (12, 239, 23.4),
+                    (28, 252, 22.31),
+                ],
+                [
+                    (10, 206, 22.13),
+                    (22, 211, 24.34),
+                    (28, 223, 24.17),
+                    (37, 244, 23.74),
+                    (41, 269, 23.03),
+                ],
+                [
+                    (22, 206, 22.16),
+                    (31, 213, 23.39),
+                    (42, 228, 23.06),
+                    (46, 250, 22.35),
+                    (44, 278, 20),
+                ],
+            ],
+            572,
+            0.079,
+            0.13,
+            0.24,
+            0.085,
+        )
+        comb(
+            "Moustache",
+            head,
+            silk,
+            s,
+            [
+                [
+                    (1, 195, 21.15),
+                    (11, 201, 23.1),
+                    (25, 215, 24.27),
+                    (32, 232, 24.54),
+                    (39, 252, 23.51),
+                    (37, 261, 22.46),
+                ],
+                [
+                    (2, 192, 20.74),
+                    (21, 196, 23.84),
+                    (37, 212, 24.34),
+                    (45, 233, 24.04),
+                    (47, 259, 22.96),
+                    (42, 281, 20),
+                ],
+                [
+                    (4, 188, 20.32),
+                    (27, 190, 22.98),
+                    (48, 206, 23.18),
+                    (58, 236, 23.22),
+                    (57, 268, 22.12),
+                    (44, 289, 19),
+                ],
+                [
+                    (14, 184, 18.58),
+                    (41, 193, 21.17),
+                    (60, 216, 21.22),
+                    (68, 248, 20.17),
+                    (63, 273, 19.32),
+                    (51, 289, 16.5),
+                ],
+                [
+                    (27, 185, 17.13),
+                    (50, 192, 18.21),
+                    (68, 216, 17.4),
+                    (75, 245, 16.2),
+                    (69, 268, 15.7),
+                    (56, 282, 13.56),
+                ],
+                [
+                    (43, 185, 15.57),
+                    (62, 201, 15.42),
+                    (74, 220, 15.08),
+                    (81, 242, 13.93),
+                    (77, 259, 12.11),
+                    (66, 275, 10.9),
+                ],
+            ],
+            1650,
+            0.085,
+            0.157,
+            0.29,
+            0.049,
+        )
+    return ears, eyes, lids
 
 
 def body_rig(root):
-    body = node("Chest", root, (0, 0, 24.5))
-    oval("Body", body, (0, 1, -1), (18.6, 15, 21.3), fur, taper=-0.17)
-    oval("Bib", body, (0, -8, 0.1), (14.5, 9.73, 16.8), fur)
-    oval("Collar", body, (0, -0.2, 10.1), (17.65, 16.97, 5.70), teal)
-    tag = node("Paw charm", body, (0, -18.4, 6.26))
-    oval("Enamel", tag, (0, 0, 0), (3.99, 1.21, 4.23), gold)
-    oval("Pad", tag, (0, -1.14, -0.74), (1.7, 0.39, 1.43), teal)
-    for i in [-1, 0, 1]:
-        oval("Toe", tag, (i * 1.52, -1.13, 1.76 - 0.62 * abs(i)), (0.61, 0.32, 0.76), teal, 17 * i)
+    body = node("Breathing", root, (0, 0, 24))
+    loft(
+        "Chest",
+        body,
+        [
+            (-20, 0, 2, 10, 9),
+            (-14, 0, 1.3, 18.3, 14.4),
+            (-6, 0, 1.2, 20.72, 16.9),
+            (5, 0, 1, 21.64, 16.21),
+            (11, 0, 1.34, 19.86, 14.7),
+            (18, 0, 2, 14.8, 12.3),
+            (25, 0, 2, 9, 7),
+        ],
+        fur,
+    )
+    chest = node("Chest coat", body, (0, 0.27, 27.2))
     paws = []
-    for side in (-1, 1):
-        oval("Haunch", root, (side * 14.77, 3.4, 12.35), (9.74, 12.54, 11.84), fur, -8 * side)
-        oval("Hind paw", root, (side * 18.6, -2.6, 5.25), (7.02, 10.65, 5.2), fur)
-        leg = node("Front leg", root, (side * 9.78, -10.02, 23.64))
-        oval("Foreleg", leg, (0, -0.4, -8.67), (7.15, 6.58, 12.78), fur, side * 4)
-        paw = node("Paw", leg, (0, -4.54, -18.12))
-        oval("Foot", paw, (0, 0, 0.48), (8.12, 9.72, 6.11), fur)
+    for s in (-1, 1):
+        oval(
+            "Sitting haunch", root, (s * 16.42, 5.75, 11.56), (7.53, 10.36, 10.12), fur, ry=-13 * s
+        )
+        oval("Hind paw", root, (s * 20.52, 1.33, 6.99), (6.92, 10.45, 4.27), fur, ry=-16 * s)
+        leg = node("Elbow", root)
+        loft(
+            "Front leg",
+            leg,
+            [
+                (-17, 0, -2, 4.3, 3.8),
+                (-14, 0, -1.7, 7.6, 5.63),
+                (-8, 0, 0, 8.13, 7.36),
+                (2, 0, 0, 8.41, 7.62),
+                (8, 0, 1.7, 7.36, 7.26),
+                (11, 0, 3.8, 4, 4),
+            ],
+            fur,
+        )
+        paw = node("Paw", leg, (0, -3.9, -19.1))
+        oval("Foot", paw, (0, 0, 0.77), (8.6, 7.6, 4.4), fur)
         for i in (-1, 0, 1):
-            oval("Toe", paw, (3.65 * i, -6.31 + abs(i), -0.74), (3.92, 4.68, 4.32), fur)
+            oval("Toe", paw, (3.32 * i, -6.11 + abs(i), -0.97), (3.27, 3.48, 3.09), fur)
         paws.append((leg, paw))
-    tail = node("Wag", root, (-14, 9, 12))
-    oval("Tail", tail, (-10, 0, 5), (11.8, 5.9, 6.96), fur, 21)
-    oval("Plume", tail, (-18, 0, 11.44), (6.42, 6.01, 11.42), fur, -27, -0.12)
-    oval("Tail curl", tail, (-18.7, 0, 17.41), (5.66, 5.96, 7.77), fur, 22)
-    oval("Tip", tail, (-15.55, 0.28, 20.24), (5.01, 5.16, 5.03), fur, 20)
-    return body, tag, paws, tail
+        leg_fur = node("Leg coat", leg, (-9.8 * s, 8.2, 27.6))
+        comb(
+            "Leg feathers",
+            leg_fur,
+            cotton,
+            s,
+            [
+                [(8, 346, 10), (3, 373, 11), (6, 402, 13), (6, 429, 14.52), (5, 449, 16)],
+                [(19, 334, 14), (17, 374, 14.6), (14, 403, 15), (13, 436, 16.56), (9, 453, 18.23)],
+                [
+                    (37, 340, 15),
+                    (36, 374, 16.75),
+                    (36, 402, 17.4),
+                    (36, 428, 18.42),
+                    (31, 448, 19.36),
+                ],
+                [
+                    (63, 343, 15),
+                    (57, 373, 17.7),
+                    (63, 403, 17.73),
+                    (62, 431, 18.9),
+                    (61, 454, 20.34),
+                ],
+                [
+                    (86, 340, 10),
+                    (83, 374, 13.2),
+                    (87, 397, 13.64),
+                    (85, 423, 14.53),
+                    (93, 450, 15.2),
+                ],
+                [
+                    (103, 347, 5),
+                    (100, 378, 8.5),
+                    (96, 406, 9.2),
+                    (98, 428, 10.72),
+                    (100, 448, 10.99),
+                ],
+            ],
+            1350,
+            0.122,
+            0.33,
+            0.41,
+            0.109,
+        )
+        sock = node("Paw coat", paw, (-9.8 * s, 12.1, 46.7))
+        comb(
+            "Paw feathers",
+            sock,
+            cotton,
+            s,
+            [
+                [(5, 428, 15), (4, 449, 16), (2, 462, 16)],
+                [(21, 431, 15.7), (14, 450, 20.42), (9, 463, 20.4)],
+                [(38, 437, 16.9), (32, 449, 22.58), (27, 466, 22.05)],
+                [(59, 436, 16.4), (55, 452, 23), (58, 467, 22.36)],
+                [(76, 437, 16.41), (82, 454, 21.32), (85, 464, 19.52)],
+                [(93, 425, 12), (97, 448, 14), (99, 459, 13)],
+            ],
+            731,
+            0.094,
+            0.27,
+            0.30,
+            0.055,
+        )
+        comb(
+            "Breast",
+            chest,
+            cotton,
+            s,
+            [
+                [(0, 259, 10), (1, 299, 14.97), (3, 339, 17.74), (3, 374, 18.27), (1, 399, 17.76)],
+                [
+                    (9, 260, 11),
+                    (18, 302, 16.89),
+                    (21, 341, 18.38),
+                    (23, 380, 18.74),
+                    (22, 402, 18.24),
+                ],
+                [
+                    (27, 266, 10),
+                    (39, 308, 16.7),
+                    (48, 345, 17.6),
+                    (47, 379, 17.88),
+                    (48, 401, 17.54),
+                ],
+                [(53, 260, 11), (70, 295, 15.56), (80, 335, 15.24), (76, 372, 16), (73, 391, 16.4)],
+                [
+                    (68, 252, 4),
+                    (92, 291, 10.18),
+                    (98, 320, 10.63),
+                    (99, 353, 10.32),
+                    (97, 393, 12.32),
+                ],
+                [
+                    (78, 258, 1),
+                    (102, 280, 4.1),
+                    (108, 319, 2.95),
+                    (108, 350, 2.43),
+                    (105, 379, 5.1),
+                ],
+            ],
+            2420,
+            0.118,
+            0.45,
+            0.43,
+            0.118,
+        )
+        comb(
+            "Hind leg",
+            node("Haunch coat", root, (0, 0, 51.2)),
+            silk,
+            s,
+            [
+                [(82, 355, 1), (83, 396, 6), (90, 425, 7.82), (91, 444, 8)],
+                [(100, 356, 0), (110, 396, 5), (114, 419, 8.23), (117, 441, 8)],
+                [(108, 368, -1), (119, 397, 4), (127, 422, 5.31), (134, 437, 4.32)],
+                [(109, 373, -1), (129, 398, 1), (136, 420, 1.96), (136, 432, 1)],
+            ],
+            720,
+            0.095,
+            0.18,
+            0.32,
+            0.053,
+        )
+    # A Coton's plumed tail lies behind her when she sits. It fans out on a hop.
+    tail = node("Wag", root, (-13, 10, 8))
+    arc = node("Plume", tail, (13, -10, 43.2))
+    comb(
+        "Tail",
+        arc,
+        silk,
+        -1,
+        [
+            [(66, 429, -10), (106, 431, -11), (127, 398, -8), (113, 376, -7), (99, 369, -6)],
+            [(66, 432, -10), (110, 432, -10), (136, 404, -7), (129, 375, -6), (108, 347, -6)],
+            [(65, 435, -9), (117, 440, -9), (150, 411, -8), (141, 375, -6), (111, 336, -5)],
+            [(67, 437, -8), (132, 439, -9), (156, 402, -8), (147, 363, -6), (119, 325, -5)],
+        ],
+        1280,
+        0.12,
+        0.37,
+        0.38,
+        0.07,
+    )
+    return body, paws, tail
 
 
 def reading():
     paper = material("Ivory paper", "FFF2D6")
-    book = node("Open book", loc=(0, -26, 11))
+    book = node("Open book", loc=(0, -28, 13.86))
     book.rotation_euler.x = radians(28)
     for side in [-1, 1]:
         half = node("Cover", book)
@@ -302,11 +1066,13 @@ def pulse(x, a, b, c):
 
 def animate(scene):
     root = node("Mimi")
-    body, tag, paws, tail = body_rig(root)
+
     head = node("Head", root)
-    ears, eyes, lids, tongue, mouth = puppy_face(head)
+    ears, eyes, lids = puppy_face(head)
     tassel = mortarboard(head)
+    body, paws, tail = body_rig(root)
     book, turn = reading()
+    shadows = shadow_rig()
     start = 1
     for action, count in MOTIONS.items():
         scene.timeline_markers.new(action, frame=start)
@@ -319,79 +1085,74 @@ def animate(scene):
             lift = crouch = ear_flick = wag = 0
             eyes_closed = 0
             swing, droop, tail_drop = 0, 0, 0
-            tongue_size = 0.85 + 0.10 * breath
             if action == "idle":
                 look = pulse(u, 0.14, 0.30, 0.59)
                 back = pulse(u, 0.53, 0.70, 0.91)
-                roll = 0.18 * look - 0.098 * back
-                gaze = -0.28 * look + 0.23 * back
-                nod = 0.055 * sin(2 * t)
-                wag = 0.18 * sin(4 * t)
+                roll = 0.128 * look - 0.093 * back
+                gaze = -0.239 * look + 0.215 * back
+                nod = 0.046 * sin(2 * t)
+                wag = 0.103 * sin(4 * t)
                 ear_flick = 0.12 * pulse(u, 0.28, 0.34, 0.42)
                 eyes_closed = pulse(u, 0.035, 0.077, 0.105) + pulse(u, 0.67, 0.70, 0.73)
                 swing = 0.086 * sin(2 * t)
             elif action == "working":
-                nod = 0.293 + 0.046 * sin(t * 2)
+                nod = 0.175 + 0.042 * sin(t * 2)
                 gaze = -0.17 * cos(t * 2)
                 roll = -0.047 * sin(t)
                 eyes_closed = pulse(u, 0.417, 0.46, 0.504)
                 wag = 0.092 * sin(2 * t)
-                tongue_size = 0
             elif action == "alert":
-                roll = 0.255 * cos(t)
-                nod = -0.12 - 0.074 * cos(2 * t)
-                ear_flick = 0.23 * (0.5 + 0.5 * cos(2 * t))
+                roll = 0.168 * cos(t)
+                nod = -0.024 - 0.047 * cos(2 * t)
+                ear_flick = 0.131 * (0.5 + 0.5 * cos(2 * t))
                 wag = 0.24 * sin(4 * t)
                 eyes_closed = pulse(u, 0.72, 0.78, 0.84)
-                swing = 0.16 * sin(t)
+                swing = 0.124 * sin(t)
             elif action == "nap":
                 droop = 1
-                roll, nod = -0.104, 0.061 + 0.014 * breath
-                eyes_closed, tongue_size = 1, 0
-                tail_drop, wag = -0.56, 0.033 * sin(t)
+                eyes_closed = 1
+                roll, nod = -0.058, 0.059 + 0.014 * breath
+                tail_drop, wag = -0.09, 0.033 * sin(t)
             elif action == "wake":
                 jump = max(0, 1 - ((u - 0.4) / 0.206) ** 2)
-                lift = 9.75 * jump
+                lift = 4.33 * jump
                 crouch = 4.1 * pulse(u, 0, 0.145, 0.25) + 4.6 * pulse(u, 0.54, 0.65, 0.78)
-                nod = 0.053 * crouch - 0.19 * jump
+                nod = 0.041 * crouch - 0.047 * jump
                 roll = -0.103 * pulse(u, 0.68, 0.84, 1)
-                ear_flick = 0.65 * pulse(u, 0.32, 0.54, 0.76)
+                ear_flick = 0.38 * pulse(u, 0.32, 0.54, 0.76)
                 wag = 0.27 * sin(t * 4)
-                swing = 0.36 * sin(t * 2) * sin(t / 2)
+                swing = 0.19 * sin(t * 2) * sin(t / 2)
                 eyes_closed = pulse(u, 0.06, 0.146, 0.24) + pulse(u, 0.55, 0.64, 0.72)
-                tongue_size += 0.23 * jump
 
             # Head and chest settle down onto the front paws for a nap.
-            pose(root, frame, (0, 0, lift), (0, 0, -0.052))
+            pose_shadows(shadows, frame, lift, droop)
+            pose(root, frame, (0, 0, lift), (0, 0, 0))
             pose(
                 body,
                 frame,
-                (0, 0, 24.5 + 0.52 * breath - 9 * droop - crouch * 0.59),
+                (0, 0, 24 + 0.47 * breath - 5.7 * droop - crouch * 0.59),
                 (0.17 * droop, 0.012 * breath, 0),
                 (1, 1, 1 + 0.018 * breath - 0.19 * droop),
             )
             pose(
                 head,
                 frame,
-                (0, -0.5 - 10 * droop, 56.9 + 0.74 * breath - 30.56 * droop - crouch),
+                (0, -0.5 - 10 * droop, 51.2 + 0.46 * breath - 27.65 * droop - crouch),
                 (nod, roll, gaze),
             )
-            pose(tag, frame, angles=(0, 0.10 * sin(2 * t) + 0.014 * lift, 0))
-            pose(tail, frame, angles=(0, tail_drop + wag, 0.28 * sin(t * 3) * (1 - droop)))
-            pose(tassel, frame, angles=(-nod - 0.14, -roll + swing + 0.055, 0))
-            pose(tongue, frame, scale=(1, 1, tongue_size) if tongue_size else (0.001,) * 3)
-            pose(mouth, frame, scale=(1, 1, 0.21 if not tongue_size else 1))
+            pose(tail, frame, angles=(0, tail_drop + wag, 1.52 + 0.07 * sin(t * 3) - 0.27 * lift))
+            pose(tassel, frame, angles=(-nod - 0.154, -roll + swing - 0.044, 0))
             for i, side in enumerate((-1, 1)):
                 pose(
                     ears[i],
                     frame,
                     angles=(0.04 * breath, -side * (ear_flick + 0.08 * droop) - 0.25 * roll, 0),
                 )
-                pose(paws[i][1], frame, angles=(0.8 * droop, 0, 0))
+                pose(paws[i][1], frame, angles=(0.83 * droop, 0, 0))
                 pose(
                     paws[i][0],
                     frame,
-                    loc=(side * (9.78 + 0.78 * droop), -10.02 - 3 * droop, 23.64 - 9.08 * droop),
+                    loc=(side * (9.8 + 0.78 * droop), -8.2 - 3 * droop, 23.6 - 9.14 * droop),
                     angles=(-0.085 * lift / 10 - 0.84 * droop, -side * 0.021 * lift, 0),
                 )
                 closed = eyes_closed > 0.83
@@ -414,7 +1175,7 @@ def animate(scene):
 
 
 def main():
-    global fur, ear_fur, teal, ink, gold
+    global fur, ear_fur, teal, ink, gold, rng, silk, honey, cream, cotton
     cli = argparse.ArgumentParser()
     cli.add_argument("output", type=Path)
     cli.add_argument("--test", type=int, nargs="+")
@@ -423,10 +1184,15 @@ def main():
     out.mkdir(exist_ok=True, parents=True)
     s = stage()
     fur = material("Cotton white", "FFFBF4", 0.75, velvet=0.2)
-    ear_fur = material("Warm ivory", "EFDFCB", 0.72, velvet=0.24)
+    ear_fur = material("Warm ivory", "EDE7E0", 0.72, velvet=0.24)
     teal = material("Teal", "00867D", 0.42)
     ink = material("Charcoal", "181623", 0.32)
     gold = material("Honey gold", "FFB632", 0.36, metal=0.39)
+    rng = Random(471)
+    cotton = coat_material("Cotton", "FAF7EE", "FFFFFE", 0.09)
+    silk = coat_material("Ivory silk", "E7E1D9", "FFFEFC", 0.21)
+    honey = coat_material("Honey shadows", "815B3B", "F2DABE", 0.38)
+    cream = coat_material("Chin", "BDA588", "FFFDF6", 0.18)
     animate(s)
     for area in bpy.context.screen.areas:
         if area.type == "VIEW_3D":

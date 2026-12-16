@@ -1,7 +1,7 @@
 /** The playful scenes' clock: what the sprite and the visitor do at a given second. */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SIZE } from "../mimiSheets";
+import { SHEETS, SIZE } from "../mimiSheets";
 import { Mimi3DSprite } from "./Mimi3DSprite";
 import { MimiScene, SCENES, sampleScene, type SceneName } from "./MimiScenes";
 
@@ -143,6 +143,60 @@ describe("3D Mimi", () => {
 });
 
 describe("sampleScene", () => {
+  it.each(["bored", "angry", "sad", "dream", "delight", "puzzled"] as const)(
+    "%s plays its expressions in order, returns to neutral and finishes once",
+    (name) => {
+      expect(SCENES[name].duration).toBe(6);
+      const observed = new Set<string>();
+      for (let frame = 0; frame < 144; frame++) {
+        const sample = sampleScene(name, frame / 24);
+        expect(sample.frame).toBeGreaterThanOrEqual(0);
+        expect(sample.frame).toBeLessThan(SHEETS[sample.sheet].frames);
+        if (sample.frame > 0) observed.add(sample.sheet);
+      }
+      expect([...observed]).toEqual(SCENES[name].sheets);
+      for (const time of [0, 6]) {
+        const sample = sampleScene(name, time);
+        expect(sample.frame).toBe(0);
+        expect(sample.visitor.opacity).toBe(0);
+        expect(sample.lean).toBeCloseTo(0);
+      }
+      const { tick, pending } = sceneClock();
+      const onDone = vi.fn();
+      render(<MimiScene name={name} onDone={onDone} />);
+      tick(0);
+      const sprite = screen.getByTestId("companion-sprite");
+      const details = sprite.querySelector("svg")!;
+      expect(details.getAttribute("aria-hidden")).toBe("true");
+      expect(details.childElementCount).toBe(0);
+      tick(2500);
+      expect(details.childElementCount).toBeGreaterThan(0);
+      expect(sprite.dataset.sheet).toBe(sampleScene(name, 2.5).sheet);
+      tick(6000);
+      expect(details.childElementCount).toBe(0);
+      expect(onDone).toHaveBeenCalledOnce();
+      expect(pending()).toBe(false);
+    },
+  );
+
+  it("yawns, breathes twice in her sleep and wakes to a neutral face", () => {
+    expect(sampleScene("dream", 1).sheet).toBe("yawn");
+    expect(sampleScene("dream", 2.19)).toMatchObject({ sheet: "yawn", frame: 37 });
+    for (const t of [2.2, 3.2]) {
+      expect(sampleScene("dream", t)).toMatchObject({ sheet: "sleep", frame: 0 });
+      expect(sampleScene("dream", t + 0.5)).toMatchObject({ sheet: "sleep", frame: 4 });
+    }
+    expect(sampleScene("dream", 4.2)).toMatchObject({ sheet: "wake", frame: 0 });
+    expect(sampleScene("dream", 5.79)).toMatchObject({ sheet: "wake", frame: 15 });
+    expect(sampleScene("dream", 5.8)).toMatchObject({ sheet: "yawn", frame: 0 });
+  });
+
+  it("tilts both ways when puzzled and keeps the tear aligned when sad", () => {
+    expect(sampleScene("puzzled", 1.4).lean).toBe(-3);
+    expect(sampleScene("puzzled", 3.9).lean).toBe(3.5);
+    expect(sampleScene("sad", 3.9).lean).toBe(0);
+  });
+
   it("butterfly: notice, investigate, delight — the visitor arrives, perches and leaves", () => {
     expect(sampleScene("butterfly", 0).visitor.opacity).toBe(0);
     expect(sampleScene("butterfly", 1).sheet).toBe("thinking");
