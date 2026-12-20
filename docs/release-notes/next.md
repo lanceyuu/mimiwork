@@ -1,7 +1,5 @@
-Choose **Classic Mimi**, **Teal Mimi** or the new **3D Mimi** in Settings under **Mimi style**. Your current choice stays in place when you update.
+**3D Mimi is now the default.** If you chose Classic or Teal in Settings, Mimi keeps that look. You can switch at any time under **Mimi style**.
 
-- **New visitors.** Watch a duckling hop beside Mimi, a bluebird land on her cap or ear, and a maple leaf drift past her nose.
-- **More ways to play.** Teal Mimi keeps her head tilt and scamper. She and 3D Mimi can also wink, groom, scratch behind an ear and follow a paper plane.
-- **A quieter wake-up.** Move the pointer over a sleeping Mimi or focus her with the keyboard to wake her gently. The celebration jump is reserved for finished work.
+Mimi now looks down as she opens her book and lifts her ears when she needs your attention. She lands on her paws before moving on, settles into a nap gradually and can wake halfway through lying down.
 
-Mimi pauses when her window is hidden and respects your system’s reduced motion setting.
+Mimi still respects your system’s reduced motion setting.
