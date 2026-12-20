@@ -50,8 +50,7 @@ describe("MimiCompanion", () => {
     getActivity.mockResolvedValue({ busy: true, running_sessions: 1, running_automations: 0 });
     render(<MimiCompanion />);
     await waitFor(() => expect(screen.getByTestId("companion-sprite").dataset.phase).toBe("sleep"));
-    expect(screen.getByTestId("companion-sprite").dataset.style).toBe("classic");
-    act(() => setCompanionStyle("3d"));
+    expect(localStorage.getItem(COMPANION_STYLE_KEY)).toBeNull();
     expect(screen.getByTestId("companion-sprite").dataset.style).toBe("3d");
     expect(screen.getByTestId("companion-sprite").querySelector("img")?.src).toContain("working.webp");
     act(() => setCompanionStyle("teal"));
@@ -77,10 +76,30 @@ describe("MimiCompanion", () => {
       localStorage.setItem(COMPANION_STYLE_KEY, "unknown-future-pet");
       window.dispatchEvent(new StorageEvent("storage", { key: COMPANION_STYLE_KEY }));
     });
-    expect(screen.getByTestId("companion-sprite").dataset.style).toBe("classic");
+    expect(screen.getByTestId("companion-sprite").dataset.style).toBe("3d");
+  });
+
+  it("keeps a Classic choice in the current window when writing settings fails", async () => {
+    getActivity.mockResolvedValue({ busy: false, running_sessions: 0, running_automations: 0 });
+    const read = vi.spyOn(Object.getPrototypeOf(localStorage), "getItem").mockImplementationOnce(() => { throw new Error("blocked"); });
+    const write = vi.spyOn(Object.getPrototypeOf(localStorage), "setItem").mockImplementationOnce(() => { throw new Error("full"); });
+    try {
+      render(<MimiCompanion />);
+      const sprite = () => screen.getByTestId("companion-sprite").dataset.style;
+      await waitFor(() => expect(sprite()).toBe("3d"));
+      act(() => setCompanionStyle("classic"));
+      expect(sprite()).toBe("classic");
+      expect(localStorage.getItem(COMPANION_STYLE_KEY)).toBeNull();
+      act(() => window.dispatchEvent(new StorageEvent("storage", { key: null })));
+      expect(sprite()).toBe("3d");
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+    }
   });
 
   it("thinks while the coworker is busy — no zzz, that is for a real nap", async () => {
+    setCompanionStyle("classic");
     getActivity.mockResolvedValue({ busy: true, running_sessions: 1, running_automations: 0 });
     render(<MimiCompanion />);
     await waitFor(() =>
@@ -93,6 +112,7 @@ describe("MimiCompanion", () => {
   });
 
   it("plays QualiTaTi's idle vignettes in sequence, and naps after a long quiet spell", async () => {
+    setCompanionStyle("classic");
     getActivity.mockResolvedValue({ busy: false, running_sessions: 0, running_automations: 0 });
     const saved = { ...COMPANION_TIMING };
     Object.assign(COMPANION_TIMING, { idleActionMin: 20, idleActionMax: 20, napMin: 250, napMax: 250 });
@@ -112,6 +132,7 @@ describe("MimiCompanion", () => {
   });
 
   it("spaces out the new visitors and yields immediately when work arrives", async () => {
+    setCompanionStyle("classic");
     for (const scene of ["bluebird", "mapleLeaf", "duckling"] as const) {
       expect(IDLE_ACTIONS.filter((action) => action === scene)).toHaveLength(1);
       expect(IDLE_ACTIONS[IDLE_ACTIONS.indexOf(scene) + 1] in SCENES).toBe(false);
@@ -221,16 +242,21 @@ describe("MimiCompanion", () => {
       expect(sprite().dataset.sheet).toBe("wink");
       act(() => activityHandler?.({ type: "activity", data: { busy: true, pending_input: 1 } }));
       expect(sprite().dataset.action).toBe("alert");
-      expect(sprite().querySelectorAll("img")).toHaveLength(1);
+      expect(sprite().querySelector('img[src*="bluebird"]')).toBeNull();
+      expect(sprite().dataset.sheet).toBe("wink");
+      sprite().querySelectorAll("img").forEach((img) => fireEvent.load(img));
+      tick(2500);
+      tick(3500);
+      expect(sprite().dataset.sheet).toBe("alert");
       act(() => vi.advanceTimersByTime(5000));
       expect(sprite().dataset.action).toBe("alert");
       act(() => activityHandler?.({ type: "activity", data: { busy: true } }));
       expect(sprite().dataset.action).toBe("working");
       act(() => activityHandler?.({ type: "activity", data: { busy: false } }));
       expect(sprite().dataset.action).toBe("done");
-      fireEvent.load(sprite().querySelector("img")!);
+      sprite().querySelectorAll("img").forEach((img) => fireEvent.load(img));
       tick(7500);
-      tick(9600);
+      tick(10200);
       expect(sprite().dataset.action).toBe("idle");
       act(() => vi.advanceTimersByTime(100));
       expect(sprite().dataset.action).toBe("wink");
@@ -246,6 +272,7 @@ describe("MimiCompanion", () => {
   });
 
   it("counts time spent watching a visitor toward the original nap deadline", async () => {
+    setCompanionStyle("classic");
     getActivity.mockResolvedValue({ busy: false, running_sessions: 0, running_automations: 0 });
     const saved = { ...COMPANION_TIMING };
     Object.assign(COMPANION_TIMING, { idleActionMin: 100, idleActionMax: 100, napMin: 250, napMax: 250 });
@@ -292,6 +319,7 @@ describe("MimiCompanion", () => {
     };
 
     it("plays Classic's wake sheet once without announcing a completed task", async () => {
+      setCompanionStyle("classic");
       await hoverAfterNap();
       expect(sprite().sheet).toBe("wake");
       act(() => vi.advanceTimersByTime(1599));
@@ -302,6 +330,7 @@ describe("MimiCompanion", () => {
     });
 
     it("skips the wake sheet under reduced motion", async () => {
+      setCompanionStyle("classic");
       vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
       await hoverAfterNap();
       expect(sprite().sheet).toBe("idle");
@@ -346,6 +375,7 @@ describe("MimiCompanion", () => {
     it.each([[0, "sleep", "thinking"], [1, "alert", "happy"]] as const)(
       "yields to activity with %i pending approvals and stays interrupted",
       async (pending, phase, sheet) => {
+        setCompanionStyle("classic");
         await hoverAfterNap();
         expect(sprite().sheet).toBe("wake");
         act(() => vi.advanceTimersByTime(400));

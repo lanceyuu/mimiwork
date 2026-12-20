@@ -5,30 +5,36 @@ export type CompanionStyle = "classic" | "teal" | "3d";
 export type CompanionPhase = "sleep" | "wake" | "idle" | "alert" | "nap";
 export const COMPANION_STYLE_KEY = "mimiwork-companion-style";
 const CHANGED = "mimiwork:companion-style";
-let sessionStyle: CompanionStyle = "classic";
+const DEFAULT_STYLE: CompanionStyle = "3d";
+let unsavedStyle: CompanionStyle | undefined;
 
 export function getCompanionStyle(): CompanionStyle {
+  if (unsavedStyle) return unsavedStyle;
   try {
     const saved = localStorage.getItem(COMPANION_STYLE_KEY);
-    return saved === "teal" || saved === "3d" ? saved : "classic";
+    return saved === "classic" || saved === "teal" || saved === "3d" ? saved : DEFAULT_STYLE;
   } catch {
-    return sessionStyle;
+    return DEFAULT_STYLE;
   }
 }
 
 export function setCompanionStyle(style: CompanionStyle) {
-  sessionStyle = style;
   try {
     localStorage.setItem(COMPANION_STYLE_KEY, style);
+    unsavedStyle = undefined;
   } catch {
-    // Keep the choice usable for this window if device storage is unavailable.
+    // The device may allow reads but block writes.
+    unsavedStyle = style;
   }
   window.dispatchEvent(new Event(CHANGED));
 }
 
 function subscribe(notify: () => void) {
   const storage = (event: StorageEvent) => {
-    if (event.key === COMPANION_STYLE_KEY || event.key === null) notify();
+    if (event.key === COMPANION_STYLE_KEY || event.key === null) {
+      unsavedStyle = undefined;
+      notify();
+    }
   };
   // Settings and the floating pet share an origin but live in separate webviews.
   window.addEventListener("storage", storage);

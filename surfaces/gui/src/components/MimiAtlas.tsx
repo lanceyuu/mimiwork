@@ -7,12 +7,13 @@ type Clock = {
   still: boolean;
   onDone: () => void;
   loop?: boolean;
+  loopStart?: number;
   fps?: number;
 };
 
 /** The pet and any visitor share visible playback time. Mount per scene or
  * phase so an interrupted animation cannot finish its successor. */
-export function useMimiClock({ duration, loading, still, onDone, loop = false, fps }: Clock) {
+export function useMimiClock({ duration, loading, still, onDone, loop = false, loopStart = 0, fps }: Clock) {
   const [time, setTime] = useState(0);
   const done = useRef(onDone);
   const playhead = useRef({ elapsed: 0, finished: false });
@@ -34,9 +35,13 @@ export function useMimiClock({ duration, loading, still, onDone, loop = false, f
       if (cancelled || clock.finished || document.hidden) return;
       if (previous !== null) clock.elapsed += (stamp - previous) / 1000;
       previous = stamp;
-      if (loop) clock.elapsed %= duration;
+      // Only the sustained posture repeats, never its entrance.
+      if (loop && clock.elapsed >= duration) {
+        clock.elapsed = loopStart + (clock.elapsed - duration) % (duration - loopStart);
+      }
       const t = Math.min(clock.elapsed, duration);
-      setTime(fps ? Math.floor(t * fps) / fps : t);
+      // Keep the main 16/24 fps cues aligned even for a fractional lead-in.
+      setTime(fps && t >= loopStart ? loopStart + Math.floor((t - loopStart) * fps) / fps : t);
       if (clock.elapsed >= duration) {
         finish();
       } else {
@@ -68,7 +73,7 @@ export function useMimiClock({ duration, loading, still, onDone, loop = false, f
       pause();
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [loading, still, duration, fps, loop]);
+  }, [loading, still, duration, fps, loop, loopStart]);
 
   return still ? 0 : time;
 }

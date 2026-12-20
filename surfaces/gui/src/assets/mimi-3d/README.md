@@ -1,6 +1,7 @@
 # 3D Mimi
 
-Select **3D Mimi** in Settings under **Mimi style**. Classic remains the default.
+**3D Mimi** is the default in Settings under **Mimi style**. An explicit
+Classic or Teal choice is preserved. Clearing the preference restores 3D.
 3D Mimi has the 28 Classic actions and five additional work and rest actions.
 The desktop app combines transparent character renders with the same timed
 visitors and mood details as Classic. It runs without Blender.
@@ -9,7 +10,7 @@ visitors and mood details as Classic. It runs without Blender.
 
 From the repository root, render to a fresh directory with Blender 5, then pack
 the frames with FFmpeg, cwebp and Python 3 with Pillow. The second command
-validates and replaces 22 WebP sheets and the settings preview in this directory.
+validates and replaces 26 WebP sheets and the settings preview in this directory.
 
 ```sh
 out="$(mktemp -d)"
@@ -62,6 +63,10 @@ as Mimi lifts off. Check the lit render on light and dark backgrounds.
 | 793–840 | angry | Tenses her ears and huffs |
 | 841–888 | sad | Looks down and lowers her ears and tail |
 | 889–936 | puzzled | Tilts her head both ways and squints |
+| 937–960 | settle | Closes her eyes and lowers her chest onto her paws |
+| 961–976 | drowse | Closes her eyes while sitting up, also used on the web |
+| 977–992 | openBook | Looks down to read, played backwards when putting the book away |
+| 993–1000 | perk | Lifts her ears and tilts her head for an approval |
 
 ## Playback
 
@@ -78,6 +83,15 @@ Phase `wake` means completion and plays the jump once (action `done`, sheet
 `wake.webp`). The sleep gesture uses `sleep.webp` and wakes with action `wake`
 (sheet `awaken.webp`). Leaving an inactivity nap plays `rise` quietly.
 Hidden windows pause playback. Reduced motion keeps a single pose.
+
+The four entrance sheets are internal to the player. The gallery and studio
+still offer 33 actions. `mimi3DTransitions.ts` routes the last visible cell
+through a matching pose before a new action begins. It finishes a jump at
+the next landing and matches head height when a nap ends early. The new
+state takes effect immediately, while the player holds the pose through
+decoding. The entrance plays once before the shared body and visitor clock
+starts. `check_mimi_3d.py` checks both ends of each entrance against the
+corresponding resting and loop poses.
 
 ## Reviewing the animations
 

@@ -1,4 +1,9 @@
-import { useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { transitionFrom, TRANSITION_FPS, type Pose } from "./mimi3DTransitions";
+import settle from "../assets/mimi-3d/settle.webp";
+import drowse from "../assets/mimi-3d/drowse.webp";
+import openBook from "../assets/mimi-3d/openBook.webp";
+import perk from "../assets/mimi-3d/perk.webp";
 import type { CompanionPhase } from "../companionStyle";
 import { SIZE, type Sheet } from "../mimiSheets";
 import { useReducedMotion } from "../useReducedMotion";
@@ -56,7 +61,14 @@ const MOTIONS = {
   sad: { src: sad, frames: 48 },
   puzzled: { src: puzzled, frames: 48 },
 };
-type MotionName = keyof typeof MOTIONS;
+export type MotionName = keyof typeof MOTIONS;
+const ATLAS = {
+  ...MOTIONS,
+  settle: { src: settle, frames: 24 },
+  drowse: { src: drowse, frames: 16 },
+  openBook: { src: openBook, frames: 16 },
+  perk: { src: perk, frames: 8 },
+};
 export type ThreeDAction = MotionName | SceneName;
 export const PHASE_ACTION: Record<CompanionPhase, MotionName> = {
   idle: "idle", sleep: "working", alert: "alert", nap: "nap", wake: "done",
@@ -115,11 +127,12 @@ export function Mimi3DFrame({ action, time, size }: FrameProps) {
 type Props = { phase?: CompanionPhase; action?: ThreeDAction; onDone: () => void };
 export function Mimi3DSprite({ phase, action, onDone }: Props) {
   const name = phase && phase !== "idle" ? PHASE_ACTION[phase] : action ?? "idle";
-  return <Motion key={name} phase={phase} action={name} onDone={onDone} />;
+  const lastPoseRef = useRef<Pose>();
+  return <Motion key={name} lastPoseRef={lastPoseRef} phase={phase} action={name} onDone={onDone} />;
 }
 
-type MotionProps = Props & { action: ThreeDAction; time?: number; size?: number };
-function Motion({ action, phase, time, size = SIZE, onDone }: MotionProps) {
+type MotionProps = Props & { lastPoseRef?: MutableRefObject<Pose | undefined>; action: ThreeDAction; time?: number; size?: number };
+function Motion({ action, phase, time, size = SIZE, onDone, lastPoseRef }: MotionProps) {
   const { duration, scene, sheets } = THREE_D_ACTIONS[action];
   const reduced = useReducedMotion() && time === undefined;
   const visitor = !reduced && scene ? SCENES[scene].visitorSrc : undefined;
@@ -128,23 +141,48 @@ function Motion({ action, phase, time, size = SIZE, onDone }: MotionProps) {
   const [images, setImages] = useState<Record<string, "ready" | "missing">>({});
   const mark = (id: string, value: "ready" | "missing") =>
     setImages((previous) => ({ ...previous, [id]: value }));
-  const required = reduced ? sheets.slice(0, 1) : sheets;
-  const loading = required.some((name) => !images[name]) || (!!visitor && !images.visitor);
-  const missing = required.every((name) => images[name] === "missing");
+  // The keyed player owns its requests and clock. Only the last painted pose
+  // survives an interruption, including one partway through an entrance.
+  const [from, setFrom] = useState<Pose>();
+  useLayoutEffect(() => {
+    if (lastPoseRef?.current) setFrom(lastPoseRef.current);
+  }, [lastPoseRef]);
+  const path = useMemo(() => {
+    const plan = transitionFrom(from, sheets[0], (name) => ATLAS[name].frames);
+    const bridges = [...new Set(plan.poses.map((p) => p.sheet))];
+    return { ...plan, bridges, required: [...new Set([...sheets, ...bridges])] };
+  }, [from, sheets]);
+  const missing = sheets.every((name) => images[name] === "missing");
+  const failedBridge = path.bridges.some((name) => images[name] === "missing");
+  const intro = failedBridge || missing ? 0 : path.poses.length / TRANSITION_FPS;
+  const loading = sheets.some((name) => !images[name]) || (!!visitor && !images.visitor)
+    || (intro > 0 && path.bridges.some((name) => !images[name]));
   const elapsed = useMimiClock({
-    duration,
-    fps: scene ? 48 : FPS, // common clock for 16 fps poses and 24 fps visitors
+    duration: duration + intro - path.offset,
+    loopStart: intro,
+    fps: scene ? 48 : FPS,
     loop: phase === undefined ? action === "sleep" : action === PHASE_ACTION[phase] && phase !== "wake",
     loading: time !== undefined || (!reduced && loading),
     still: reduced || missing,
     onDone,
   });
-  const { sheet, frame, sample } = sample3DAction(action, time ?? elapsed);
-  const ready = images[sheet] === "ready";
-  // Keep the sleeping pose visible while the next atlas decodes. Briefly
-  // showing the open-eyed portrait here would make her blink awake twice.
+  const transitioning = !reduced && elapsed < intro;
+  const required = reduced ? sheets.slice(0, 1)
+    : transitioning ? path.required : sheets;
+  const body = sample3DAction(action, time ?? (reduced ? 0 : elapsed - intro + path.offset));
+  const sample = transitioning ? undefined : body.sample;
+  const held = !reduced && loading ? from : undefined;
+  const { sheet, frame } = held ?? (transitioning ? path.poses[Math.floor(elapsed * TRANSITION_FPS)] : body);
+  const ready = images[sheet] === "ready" && !held;
+  useLayoutEffect(() => {
+    if (!lastPoseRef) return;
+    if (reduced || missing) lastPoseRef.current = undefined;
+    else if (ready) lastPoseRef.current = { sheet, frame };
+  }, [lastPoseRef, reduced, missing, ready, sheet, frame]);
+
   const resting = sheet === "rise" ? MOTIONS.nap : sheet === "wake" ? MOTIONS.sleep : undefined;
-  const previous = !images[sheet] ? resting : undefined;
+  const previous = held ? ATLAS[held.sheet] : !images[sheet] ? resting : undefined;
+  const position = held ? `${-(held.frame % COLUMNS) * size}px ${-Math.floor(held.frame / COLUMNS) * size}px` : "0 0";
   return (
     <div
       data-testid="companion-sprite"
@@ -156,23 +194,23 @@ function Motion({ action, phase, time, size = SIZE, onDone }: MotionProps) {
       style={{
         position: "relative", width: size, height: size, overflow: "hidden",
         backgroundImage: ready ? undefined : `url("${previous?.src ?? preview}")`,
-        backgroundPosition: previous ? "0 0" : "center",
+        backgroundPosition: previous ? position : "center",
         backgroundSize: previous ? `${COLUMNS * 100}% ${previous.frames / COLUMNS * 100}%` : "contain",
         backgroundRepeat: "no-repeat",
       }}
     >
       {required.map((name) => images[name] !== "missing" && (
         <MimiAtlas
-          key={name} src={MOTIONS[name].src} size={size}
-          columns={COLUMNS} rows={MOTIONS[name].frames / COLUMNS}
+          key={name} src={ATLAS[name].src} size={size}
+          columns={COLUMNS} rows={ATLAS[name].frames / COLUMNS}
           frame={name === sheet ? frame : 0} opacity={name === sheet && ready ? 1 : 0}
           onLoad={() => mark(name, "ready")} onError={() => mark(name, "missing")}
         />
       ))}
-      {visitor && sample && images.visitor !== "missing" && (
+      {visitor && body.sample && images.visitor !== "missing" && (
         <MimiAtlas
-          src={visitor} size={size} columns={12} rows={12} frame={sample.visitor.frame}
-          opacity={ready && images.visitor === "ready" ? sample.visitor.opacity : 0}
+          src={visitor} size={size} columns={12} rows={12} frame={body.sample.visitor.frame}
+          opacity={ready && sample && images.visitor === "ready" ? sample.visitor.opacity : 0}
           onLoad={() => mark("visitor", "ready")} onError={() => mark("visitor", "missing")}
         />
       )}

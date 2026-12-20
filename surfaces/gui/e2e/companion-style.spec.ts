@@ -5,7 +5,7 @@ test("the saved Mimi choice updates the floating pet in another window", async (
   await page.getByTestId("account-row").click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const card = page.getByTestId("companion-style-card");
-  await expect(card.getByRole("radio", { name: "Classic Mimi" })).toBeChecked();
+  await expect(card.getByRole("radio", { name: "3D Mimi" })).toBeChecked();
   await expect(card.getByRole("radio")).toHaveCount(3);
   const rows = () => card.locator("label").evaluateAll((choices) =>
     new Set(choices.map((choice) => choice.getBoundingClientRect().top)).size,
@@ -25,8 +25,6 @@ test("the saved Mimi choice updates the floating pet in another window", async (
   let pending = 0;
   await pet.route("**/v1/activity", (route) => route.fulfill({ json: { busy: pending > 0, pending_input: pending, running_sessions: 0, running_automations: 0 } }));
   await pet.goto("/#companion");
-  await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-style", "classic");
-  await card.getByRole("radio", { name: "3D Mimi" }).check();
   const sprite = pet.getByTestId("companion-sprite");
   await expect(sprite).toHaveAttribute("data-style", "3d");
   await expect(sprite).toHaveAttribute("data-phase", "idle");
@@ -67,6 +65,10 @@ test("the saved Mimi choice updates the floating pet in another window", async (
   await page.getByRole("radio", { name: "Classic Mimi" }).check();
   await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-style", "classic");
   await expect(pet.getByTestId("companion-sprite")).toHaveAttribute("data-phase", "alert");
+  await pet.reload();
+  await expect(sprite).toHaveAttribute("data-style", "classic");
+  await card.getByRole("radio", { name: "3D Mimi" }).check();
+  await expect(sprite).toHaveAttribute("data-style", "3d");
   await pet.close();
 });
 

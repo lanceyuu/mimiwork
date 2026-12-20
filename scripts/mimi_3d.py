@@ -37,6 +37,11 @@ MOTIONS = {
     "angry": 48,
     "sad": 48,
     "puzzled": 48,
+    # Connect the forward-facing rest pose to each sustained posture.
+    "settle": 24,
+    "drowse": 16,
+    "openBook": 16,
+    "perk": 8,
 }
 TAU = 2 * pi
 FPS = 16
@@ -1322,6 +1327,32 @@ def animate(scene):
                 eyes_closed = 1
                 roll, nod = -0.058, 0.059 + 0.014 * breath
                 tail_drop, wag = -0.09, 0.033 * sin(t)
+            elif action == "settle":
+                # Lids grow heavy first, then the chest sinks onto the paws.
+                droop = ease(u, 0.12, 0.95)
+                eyes_closed = ease(u, 0.04, 0.46)
+                roll = -0.058 * droop
+                nod = 0.059 * droop + 0.085 * pulse(u, 0, 0.42, 0.95)
+                tail_drop = -0.09 * ease(u, 0.03, 0.76)
+                swing = 0.065 * sin(t) * sin(t / 2)
+            elif action == "drowse":
+                sleepy = ease(u, 0, 1)
+                eyes_closed = ease(u, 0.09, 0.78)
+                nod = 0.064 * sleepy + 0.028 * pulse(u, 0.2, 0.72, 1)
+                crouch = 0.81 * sleepy
+                breath *= 0.46
+            elif action == "openBook":
+                # Look down just ahead of the book, then find the first line.
+                nod = 0.175 * ease(u, 0, 0.85)
+                gaze = -0.17 * ease(u, 0.32, 1)
+                eyes_closed = pulse(u, 0.11, 0.27, 0.43)
+                wag = 0.085 * sin(t)
+            elif action == "perk":
+                roll = 0.168 * ease(u, 0.05, 1)
+                nod = -0.071 * ease(u, 0, 0.84)
+                ear_flick = 0.131 * ease(u, 0, 0.73)
+                wag = 0.08 * sin(t)
+                swing = -0.072 * sin(t / 2)
             elif action == "wake":
                 jump = max(0, 1 - ((u - 0.4) / 0.206) ** 2)
                 lift = 4.33 * jump
@@ -1527,12 +1558,20 @@ def animate(scene):
                 pose(lids[i], frame, scale=(1, 1, 1) if closed else (0.001,) * 3)
 
             if index == 0:
-                showing = action == "working"
+                showing = action in ("working", "openBook")
                 for prop in ["hide_render", "hide_viewport"]:
                     for obj in [book, *book.children_recursive]:
                         setattr(obj, prop, not showing)
                         obj.keyframe_insert(data_path=prop, frame=frame)
-            pose(turn, frame, angles=(0, -0.23 - (pi - 0.46) * ease(u, 0.62, 0.96), 0))
+            if action == "openBook" or index == 0:
+                spread = ease(u, 0.06, 0.93) if action == "openBook" else 1
+                pose(
+                    book, frame,
+                    angles=(radians(10 + 18 * spread), 0, 0),
+                    scale=(max(0.001, spread),) * 3,
+                )
+            page = ease(u, 0.62, 0.96) if action == "working" else 0
+            pose(turn, frame, angles=(0, -0.23 - (pi - 0.46) * page, 0))
         start += count
     scene.frame_start, scene.frame_end = 1, start - 1
     scene.frame_set(1)

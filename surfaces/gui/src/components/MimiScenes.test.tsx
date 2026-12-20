@@ -176,7 +176,7 @@ describe("3D Mimi", () => {
     expect(pending()).toBe(false);
   });
 
-  it("cancels the celebration when an approval arrives and restarts on the new first frame", () => {
+  it("lands an interrupted celebration before perking up without completing the old action", () => {
     const { tick, pending } = sceneClock();
     const onDone = vi.fn();
     const view = render(<Mimi3DSprite phase="wake" onDone={onDone} />);
@@ -185,13 +185,90 @@ describe("3D Mimi", () => {
     tick(1000);
     view.rerender(<Mimi3DSprite phase="alert" onDone={onDone} />);
     expect(pending()).toBe(false);
-    expect(sprite().dataset.frame).toBe("0");
-    fireEvent.load(image());
+    expect(sprite().dataset.frame).toBe("16");
+    expect(sprite().style.backgroundImage).toContain("wake.webp");
+    sprite().querySelectorAll("img").forEach((img) => fireEvent.load(img));
     tick(2500);
+    tick(2650);
+    expect(sprite().dataset.sheet).toBe("done");
+    expect(Number(sprite().dataset.frame)).toBeGreaterThan(16);
+    tick(3000);
+    expect(sprite().dataset.sheet).toBe("perk");
     tick(4000);
+    expect(sprite().dataset.sheet).toBe("alert");
+    expect(sprite().querySelectorAll("img")).toHaveLength(1);
     expect(onDone).not.toHaveBeenCalled();
     view.unmount();
     expect(pending()).toBe(false);
+  });
+
+  it("finishes a glance, opens the book once and puts it away before celebrating", () => {
+    const { tick } = sceneClock();
+    const onDone = vi.fn();
+    const load = () => sprite().querySelectorAll("img").forEach((img) => fireEvent.load(img));
+    const view = render(<Mimi3DSprite phase="idle" onDone={onDone} />);
+    load();
+    tick(0);
+    tick(1250);
+    view.rerender(<Mimi3DSprite phase="sleep" onDone={onDone} />);
+    expect(sprite().dataset.frame).toBe("20");
+    expect(sprite().style.backgroundImage).toContain("idle.webp");
+    load();
+    tick(1500);
+    tick(1650);
+    expect(Number(sprite().dataset.frame)).toBeGreaterThan(20);
+    tick(2000);
+    expect(sprite().dataset.sheet).toBe("openBook");
+    tick(2500);
+    expect(sprite().dataset.sheet).toBe("working");
+    tick(5400);
+    expect(sprite().dataset.sheet).toBe("working");
+    view.rerender(<Mimi3DSprite phase="wake" onDone={onDone} />);
+    load();
+    tick(5500);
+    tick(5700);
+    expect(sprite().dataset.sheet).toBe("openBook");
+    tick(6300);
+    expect(sprite().dataset.sheet).toBe("done");
+    expect(onDone).not.toHaveBeenCalled();
+    tick(8200);
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it("can wake halfway through settling without dropping all the way to the floor", () => {
+    const { tick } = sceneClock();
+    const onDone = vi.fn();
+    const view = render(<Mimi3DSprite phase="idle" onDone={onDone} />);
+    fireEvent.load(image());
+    view.rerender(<Mimi3DSprite phase="nap" onDone={onDone} />);
+    sprite().querySelectorAll("img").forEach((img) => fireEvent.load(img));
+    tick(0);
+    tick(700);
+    expect(sprite().dataset.sheet).toBe("settle");
+    expect(sprite().dataset.frame).toBe("12");
+    view.rerender(<Mimi3DSprite phase="idle" action="rise" onDone={onDone} />);
+    expect(sprite().style.backgroundImage).toContain("settle.webp");
+    fireEvent.load(image());
+    tick(750);
+    expect(sprite().dataset.sheet).toBe("rise");
+    expect(sprite().dataset.frame).toBe("13");
+    tick(2000);
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it("skips a missing transition and keeps the requested loop running", () => {
+    const { tick } = sceneClock();
+    const onDone = vi.fn();
+    const view = render(<Mimi3DSprite phase="idle" onDone={onDone} />);
+    fireEvent.load(image());
+    view.rerender(<Mimi3DSprite phase="nap" onDone={onDone} />);
+    fireEvent.load(image());
+    fireEvent.error(sprite().querySelector('img[src*="settle"]')!);
+    tick(0);
+    tick(250);
+    expect(sprite().dataset.sheet).toBe("nap");
+    expect(sprite().dataset.frame).toBe("4");
+    expect(onDone).not.toHaveBeenCalled();
   });
 
   it("preserves the remaining celebration time when motion is reduced and the window hides", () => {

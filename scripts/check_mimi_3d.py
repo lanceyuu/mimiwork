@@ -17,7 +17,14 @@ ASSETS = HERE.parent / "surfaces/gui/src/assets/mimi-3d"
 CELL = 192
 COLS = 8
 LOOPS = {"idle", "working", "alert", "nap", "sleep"}
-TRANSITIONS = {"rise": "nap", "awaken": "sleep"}
+TRANSITIONS = {
+    "rise": ("nap", "idle"),
+    "awaken": ("sleep", "idle"),
+    "settle": ("idle", "nap"),
+    "drowse": ("idle", "sleep"),
+    "openBook": ("idle", "working"),
+    "perk": ("idle", "alert"),
+}
 
 
 def timeline():
@@ -141,12 +148,12 @@ def verify(assets, frames, selected):
     for name, (first, last) in checked.items():
         if name in LOOPS:
             continue
-        origin = TRANSITIONS.get(name, "idle")
+        origin, target = TRANSITIONS.get(name, ("idle", "idle"))
         distance_in = difference(opening(origin), first)
-        distance_out = difference(last, opening("idle"))
+        distance_out = difference(last, opening(target))
         if max(distance_in, distance_out) > 2.5:
             raise ValueError(
-                f"{origin} → {name} → idle: pose mismatch ({distance_in:.2f}, {distance_out:.2f})"
+                f"{origin} → {name} → {target}: pose mismatch ({distance_in:.2f}, {distance_out:.2f})"
             )
 
 
