@@ -103,10 +103,16 @@ test("the gallery plays Classic, 3D and Teal actions and respects reduced motion
   for (const extra of ["follow", "listen", "scamper"]) {
     await expect(page.locator(`[data-style="teal"][data-action="${extra}"]`)).toHaveAttribute("data-row", /^\d+$/);
   }
-  // Allow one full six-second replay when the first sheets take longer to decode.
-  const dream = page.locator('[data-style="3d"][data-action="dream"]');
-  await expect(dream.locator('img[src*="slumber.webp"]')).toHaveCSS("opacity", "1", { timeout: 8500 });
-  await expect(dream.locator('img[src*="awaken.webp"]')).toHaveCSS("opacity", "1", { timeout: 8500 });
+  // Sample on animation frames. A polling assertion can skip a short pose
+  // while all the gallery tiles are playing, especially on a busy runner.
+  for (const sheet of ["slumber", "awaken"]) {
+    await page.waitForFunction((name) => {
+      const image = document.querySelector<HTMLImageElement>(
+        `[data-style="3d"][data-action="dream"] img[src*="${name}.webp"]`,
+      );
+      return image && image.naturalWidth > 0 && getComputedStyle(image).opacity === "1";
+    }, sheet, { polling: "raf", timeout: 12000 });
+  }
   await page.screenshot({ path: testInfo.outputPath("mimi-gallery.png"), fullPage: true });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(page.locator("[data-scene] img")).toHaveCount(0);
