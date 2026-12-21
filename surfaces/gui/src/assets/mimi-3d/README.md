@@ -2,7 +2,7 @@
 
 **3D Mimi** is the default in Settings under **Mimi style**. An explicit
 Classic or Teal choice is preserved. Clearing the preference restores 3D.
-3D Mimi has the 28 Classic actions and five additional work and rest actions.
+3D Mimi has the 28 Classic actions and 13 additional work and rest actions.
 The desktop app combines transparent character renders with the same timed
 visitors and mood details as Classic. It runs without Blender.
 
@@ -10,7 +10,7 @@ visitors and mood details as Classic. It runs without Blender.
 
 From the repository root, render to a fresh directory with Blender 5, then pack
 the frames with FFmpeg, cwebp and Python 3 with Pillow. The second command
-validates and replaces 26 WebP sheets and the settings preview in this directory.
+validates and replaces 35 WebP sheets and the settings preview in this directory.
 
 ```sh
 out="$(mktemp -d)"
@@ -67,25 +67,41 @@ as Mimi lifts off. Check the lit render on light and dark backgrounds.
 | 961–976 | drowse | Closes her eyes while sitting up, also used on the web |
 | 977–992 | openBook | Looks down to read, played backwards when putting the book away |
 | 993–1000 | perk | Lifts her ears and tilts her head for an approval |
+| 1001–1080 | typing | Opens a laptop, taps in bursts, pauses to read and closes it |
+| 1081–1160 | notes | Writes three lines in a spiral notebook |
+| 1161–1240 | inspect | Sweeps a magnifying glass from one eye to the other |
+| 1241–1304 | stretch | Lowers her chest and extends her front paws |
+| 1305–1360 | wave | Raises a paw and waves |
+| 1361–1408 | shakeOff | Shakes her head, followed by her ears and tassel |
+| 1409–1488 | firefly | Watches a firefly land on her nose and fly away |
+| 1489–1568 | breathe | Blinks, glances aside and flicks one ear |
+| 1569–1632 | slumber | Breathes slowly while seated, keeping her paws planted |
 
 ## Playback
 
 Each sheet contains eight columns of 192 px cells at 16 fps. The camera and
 floor stay fixed, including during jumps. The 14 scenes in `MimiScenes.tsx`
 combine timed gestures, visitors and mood effects. Angry, Sad and Puzzled each
-use a dedicated render within their scene, giving 33 distinct choices in
+use a dedicated render within their scene, giving 41 distinct choices in
 `Mimi3DSprite.tsx`. The simultaneous 24 fps visitor sheets live in
 `../mimi-pet/`. Their source is in the QualiTaTi v5 repository under
 `frontend/scripts/mimi-pet/`.
 
-The desktop phase `sleep` means a task is running and uses the reading loop.
+The desktop phase `sleep` means a task is running. It cycles through reading,
+typing, inspecting and writing. At rest Mimi looks around, pauses, then
+draws one of four new gestures without replacement. The existing timer for
+visitors and naps continues independently. A change of phase interrupts the
+rotation. Individual gallery motions keep their own clocks.
 Phase `wake` means completion and plays the jump once (action `done`, sheet
-`wake.webp`). The sleep gesture uses `sleep.webp` and wakes with action `wake`
+`wake.webp`). The sleep gesture uses `slumber.webp` and wakes with action `wake`
 (sheet `awaken.webp`). Leaving an inactivity nap plays `rise` quietly.
+The four-second seated breath and three-second nap expand the rib cage
+and lift the head slightly, without shifting the paws. The original short
+`sleep` take remains on the Blender timeline for older projects.
 Hidden windows pause playback. Reduced motion keeps a single pose.
 
 The four entrance sheets are internal to the player. The gallery and studio
-still offer 33 actions. `mimi3DTransitions.ts` routes the last visible cell
+offer 41 actions. `mimi3DTransitions.ts` routes the last visible cell
 through a matching pose before a new action begins. It finishes a jump at
 the next landing and matches head height when a nap ends early. The new
 state takes effect immediately, while the player holds the pose through

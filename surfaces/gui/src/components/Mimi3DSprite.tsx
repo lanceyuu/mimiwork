@@ -1,5 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { transitionFrom, TRANSITION_FPS, type Pose } from "./mimi3DTransitions";
+import typing from "../assets/mimi-3d/typing.webp";
+import notes from "../assets/mimi-3d/notes.webp";
+import inspect from "../assets/mimi-3d/inspect.webp";
+import stretch from "../assets/mimi-3d/stretch.webp";
+import wave from "../assets/mimi-3d/wave.webp";
+import shakeOff from "../assets/mimi-3d/shakeOff.webp";
+import firefly from "../assets/mimi-3d/firefly.webp";
+import breathe from "../assets/mimi-3d/breathe.webp";
 import settle from "../assets/mimi-3d/settle.webp";
 import drowse from "../assets/mimi-3d/drowse.webp";
 import openBook from "../assets/mimi-3d/openBook.webp";
@@ -21,7 +29,7 @@ import puzzled from "../assets/mimi-3d/puzzled.webp";
 import rise from "../assets/mimi-3d/rise.webp";
 import sad from "../assets/mimi-3d/sad.webp";
 import scratch from "../assets/mimi-3d/scratch.webp";
-import sleep from "../assets/mimi-3d/sleep.webp";
+import sleep from "../assets/mimi-3d/slumber.webp";
 import sniff from "../assets/mimi-3d/sniff.webp";
 import thinking from "../assets/mimi-3d/thinking.webp";
 import tired from "../assets/mimi-3d/tired.webp";
@@ -55,7 +63,15 @@ const MOTIONS = {
   sniff: { src: sniff, frames: 48 },
   happyHop: { src: happyHop, frames: 64 },
   scratch: { src: scratch, frames: 32 },
-  sleep: { src: sleep, frames: 16 },
+  typing: { src: typing, frames: 80 },
+  notes: { src: notes, frames: 80 },
+  inspect: { src: inspect, frames: 80 },
+  stretch: { src: stretch, frames: 64 },
+  wave: { src: wave, frames: 56 },
+  shakeOff: { src: shakeOff, frames: 48 },
+  firefly: { src: firefly, frames: 80 },
+  breathe: { src: breathe, frames: 80 },
+  sleep: { src: sleep, frames: 64 },
   wake: { src: awaken, frames: 24 },
   angry: { src: angry, frames: 48 },
   sad: { src: sad, frames: 48 },
@@ -110,7 +126,7 @@ export function sample3DAction(action: ThreeDAction, elapsed: number) {
     const { expressionStart: start, expressionEnd: end } = sample;
     const last = action === "dream" && sheet === "yawn" ? 50 : frames - 1;
     if (time <= start || time >= end) frame = 0;
-    else if (sheet === "sleep") frame = Math.floor((time - start) * FPS) % frames;
+    else if (sheet === "sleep") frame = Math.floor((time - start) * frames / (end - start)) % frames;
     else frame = Math.round(((time - start) / (end - start)) * last);
   }
   return { sheet, frame, sample };
@@ -128,11 +144,42 @@ type Props = { phase?: CompanionPhase; action?: ThreeDAction; onDone: () => void
 export function Mimi3DSprite({ phase, action, onDone }: Props) {
   const name = phase && phase !== "idle" ? PHASE_ACTION[phase] : action ?? "idle";
   const lastPoseRef = useRef<Pose>();
+  const remaining = useRef<MotionName[]>([]);
+  // Only live, sustained phases rotate. Gallery tiles and one-shot visits
+  // retain their own duration and completion callback.
+  if (!action && (phase === "idle" || phase === "sleep")) {
+    return <Rotation key={phase} phase={phase} lastPoseRef={lastPoseRef} remaining={remaining} />;
+  }
   return <Motion key={name} lastPoseRef={lastPoseRef} phase={phase} action={name} onDone={onDone} />;
 }
 
-type MotionProps = Props & { lastPoseRef?: MutableRefObject<Pose | undefined>; action: ThreeDAction; time?: number; size?: number };
-function Motion({ action, phase, time, size = SIZE, onDone, lastPoseRef }: MotionProps) {
+const workCycle: MotionName[] = ["working", "typing", "inspect", "notes"];
+const idleGestures: MotionName[] = ["wave", "stretch", "firefly", "shakeOff"];
+
+function Rotation({ phase, lastPoseRef, remaining }: {
+  phase: "idle" | "sleep";
+  lastPoseRef: MutableRefObject<Pose | undefined>;
+  remaining: MutableRefObject<MotionName[]>;
+}) {
+  const [action, setAction] = useState<MotionName>(PHASE_ACTION[phase]);
+  const advance = () => {
+    if (phase === "sleep") {
+      setAction(workCycle[(workCycle.indexOf(action) + 1) % workCycle.length]);
+    } else if (action === "breathe") {
+      // Draw without replacement across visits. A quiet breath separates
+      // each gesture from the next look around.
+      if (!remaining.current.length) remaining.current = [...idleGestures];
+      const index = Math.floor(Math.random() * remaining.current.length);
+      setAction(remaining.current.splice(index, 1)[0]);
+    } else {
+      setAction(action === "idle" ? "breathe" : "idle");
+    }
+  };
+  return <Motion key={action} cycle phase={phase} action={action} lastPoseRef={lastPoseRef} onDone={advance} />;
+}
+
+type MotionProps = Props & { cycle?: boolean; lastPoseRef?: MutableRefObject<Pose | undefined>; action: ThreeDAction; time?: number; size?: number };
+function Motion({ action, phase, time, size = SIZE, onDone, lastPoseRef, cycle }: MotionProps) {
   const { duration, scene, sheets } = THREE_D_ACTIONS[action];
   const reduced = useReducedMotion() && time === undefined;
   const visitor = !reduced && scene ? SCENES[scene].visitorSrc : undefined;
@@ -161,7 +208,7 @@ function Motion({ action, phase, time, size = SIZE, onDone, lastPoseRef }: Motio
     duration: duration + intro - path.offset,
     loopStart: intro,
     fps: scene ? 48 : FPS,
-    loop: phase === undefined ? action === "sleep" : action === PHASE_ACTION[phase] && phase !== "wake",
+    loop: cycle ? reduced : phase === undefined ? action === "sleep" : action === PHASE_ACTION[phase] && phase !== "wake",
     loading: time !== undefined || (!reduced && loading),
     still: reduced || missing,
     onDone,

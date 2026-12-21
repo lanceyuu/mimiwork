@@ -131,8 +131,10 @@ describe("Teal Mimi at rest", () => {
 });
 
 describe("Teal Mimi's expressions", () => {
-  it("includes the full library and shows distinct poses for every motion", () => {
-    expect(Object.keys(TEAL_ACTIONS).sort()).toEqual([...Object.keys(THREE_D_ACTIONS), "follow", "listen", "scamper"].sort());
+  it("includes the shared library and shows distinct poses for every motion", () => {
+    const only3D = ["typing", "notes", "inspect", "stretch", "wave", "shakeOff", "firefly", "breathe"];
+    const shared = Object.keys(THREE_D_ACTIONS).filter(name => !only3D.includes(name));
+    expect(Object.keys(TEAL_ACTIONS).sort()).toEqual([...shared, "follow", "listen", "scamper"].sort());
     const view = render(<TealMimiFrame action="idle" time={0} />);
     for (const action of Object.keys(TEAL_ACTIONS) as TealAction[]) {
       const poses = new Set<string>();

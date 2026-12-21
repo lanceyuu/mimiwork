@@ -29,12 +29,13 @@ describe("3D Mimi", () => {
     const cells = {
       idle: 64, working: 48, alert: 32, nap: 48, done: 32, rise: 32,
       thinking: 64, wink: 32, tired: 32, happy: 32, love: 32, tongue: 32, groom: 64,
-      yawn: 64, sniff: 48, happyHop: 64, scratch: 32, sleep: 16, wake: 24,
+      yawn: 64, sniff: 48, happyHop: 64, scratch: 32, sleep: 64, wake: 24,
+      typing: 80, notes: 80, inspect: 80, stretch: 64, wave: 56, shakeOff: 48, firefly: 80, breathe: 80,
       angry: 48, sad: 48, puzzled: 48,
     };
     const names = Object.keys(THREE_D_ACTIONS) as ThreeDAction[];
     expect(names.sort()).toEqual(Object.keys({ ...cells, ...SCENES }).sort());
-    expect(names).toHaveLength(33);
+    expect(names).toHaveLength(41);
     for (const name of names) {
       const { duration, sheets } = THREE_D_ACTIONS[name];
       const seen = new Set<string>();
@@ -48,16 +49,16 @@ describe("3D Mimi", () => {
     }
   });
 
-  it("keeps the eyes closed from yawn 50 through two breaths and opens them before resting", () => {
+  it("keeps the eyes closed from yawn 50 through a slow breath and opens them before resting", () => {
     for (const [time, sheet, frame] of [
-      [2.19, "yawn", 50], [2.2, "sleep", 0], [2.7, "sleep", 8], [3.7, "sleep", 8],
+      [2.19, "yawn", 50], [2.2, "sleep", 0], [2.7, "sleep", 16], [3.7, "sleep", 48],
       [4.2, "wake", 0], [5.79, "wake", 23], [5.8, "yawn", 0],
     ] as const) {
       expect(sample3DAction("dream", time)).toMatchObject({ sheet, frame });
     }
   });
 
-  it.each([["rise", "nap"], ["wake", "sleep"]] as const)(
+  it.each([["rise", "nap"], ["wake", "slumber"]] as const)(
     "holds the previous sleeping pose until the %s animation decodes", (action, previous) => {
       render(<Mimi3DFrame action={action} time={0} />);
       expect(sprite().style.backgroundImage).toContain(`/${previous}.webp`);
@@ -73,9 +74,9 @@ describe("3D Mimi", () => {
     render(<Mimi3DSprite action="sleep" onDone={onDone} />);
     fireEvent.load(image());
     tick(0);
-    tick(999);
-    expect(sprite().dataset.frame).toBe("15");
-    tick(1000);
+    tick(3999);
+    expect(sprite().dataset.frame).toBe("63");
+    tick(4000);
     expect(sprite().dataset.frame).toBe("0");
     expect(onDone).not.toHaveBeenCalled();
   });
@@ -147,7 +148,7 @@ describe("3D Mimi", () => {
   ] as const)("loops the %s sheet at 16 fps after it loads", (phase, filename, frames) => {
     const { tick, pending } = sceneClock();
     const onDone = vi.fn();
-    render(<Mimi3DSprite phase={phase} onDone={onDone} />);
+    render(<Mimi3DSprite phase={phase} action={filename} onDone={onDone} />);
     expect(image().src).toContain(`/${filename}.webp`);
     expect(image().style.opacity).toBe("0");
     expect(pending()).toBe(false);
@@ -159,6 +160,47 @@ describe("3D Mimi", () => {
     expect(image().style.transform).toBe(`translate(${-7 * SIZE}px, ${-(frames / 8 - 1) * SIZE}px)`);
     tick(frames * 62.5);
     expect(sprite().dataset.frame).toBe("0");
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("rotates through work without reporting completion, then yields to an approval", () => {
+    const { tick } = sceneClock();
+    const onDone = vi.fn();
+    const view = render(<Mimi3DSprite phase="sleep" onDone={onDone} />);
+    let now = 0;
+    for (const action of ["working", "typing", "inspect", "notes"]) {
+      expect(sprite().dataset.action).toBe(action);
+      sprite().querySelectorAll("img").forEach((img) => fireEvent.load(img));
+      tick(now);
+      tick(now += 6000);
+    }
+    expect(sprite().dataset.action).toBe("working");
+    view.rerender(<Mimi3DSprite phase="alert" onDone={onDone} />);
+    expect(sprite().dataset.action).toBe("alert");
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("plays each new idle gesture once across visits, with quiet pauses", () => {
+    const { tick } = sceneClock();
+    const onDone = vi.fn();
+    const view = render(<Mimi3DSprite phase="idle" onDone={onDone} />);
+    let now = 0;
+    const play = () => {
+      sprite().querySelectorAll("img").forEach((img) => fireEvent.load(img));
+      tick(now);
+      tick(now += 6000);
+    };
+    const seen = new Set();
+    for (let i = 0; i < 4; i++) {
+      expect(sprite().dataset.action).toBe("idle");
+      play();
+      expect(sprite().dataset.action).toBe("breathe");
+      play();
+      seen.add(sprite().dataset.action);
+      view.rerender(<Mimi3DSprite phase="idle" action="wink" onDone={onDone} />);
+      view.rerender(<Mimi3DSprite phase="idle" onDone={onDone} />);
+    }
+    expect(seen).toEqual(new Set(["wave", "stretch", "firefly", "shakeOff"]));
     expect(onDone).not.toHaveBeenCalled();
   });
 

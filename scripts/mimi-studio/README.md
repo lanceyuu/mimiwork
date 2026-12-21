@@ -4,7 +4,7 @@ Open `MimiWork.html` directly in a browser. The English review page embeds the 3
 
 ## Review a motion
 
-The preview starts with Teal Mimi and the duckling, then cycles through all 36 Teal motions. Teal Mimi and 3D Mimi share 33 motions in Visitors, Feelings, Sleep, Gestures and Work. Teal Mimi also has Looking around, Head tilt and Scamper under Gestures.
+The preview starts with Teal Mimi and the duckling, then cycles through all 36 Teal motions. Teal Mimi and 3D Mimi share 33 motions in Visitors, Feelings, Sleep, Gestures and Work. 3D Mimi has 41 motions. Its eight additional choices are Typing, Taking notes, Looking closer, Quiet pause, Stretch, Paw wave, Ear shake and Firefly. Teal Mimi also has Looking around, Head tilt and Scamper under Gestures.
 
 - Choose a motion to play it alone. **Replay** restarts the current motion by itself. **Repeat** loops the current selection, the full library or a mix.
 - Drag the time slider to pause and inspect a pose. Left and right step by 1/24 second for Teal Mimi and 1/16 second for 3D Mimi. Hold Shift to step by half a second.

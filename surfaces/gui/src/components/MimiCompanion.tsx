@@ -39,7 +39,7 @@ export const IDLE_ACTIONS: IdleAction[] = [
   "butterfly", "love", "happyHop", "sniff", "paperPlane", "happy", "wink", "tired",
   "bubble", "groom", "sniff", "ball", "love", "wink", "yawn", "groom", "happy", "sniff", "tired", "wink",
 ];
-export const THREE_D_IDLE_ACTIONS: ThreeDAction[] = [
+export const THREE_D_IDLE_ACTIONS: (ThreeDAction & TealAction)[] = [
   "bluebird", "wink", "delight", "sniff", "mapleLeaf", "yawn", "duckling", "groom",
   "butterfly", "love", "happyHop", "thinking", "paperPlane", "happy", "tongue", "tired",
   "bubble", "scratch", "starlight", "wink", "ball", "sniff",

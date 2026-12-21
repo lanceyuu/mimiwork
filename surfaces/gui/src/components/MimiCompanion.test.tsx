@@ -181,7 +181,7 @@ describe("MimiCompanion", () => {
       expect(names).toHaveLength(36);
       expect(names.sort()).toEqual(Object.keys(TEAL_ACTIONS).sort());
       expect(names).toEqual(expect.arrayContaining(["follow", "listen", "scamper", "dream", "sad", "rise"]));
-      expect(container.querySelectorAll('[data-style="3d"][data-action]')).toHaveLength(33);
+      expect(container.querySelectorAll('[data-style="3d"][data-action]')).toHaveLength(41);
       expect(container.querySelector('[data-style="classic"][data-scene="bluebird"]')).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();

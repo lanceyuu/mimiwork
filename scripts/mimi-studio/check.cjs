@@ -5,14 +5,18 @@ const { pathToFileURL } = require("node:url");
 const { chromium, webkit } = require("../../surfaces/gui/node_modules/playwright");
 const file = path.resolve(process.argv[2] || "MimiWork.html");
 const shots = process.argv[3];
-const solid = [
+const shared = [
   "duckling", "bluebird", "mapleLeaf", "butterfly", "bubble", "starlight", "ball", "paperPlane",
   "bored", "angry", "sad", "puzzled", "delight", "happy", "love", "tired", "yawn", "sleep",
   "dream", "wake", "nap", "rise", "idle", "thinking", "sniff", "wink", "tongue", "groom",
   "happyHop", "scratch", "working", "alert", "done",
 ];
-const work = solid.indexOf("working");
-const teal = [...solid.slice(0, work), "follow", "listen", "scamper", ...solid.slice(work)];
+const work = shared.indexOf("working");
+const solid = [
+  ...shared.slice(0, 8), "firefly", ...shared.slice(8, work),
+  "breathe", "wave", "stretch", "shakeOff", "working", "typing", "inspect", "notes", "alert", "done",
+];
+const teal = [...shared.slice(0, work), "follow", "listen", "scamper", ...shared.slice(work)];
 
 // Advance browser time without waiting for several minutes of playback. Keep
 // real image decoding, React state changes and the actual production renderer.
@@ -161,7 +165,7 @@ async function controls(style) {
   for (const name of queue().split(",")) {
     await tick();
     check(current() === name && $(".queue [aria-current]").dataset.name === name, "Bedtime " + name);
-    if (name === "sleep") check($("#progress").max === "2000", "Missing second breath");
+    if (name === "sleep") check($("#progress").max === (style === "solid" ? "8000" : "2000"), "Missing second breath");
     await tick(Number($("#progress").max) + 1);
     await tick();
   }
@@ -275,7 +279,7 @@ async function test(engine) {
       check(position() === 1800, "Reduced-motion frame selection");
     });
     assert.deepEqual(errors, []);
-    console.log(engine.name(), "passed 33 3D animations, 36 Teal animations, controls, mixes, layout and reduced motion");
+    console.log(engine.name(), "passed 41 3D animations, 36 Teal animations, controls, mixes, layout and reduced motion");
   } finally {
     await browser.close();
   }

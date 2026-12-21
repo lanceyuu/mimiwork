@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / "surfaces/gui/src/assets/mimi-3d"
 CELL = 192
 COLS = 8
-LOOPS = {"idle", "working", "alert", "nap", "sleep"}
+LOOPS = {"idle", "working", "alert", "nap", "sleep", "slumber"}
 TRANSITIONS = {
     "rise": ("nap", "idle"),
     "awaken": ("sleep", "idle"),

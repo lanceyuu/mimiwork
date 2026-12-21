@@ -42,6 +42,16 @@ MOTIONS = {
     "drowse": 16,
     "openBook": 16,
     "perk": 8,
+    "typing": 80,
+    "notes": 80,
+    "inspect": 80,
+    "stretch": 64,
+    "wave": 56,
+    "shakeOff": 48,
+    "firefly": 80,
+    "breathe": 80,
+    # Preserve the short dream take and every existing Blender marker.
+    "slumber": 64,
 }
 TAU = 2 * pi
 FPS = 16
@@ -1273,6 +1283,71 @@ def animate_expression(rig, frame, look_x, look_z, jaw, pant, lick, heart, sniff
     )
 
 
+def workbench():
+    # The camera looks along +Y. Hinges, pen point and lens centre are
+    # local origins, so the accessories can turn without sliding.
+    enamel = material("Lagoon enamel", "076B70", 0.30, metal=0.25)
+    trim = material("Sea glass", "8EDBD2", 0.25, metal=0.45)
+    paper = material("Writing paper", "FFF6DC")
+    laptop = node("Mimi's laptop", loc=(-8, -48, 2.8))
+    box("Base", laptop, (0, 13, 0), (51, 31, 2.7), enamel, 1.15)
+    box("Keyboard", laptop, (0, 15, 1.45), (46, 22, 0.65), ink, 0.29)
+    for row in range(3):
+        for col in range(10):
+            box("Key", laptop, (4.38 * col - 19.71, 9 + 5.2 * row, 2), (3.7, 3.8, 0.86), trim, 0.36)
+    lid = node("Screen hinge", laptop)
+    box("Rounded lid", lid, (0, 0, 12.2), (50, 2.4, 25), teal, 1.14)
+    box("Display", lid, (0, 1.25, 12.1), (47, 0.2, 22), ink, 0.09)
+    oval("Paw print", lid, (0, -1.18, 10.6), (3.5, 0.35, 2.6), paper)
+    for x in (-3.4, 0, 3.4):
+        oval("Toe print", lid, (x, -1.19, 15.9 - abs(x) * 0.48), (1.29, 0.28, 1.69), paper, x * 5)
+
+    pad = node("Notepad", loc=(4, -31, 11))
+    pad.rotation_euler = (radians(34), radians(-6), 0)
+    box("Hardback", pad, (0, 0, 0), (47, 31, 1.7), enamel, 0.8)
+    box("Pages", pad, (0, 0, 1.4), (44, 28, 2.1), paper, 0.75)
+    for i in range(-4, 5):
+        box("Spiral", pad, (i * 4.5, 14, 2.4), (1.3, 5, 1.4), gold, 0.6)
+    marks = []
+    for row in range(3):
+        mark = node("Handwriting", pad, (-16, 7 - row * 6.5, 2.64))
+        line("Ink stroke", mark, [(j * 2, sin(j * 2) * 0.92, 0) for j in range(12 - row)], 0.74, enamel)
+        marks.append(mark)
+    pencil = node("Pencil tip")
+    box("Yellow pencil", pencil, (0, 0, 19.5), (4.6, 4.6, 29), gold, 1.17)
+    cylinder("Ferrule", pencil, (0, 0, 34.6), 2.64, 3.8, trim, 0.46)
+    cylinder("Eraser", pencil, (0, 0, 38), 2.48, 4, material("Coral", "F37665"), 0.66)
+    bpy.ops.mesh.primitive_cone_add(vertices=32, radius1=0.26, radius2=2.45, depth=6)
+    finish("Sharpened cedar", pencil, (0, 0, 3), paper)
+    oval("Graphite", pencil, (0, 0, 0.83), (0.72, 0.72, 1.32), ink)
+
+    glass = node("Looking glass")
+    for radius, width, paint in [(12, 1.95, enamel), (10.4, 0.64, gold)]:
+        bpy.ops.mesh.primitive_torus_add(major_radius=radius, minor_radius=width)
+        finish("Lens rim", glass, (0, 0, 0), paint).rotation_euler.x = pi / 2
+    line("Reflection", glass, [(-8, -1, 2), (-6.6, -1, 5.2), (-4, -1, 7.2)], 0.69, paper)
+    cylinder("Handle", glass, (0, 0, -23.2), 2.46, 22.6, enamel, 0.84)
+    cylinder("Brass collar", glass, (0, 0, -15.5), 2.8, 3.5, gold, 0.52)
+
+    bug = node("Firefly")
+    glow = material("Firefly light", "FFB12C", glow=1.35)
+    oval("Lantern", bug, (0, 0, 0), (2.24, 2.24, 2.66), glow)
+    oval("Head", bug, (0, 0, 2.1), (1.78, 1.62, 1.38), ink)
+    wings = []
+    for side in (-1, 1):
+        wing = node("Wing joint", bug, (0, 0, 1.7))
+        oval("Wing", wing, (side * 2.5, 0, 1), (3.12, 0.48, 1.58), trim, -side * 24)
+        wings.append(wing)
+    return laptop, lid, pad, marks, pencil, glass, bug, wings
+
+
+def show_prop(obj, frame, visible):
+    for part in [obj, *obj.children_recursive]:
+        for prop in ("hide_render", "hide_viewport"):
+            setattr(part, prop, not visible)
+            part.keyframe_insert(data_path=prop, frame=frame)
+
+
 def animate(scene):
     root = node("Mimi")
 
@@ -1283,22 +1358,41 @@ def animate(scene):
     book, turn = reading()
     shadows = shadow_rig()
     expression = ExpressionRig(head, eyes)
+    laptop, lid, pad, marks, pencil, glass, bug, wings = workbench()
+    props = {"typing": [laptop], "notes": [pad, pencil], "inspect": [glass], "firefly": [bug]}
+    pads = node("Waving paw pads", paws[0][1])
+    leather = material("Rosewood paw pads", "8A4F47")
+    oval("Pad", pads, (0, 0, -3.32), (3.6, 2.85, 0.56), leather)
+    for toe in (-1, 0, 1):
+        oval("Toe pad", pads, (toe * 3.32, -5.7 + abs(toe), -3.88), (1.36, 1.68, 0.43), leather)
+    props["wave"] = [pads]
+    for group in props.values():
+        for prop in group:
+            show_prop(prop, 1, False)
     start = 1
     for action, count in MOTIONS.items():
         scene.timeline_markers.new(action, frame=start)
+        for prop in props.get(action, []):
+            show_prop(prop, start, True)
+            show_prop(prop, start + count, False)
         for index in range(count):
             frame = start + index
             u = index / (
-                count if action in ("idle", "working", "alert", "nap", "sleep") else count - 1
+                count if action in ("idle", "working", "alert", "nap", "sleep", "slumber") else count - 1
             )
             t = u * TAU
             breath = sin(t)
+            # A shorter inhale and a slow release. The paw contacts and
+            # shadows stay fixed. Only the rib cage and head carry the rise.
+            inhale = pulse(u, 0, 0.39, 0.98) if action in ("slumber", "nap") else 0
             roll, nod, gaze = 0, 0, 0
             lift = crouch = ear_flick = wag = 0
             eyes_closed = 0
             swing, droop, tail_drop = 0, 0, 0
             look_x = look_z = wink = 0
             jaw = pant = lick = heart = sniff = scratch = rub = 0
+            reach, spread, wrist = [0, 0], [0, 0], [0, 0]
+            left_ear = 0
             if action == "idle":
                 look = pulse(u, 0.14, 0.30, 0.59)
                 back = pulse(u, 0.53, 0.70, 0.91)
@@ -1315,6 +1409,133 @@ def animate(scene):
                 roll = -0.047 * sin(t)
                 eyes_closed = pulse(u, 0.417, 0.46, 0.504)
                 wag = 0.092 * sin(2 * t)
+            elif action == "typing":
+                # Alternate paws in short bursts. Pause to read the screen.
+                present = hold(u, 0.01, 0.15, 0.86, 0.99)
+                opened = hold(u, 0.07, 0.21, 0.81, 0.94)
+                taps = hold(u, 0.14, 0.21, 0.41, 0.46) + hold(u, 0.55, 0.6, 0.78, 0.83)
+                rhythm = sin(9 * t + 0.65 * sin(3 * t)) * taps
+                pose(laptop, frame, angles=(0.26 * present, 0, -0.56 * present), scale=(max(0.001, present),) * 3)
+                pose(lid, frame, angles=(-1.5 + 1.47 * opened, 0, 0))
+                nod = 0.16 * present + 0.106 * taps + 0.024 * rhythm
+                gaze = 0.18 * sin(2 * t) * present
+                look_z = -0.43 * present + 0.28 * pulse(u, 0.41, 0.49, 0.61)
+                eyes_closed = pulse(u, 0.44, 0.467, 0.5) + pulse(u, 0.8, 0.83, 0.87)
+                roll = 0.065 * sin(t) * present
+                swing = 0.08 * sin(2 * t) * present
+                wag = 0.16 * sin(5 * t) * taps
+                for i, side in enumerate((-1, 1)):
+                    reach[i] = opened * (0.81 + 0.32 * side * rhythm)
+                    spread[i] = (0.32 + 0.11 * sin(4 * t)) * present if side > 0 else 0
+            elif action == "notes":
+                # Trace each stroke from its first point, lift the pencil and
+                # return to the left margin before moving down a line.
+                present = hold(u, 0.01, 0.14, 0.88, 0.99)
+                grip = hold(u, 0.06, 0.19, 0.83, 0.95)
+                pose(pad, frame, scale=(max(0.001, present),) * 3)
+                x, y = -16, 7
+                pressure = 0
+                for row, mark in enumerate(marks):
+                    begin = 0.19 + row * 0.235
+                    stroke = ease(u, begin, begin + 0.16)
+                    rewind = ease(u, begin + 0.16, begin + 0.235) if row < 2 else 0
+                    pose(mark, frame, scale=(max(0.001, stroke),) * 3)
+                    x += (22 - row * 2) * (stroke - rewind)
+                    y -= 6.5 * rewind
+                    pressure += hold(u, begin - 0.03, begin, begin + 0.16, begin + 0.19)
+                wobble = sin(18 * t) * pressure
+                tip = pad.rotation_euler.to_matrix() @ Vector((x, y + wobble, 3.1))
+                tip += Vector((4, -32, 11 + 5 * (1 - pressure)))
+                pose(pencil, frame, tip, (0.35, 0.58 + 0.08 * wobble, 0), (max(0.001, grip),) * 3)
+                nod = 0.27 * present + 0.04 * pressure
+                gaze = (x + 7) * 0.021 * grip
+                roll = -0.095 * grip
+                look_z = -0.42 * present
+                eyes_closed = pulse(u, 0.35, 0.385, 0.42) + pulse(u, 0.79, 0.82, 0.86)
+                swing = 0.087 * sin(3 * t) * grip
+                reach[1] = (1.16 + 0.045 * (tip.z - 10)) * grip
+                spread[1] = (x + 2.4) * 0.058 * grip
+                wag = 0.09 * sin(3 * t)
+            elif action == "inspect":
+                # Tip the handle to follow the eye as the lens crosses over.
+                up = hold(u, 0.025, 0.235, 0.76, 0.975)
+                sweep = hold(u, 0.34, 0.51, 0.61, 0.76)
+                gaze = (0.11 - 0.20 * sweep) * up
+                roll = (-0.08 + 0.16 * sweep) * up
+                nod = 0.036 * sin(3 * t) * up
+                x = 9.5 - 19 * sweep + 2.4 * sin(t * 3)
+                pose(
+                    glass, frame,
+                    (x * up + 22 * (1 - up), -33, 17 + 42 * up + 1.6 * sin(t * 3) * up),
+                    (0, -0.29 - 0.53 * sweep - 0.6 * (1 - up), 0),
+                    (max(0.001, up),) * 3,
+                )
+                reach[1] = 1.69 * up
+                spread[1] = 0.33 * up - 0.36 * sweep
+                ear_flick = 0.16 * pulse(u, 0.55, 0.63, 0.77)
+                eyes_closed = pulse(u, 0.11, 0.14, 0.18) + pulse(u, 0.78, 0.82, 0.86)
+                swing = -0.13 * sin(2 * t) * up
+            elif action == "stretch":
+                bow = hold(u, 0.06, 0.39, 0.59, 0.94)
+                droop = 0.72 * bow
+                spread = [0.35 * bow] * 2
+                nod = -0.19 * bow - 0.12 * pulse(u, 0.62, 0.78, 0.97)
+                eyes_closed = hold(u, 0.19, 0.33, 0.58, 0.74)
+                roll = 0.07 * sin(t) * bow
+                ear_flick = 0.14 * pulse(u, 0.66, 0.78, 0.92)
+                wag = 0.26 * sin(5 * t) * bow
+                swing = 0.15 * sin(2 * t) * bow
+            elif action == "wave":
+                high = hold(u, 0.12, 0.33, 0.70, 0.89)
+                hello = hold(u, 0.05, 0.27, 0.76, 0.97)
+                reach[0] = 1.75 * high
+                spread[0] = (0.78 + 0.23 * sin(3.5 * t)) * high
+                wrist[0] = 0.19 * high
+                roll = 0.15 * hello
+                wag = 0.3 * sin(5 * t) * hello
+                jaw, pant = 0.33 * hello, 0.56 * hello
+                swing = 0.1 * sin(2 * t) * hello
+                eyes_closed = pulse(u, 0.12, 0.17, 0.21) + pulse(u, 0.65, 0.69, 0.74)
+            elif action == "shakeOff":
+                shake = hold(u, 0.14, 0.27, 0.61, 0.84)
+                loose = hold(u, 0.19, 0.32, 0.65, 0.93)
+                roll = 0.23 * sin(4 * t) * shake
+                gaze = 0.36 * sin(4 * t - 0.45) * shake
+                nod = 0.11 * pulse(u, 0, 0.19, 0.42) - 0.08 * shake
+                eyes_closed = hold(u, 0.11, 0.2, 0.65, 0.79)
+                ear_flick = (0.24 + 0.16 * sin(8 * t)) * loose
+                swing = 0.46 * sin(4 * t - 1.4) * loose
+                wag = 0.21 * sin(4 * t) * loose
+            elif action == "firefly":
+                # Hover, touch the nose, then drift up the opposite side.
+                flight = hold(u, 0.02, 0.12, 0.9, 0.99)
+                land = hold(u, 0.32, 0.50, 0.61, 0.76)
+                x = -39 + 39 * ease(u, 0.04, 0.48) + 39 * ease(u, 0.63, 0.96)
+                z = 57 + 12 * sin(2 * t) + 4 * sin(5 * t)
+                nod = (-0.052 * sin(2 * t) * (1 - land) + 0.072 * land) * flight
+                gaze = 0.011 * x * flight
+                roll = -0.12 * sin(t) * flight
+                look_x = 0.013 * x * flight
+                look_z = -0.47 * land
+                sniff = 0.8 * pulse(u, 0.52, 0.56, 0.61)
+                eyes_closed = pulse(u, 0.57, 0.616, 0.65)
+                swing = 0.12 * sin(2 * t) * flight
+                ear_flick = 0.16 * pulse(u, 0.56, 0.67, 0.82)
+                z += (55.9 - 24 * nod + 0.46 * breath + sniff - z) * land
+                pose(bug, frame, (x, -29, z), (0, 0.26 * sin(t * 3), 0), (max(0.001, flight),) * 3)
+                for wing, side in zip(wings, (-1, 1)):
+                    pose(wing, frame, angles=(0, side * 0.59 * sin(17 * t) * (1 - land), 0))
+            elif action == "breathe":
+                # An unhurried rest between the more energetic gestures.
+                breath = 1.45 * sin(t)
+                glance = hold(u, 0.49, 0.60, 0.72, 0.87)
+                nod = 0.023 * breath + 0.028 * glance
+                look_x = -0.43 * glance
+                gaze = -0.067 * glance
+                roll = 0.053 * glance
+                eyes_closed = pulse(u, 0.16, 0.207, 0.28) + pulse(u, 0.7, 0.73, 0.775)
+                left_ear = 0.24 * pulse(u, 0.44, 0.48, 0.58) + 0.14 * pulse(u, 0.55, 0.59, 0.68)
+                swing = 0.044 * sin(2 * t)
             elif action == "alert":
                 roll = 0.168 * cos(t)
                 nod = -0.024 - 0.047 * cos(2 * t)
@@ -1325,7 +1546,8 @@ def animate(scene):
             elif action == "nap":
                 droop = 1
                 eyes_closed = 1
-                roll, nod = -0.058, 0.059 + 0.014 * breath
+                breath = 0.85 * inhale
+                roll, nod = -0.058, 0.059 + 0.009 * inhale
                 tail_drop, wag = -0.09, 0.033 * sin(t)
             elif action == "settle":
                 # Lids grow heavy first, then the chest sinks onto the paws.
@@ -1469,9 +1691,9 @@ def animate(scene):
                 ear_flick = (0.066 + 0.187 * rub) * scratch
                 crouch = (1.7 + 0.63 * rub) * scratch
                 swing = 0.067 * scratch * sin(t * 6)
-            elif action == "sleep":
+            elif action in ("sleep", "slumber"):
                 eyes_closed, nod, crouch = 1, 0.064, 0.81
-                breath *= 0.46
+                breath = 1.08 * inhale if action == "slumber" else 0.46 * breath
             elif action in ("awaken", "rise"):
                 # The two entrances start exactly in the upright sleep or
                 # reclining nap pose. Both finish at the idle rest pose.
@@ -1525,13 +1747,14 @@ def animate(scene):
                 frame,
                 (0, 0, 24 + 0.47 * breath - 5.7 * droop - crouch * 0.59),
                 (0.17 * droop, 0.012 * breath, 0),
-                (1, 1, 1 + 0.018 * breath - 0.19 * droop),
+                (1 + 0.022 * inhale, 1 + 0.02 * inhale, 1 + 0.018 * breath - 0.19 * droop),
             )
             pose(
                 head,
                 frame,
                 (0, -0.5 - 10 * droop, 51.2 + 0.46 * breath - 27.65 * droop - crouch),
                 (nod, roll, gaze),
+                (1 + 0.009 * inhale,) * 3,
             )
             pose(tail, frame, angles=(0, tail_drop + wag, 1.52 + 0.07 * sin(t * 3) - 0.27 * lift))
             pose(tassel, frame, angles=(-nod - 0.154, -roll + swing - 0.044, 0))
@@ -1539,14 +1762,17 @@ def animate(scene):
                 pose(
                     ears[i],
                     frame,
-                    angles=(0.04 * breath, -side * (ear_flick + 0.08 * droop) - 0.25 * roll, 0),
+                    angles=(0.04 * breath, -side * (ear_flick + (left_ear if i == 0 else 0) + 0.08 * droop) - 0.25 * roll, 0),
                 )
-                pose(paws[i][1], frame, angles=(0.83 * droop, 0, 0))
+                pose(paws[i][1], frame, angles=(0.83 * droop + wrist[i], 0, 0))
                 pose(
                     paws[i][0],
                     frame,
                     loc=(side * (9.8 + 0.78 * droop), -8.2 - 3 * droop, 23.6 - 9.14 * droop),
-                    angles=(-0.085 * lift / 10 - 0.84 * droop, -side * 0.021 * lift, 0),
+                    angles=(
+                        -0.085 * lift / 10 - 0.84 * droop - reach[i],
+                        -side * 0.021 * lift, side * spread[i],
+                    ),
                 )
                 closure = max(eyes_closed, wink if i == 0 else 0)
                 closed = closure > 0.83
@@ -1559,16 +1785,13 @@ def animate(scene):
 
             if index == 0:
                 showing = action in ("working", "openBook")
-                for prop in ["hide_render", "hide_viewport"]:
-                    for obj in [book, *book.children_recursive]:
-                        setattr(obj, prop, not showing)
-                        obj.keyframe_insert(data_path=prop, frame=frame)
+                show_prop(book, frame, showing)
             if action == "openBook" or index == 0:
-                spread = ease(u, 0.06, 0.93) if action == "openBook" else 1
+                book_scale = ease(u, 0.06, 0.93) if action == "openBook" else 1
                 pose(
                     book, frame,
-                    angles=(radians(10 + 18 * spread), 0, 0),
-                    scale=(max(0.001, spread),) * 3,
+                    angles=(radians(10 + 18 * book_scale), 0, 0),
+                    scale=(max(0.001, book_scale),) * 3,
                 )
             page = ease(u, 0.62, 0.96) if action == "working" else 0
             pose(turn, frame, angles=(0, -0.23 - (pi - 0.46) * page, 0))

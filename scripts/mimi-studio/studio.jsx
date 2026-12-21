@@ -19,11 +19,19 @@ const labels = {
   dream: "Dreaming", wake: "Waking up", nap: "Napping", rise: "Gentle rise",
   idle: "Idle", thinking: "Thinking", sniff: "Sniff", wink: "Wink", tongue: "Tongue out",
   groom: "Grooming", happyHop: "Happy hops", scratch: "Scratch",
+  typing: "Typing", notes: "Taking notes", inspect: "Looking closer", stretch: "Stretch",
+  wave: "Paw wave", shakeOff: "Ear shake", firefly: "Firefly", breathe: "Quiet pause",
   working: "Working", alert: "Needs attention", done: "Task complete",
   follow: "Looking around", listen: "Head tilt", scamper: "Scamper",
 };
+const solidGroups = {
+  ...sharedGroups,
+  Visitors: [...sharedGroups.Visitors, "firefly"],
+  Gestures: [...sharedGroups.Gestures, "breathe", "wave", "stretch", "shakeOff"],
+  Work: ["working", "typing", "inspect", "notes", "alert", "done"],
+};
 const tealGroups = { ...sharedGroups, Gestures: [...sharedGroups.Gestures, "follow", "listen", "scamper"] };
-const all = { solid: Object.values(sharedGroups).flat(), teal: Object.values(tealGroups).flat() };
+const all = { solid: Object.values(solidGroups).flat(), teal: Object.values(tealGroups).flat() };
 const actions = { solid: THREE_D_ACTIONS, teal: TEAL_ACTIONS };
 const bedtime = ["tired", "yawn", "sleep", "wake"];
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -155,7 +163,7 @@ function Studio() {
   const reduced = still || systemStill;
   const name = play.items[play.index];
   const solid = style === "solid";
-  const groups = solid ? sharedGroups : tealGroups;
+  const groups = solid ? solidGroups : tealGroups;
   const active = group ?? Object.keys(groups).find(key => groups[key].includes(name));
   const mix = queues[style];
 

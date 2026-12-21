@@ -11,12 +11,14 @@ const SCENE_LABELS: Record<SceneName, string> = {
   bluebird: "Bluebird", mapleLeaf: "Maple leaf", duckling: "Duckling",
   bored: "Bored", angry: "Angry", sad: "Sad", dream: "Dreaming", delight: "Delighted", puzzled: "Puzzled",
 };
-const LABELS: Record<TealAction, string> = {
+const LABELS: Record<TealAction | ThreeDAction, string> = {
   ...SCENE_LABELS,
   idle: "idle", working: "working", alert: "needs attention", nap: "asleep", done: "finished",
   rise: "rising from a nap", sleep: "dozing", wake: "waking up", thinking: "thinking", tired: "tired",
   wink: "wink", happy: "happy", love: "love", tongue: "tongue", groom: "grooming", yawn: "yawn",
   sniff: "sniff", happyHop: "happy hop", scratch: "scratch",
+  typing: "typing", notes: "taking notes", inspect: "looking closer", stretch: "stretching",
+  wave: "waving", shakeOff: "ear shake", firefly: "firefly", breathe: "quiet pause",
   follow: "following", listen: "listening", scamper: "scampering",
 };
 const phases = Object.keys(PHASE_ACTION) as CompanionPhase[];

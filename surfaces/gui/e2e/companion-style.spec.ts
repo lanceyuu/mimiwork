@@ -90,7 +90,7 @@ test("the gallery plays Classic, 3D and Teal actions and respects reduced motion
     expect(dimensions).toEqual([1536, 192 * rows]);
   }
   const actions = page.locator('[data-style="3d"][data-action]');
-  await expect(actions).toHaveCount(33);
+  await expect(actions).toHaveCount(41);
   const visitors = page.locator('[data-style="3d"] img[src*="mimi-pet/"]');
   await expect(visitors).toHaveCount(3);
   await expect(visitors.first()).toHaveCSS("opacity", "1");
@@ -105,13 +105,13 @@ test("the gallery plays Classic, 3D and Teal actions and respects reduced motion
   }
   // Allow one full six-second replay when the first sheets take longer to decode.
   const dream = page.locator('[data-style="3d"][data-action="dream"]');
-  await expect(dream.locator('img[src*="sleep.webp"]')).toHaveCSS("opacity", "1", { timeout: 8500 });
+  await expect(dream.locator('img[src*="slumber.webp"]')).toHaveCSS("opacity", "1", { timeout: 8500 });
   await expect(dream.locator('img[src*="awaken.webp"]')).toHaveCSS("opacity", "1", { timeout: 8500 });
   await page.screenshot({ path: testInfo.outputPath("mimi-gallery.png"), fullPage: true });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(page.locator("[data-scene] img")).toHaveCount(0);
   await expect(visitors).toHaveCount(0);
-  await expect(page.locator('[data-style="3d"][data-frame="0"]')).toHaveCount(33);
+  await expect(page.locator('[data-style="3d"][data-frame="0"]')).toHaveCount(41);
   await expect(tealDrawings.locator("img")).toHaveCount(0);
   await expect(page.locator('[data-style="teal"][data-action]:not([data-row])[data-frame="0"]')).toHaveCount(27);
 });
