@@ -73,7 +73,17 @@ test("the saved Mimi choice updates the floating pet in another window", async (
 });
 
 test("the gallery plays Classic, 3D and Teal actions and respects reduced motion", async ({ page }, testInfo) => {
+  // Hold all tiles at the start while the browser decodes the sheets.
+  const start = Date.now();
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(start + 60_000);
   await page.goto("/#companion-gallery");
+  const dream = page.locator('[data-style="3d"][data-action="dream"]');
+  await expect(dream.locator("img")).toHaveCount(3);
+  await expect.poll(() => page.locator("[data-style] img").evaluateAll((images) =>
+    images.filter((image) => !(image as HTMLImageElement).naturalWidth).map((image) => image.getAttribute("src")),
+  )).toEqual([]);
+  await page.clock.runFor(100);
   for (const name of ["bluebird", "mapleLeaf", "duckling"]) {
     const sprite = page.locator(`[data-style="classic"][data-scene="${name}"]`);
     const visitor = sprite.locator("img");
@@ -103,16 +113,11 @@ test("the gallery plays Classic, 3D and Teal actions and respects reduced motion
   for (const extra of ["follow", "listen", "scamper"]) {
     await expect(page.locator(`[data-style="teal"][data-action="${extra}"]`)).toHaveAttribute("data-row", /^\d+$/);
   }
-  // Sample on animation frames. A polling assertion can skip a short pose
-  // while all the gallery tiles are playing, especially on a busy runner.
-  for (const sheet of ["slumber", "awaken"]) {
-    await page.waitForFunction((name) => {
-      const image = document.querySelector<HTMLImageElement>(
-        `[data-style="3d"][data-action="dream"] img[src*="${name}.webp"]`,
-      );
-      return image && image.naturalWidth > 0 && getComputedStyle(image).opacity === "1";
-    }, sheet, { polling: "raf", timeout: 12000 });
-  }
+  // Inspect the six-second dream at 3 s and 5 s.
+  await page.clock.fastForward(2900);
+  await expect(dream.locator('img[src*="slumber.webp"]')).toHaveCSS("opacity", "1");
+  await page.clock.fastForward(2000);
+  await expect(dream.locator('img[src*="awaken.webp"]')).toHaveCSS("opacity", "1");
   await page.screenshot({ path: testInfo.outputPath("mimi-gallery.png"), fullPage: true });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(page.locator("[data-scene] img")).toHaveCount(0);

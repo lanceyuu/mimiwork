@@ -93,10 +93,16 @@ export function MimiAtlas({ src, size = SIZE, columns, rows, frame, opacity, onL
   return (
     <img
       src={src} alt="" aria-hidden="true" draggable={false}
-      onLoad={({ currentTarget }) => {
+      onLoad={({ currentTarget: image }) => {
         // WebKit can report load before a WebP sheet is ready to paint.
-        if (currentTarget.decode) currentTarget.decode().then(onLoad, onError);
-        else onLoad();
+        if (!image.decode) return onLoad();
+        image.decode().then(onLoad, () => {
+          // Chromium can reject a loaded sheet when the whole gallery
+          // decodes at once. Retry it once while the same tile is mounted.
+          if (!image.isConnected || image.getAttribute("src") !== src) return;
+          if (!image.complete || !image.naturalWidth) return onError();
+          image.decode().then(onLoad, onError);
+        });
       }}
       onError={onError}
       style={{

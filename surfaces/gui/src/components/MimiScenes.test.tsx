@@ -68,6 +68,19 @@ describe("3D Mimi", () => {
     },
   );
 
+  it.each([true, false])("retries a loaded sleep sheet once, recovery %s", async (recover) => {
+    render(<Mimi3DFrame action="sleep" time={1} />);
+    const sheet = image();
+    Object.defineProperties(sheet, { complete: { value: true }, naturalWidth: { value: 1536 } });
+    const decode = vi.fn<() => Promise<void>>().mockRejectedValue(new Error("decode failed"));
+    if (recover) decode.mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce();
+    sheet.decode = decode;
+    await act(async () => { fireEvent.load(sheet); });
+    expect(decode).toHaveBeenCalledTimes(2);
+    if (recover) expect(image().style.opacity).toBe("1");
+    else expect(sprite().querySelector("img")).toBeNull();
+  });
+
   it("loops upright sleep without a pause between breaths", () => {
     const { tick } = sceneClock();
     const onDone = vi.fn();
