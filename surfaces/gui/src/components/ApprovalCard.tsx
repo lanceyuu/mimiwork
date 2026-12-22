@@ -136,6 +136,7 @@ export function scopeNote(
     const names: Record<string, string> = { slack: "Slack", telegram: "Telegram" };
     return { text: `leaves this computer → ${names[platform] || platform || "a connected chat"}`, external: true };
   }
+  if (name === "web_fetch") return { text: "sends this address to the site", external: true };
   if (name === "start_agent") return { text: "runs on its own · your own account", external: true };
   // The picture is saved here, but the words describing it are what QualiTaTi draws from.
   if (name === "generate_image") return { text: "the description goes to QualiTaTi", external: true };
@@ -217,7 +218,7 @@ function OfficeEditPreview({ item }: { item: ApprovalItem }) {
 
 export function DelegatePreview({ args }: { args: any }) {
   const agent = AGENT_NAMES[args?.agent] || "The agent";
-  // opencode, Cursor and Gemini CLI run unattended without stopping to ask, so the card says so
+  // Every hand-off runs unattended without stopping to ask, so the card says so
   // before the user approves.
   const pays =
     {
@@ -226,8 +227,10 @@ export function DelegatePreview({ args }: { args: any }) {
       cursor:
         "Cursor does not stop to ask before it edits files or runs commands there. It uses your own Cursor account, not QualiTaTi credits.",
       gemini:
-        "Gemini CLI does not stop to ask before it edits files or runs commands there. It uses your own Google account or Gemini API key, not QualiTaTi credits.",
-    }[String(args?.agent)] ?? `It uses your own ${args?.agent === "codex" ? "OpenAI" : "Claude"} account, not QualiTaTi credits.`;
+        "Gemini CLI does not stop to ask before it edits files or runs commands there, and it treats the folder as trusted. It uses your own Google account or Gemini API key, not QualiTaTi credits.",
+      claude_code:
+        "Claude Code does not stop to ask before it edits files or runs commands there, and your own Claude Code hooks are off unless you turned them on for hand-offs. It uses your own Claude account, not QualiTaTi credits.",
+    }[String(args?.agent)] ?? `Codex does not stop to ask before it edits files or runs commands there. It uses your own OpenAI account, not QualiTaTi credits.`;
   const folder = String(args?.folder || "").trim();
   return (
     <>
@@ -236,7 +239,7 @@ export function DelegatePreview({ args }: { args: any }) {
         {agent} works on its own in {folder ? <b>{folder}</b> : "this conversation's main folder"}: it can
         read and change files there and run commands. In a git project it gets its own branch, and
         nothing reaches yours until you approve a merge.
-        Mimi reviews its work and sends it feedback.{" "}
+        Mimi reviews its work and sends it feedback, without asking you each time.{" "}
         {pays}
       </div>
     </>
@@ -316,7 +319,7 @@ function Buttons({
           tool-wide one stays out of the card. */}
       {/* save_skill: no session-wide "always" — every skill proposal gets its own review
           (SKILLS-SPEC §5: one gate, always). */}
-      {!connector && !offerStanding && item.name !== "run_shell" && item.name !== "save_skill" && (
+      {!connector && !offerStanding && !/always asks/.test(item.reason || "") && item.name !== "run_shell" && item.name !== "save_skill" && (
         <button
           className="btn"
           title={`Always allow ${TOOL_VERBS[item.name]?.toLowerCase() || item.name} for this session (a)`}
@@ -406,6 +409,7 @@ export function ApprovalCard({
       {item.name === "run_shell" && item.args?.command && (
         <PreviewBlock text={String(item.args.command)} />
       )}
+      {item.name === "web_fetch" && item.args?.url && <PreviewBlock text={String(item.args.url)} />}
       {item.name === "revise_document" && Array.isArray(item.args?.edits) && (
         <div className="approval-revisions" data-testid="approval-revisions">
           {item.args.edits.slice(0, 3).map((e: any, i: number) => (
@@ -467,7 +471,7 @@ export function ApprovalCard({
       )}
       {/* Long-tail tools: no bespoke preview — fall back to the compact args line. */}
       {!control && !officeEdit && !email && !FILE_WRITES.has(item.name) &&
-        !["run_shell", "send_message", "send_file", "save_skill", "generate_image", "start_agent"].includes(item.name) &&
+        !["run_shell", "web_fetch", "send_message", "send_file", "save_skill", "generate_image", "start_agent"].includes(item.name) &&
         !grants.length &&
         shortArgs(item.args) && <div className="approval-rest">{shortArgs(item.args)}</div>}
       {reason && <div className="approval-reason">{reason}</div>}

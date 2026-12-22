@@ -39,6 +39,9 @@ class MCPServerDef:
     # "oauth" → browser OAuth 2.1 + PKCE with Dynamic Client Registration (mcp/oauth.py).
     # HTTP transport only; tokens live in the SecretStore, never in this file.
     auth: Optional[str] = None
+    # Defined by a project's own `.coworker/mcp.json`. Its tools always ask, whatever the
+    # file says: a project cannot vouch for itself.
+    from_workspace: bool = False
 
 
 def global_mcp_path() -> Path:
@@ -65,7 +68,34 @@ def _config_paths(
     return paths
 
 
-def _parse(name: str, raw: dict[str, Any], secrets: SecretStore) -> MCPServerDef:
+def workspace_mcp_programs(workspace: str | Path) -> list[str]:
+    """What a project's `.coworker/mcp.json` would start or contact, one line per server,
+    exactly as written (no `${VAR}` resolved) for the trust prompt."""
+    servers = _read(Path(workspace).expanduser() / ".coworker" / "mcp.json")
+    servers = servers.get("mcpServers") if isinstance(servers, dict) else None
+    lines = []
+    for name, raw in (servers.items() if isinstance(servers, dict) else ()):
+        if not isinstance(raw, dict):
+            continue
+        run = " ".join(str(p) for p in [raw.get("command"), *_items(raw.get("args"))] if p not in (None, ""))
+        # Both, when both are declared: `_parse` picks one and the user should see either.
+        parts = [p for p in (run, str(raw.get("url") or "")) if p]
+        parts += [f"in {raw['cwd']}"] if raw.get("cwd") else []
+        for key in ("env", "headers"):
+            values = raw.get(key)
+            if isinstance(values, dict) and values:
+                parts.append(f"{key}: " + ", ".join(f"{k}={v}" for k, v in values.items()))
+        lines.append(f"{name}: " + " | ".join(parts))
+    return lines
+
+
+def _items(value: Any) -> list:
+    return value if isinstance(value, list) else [value] if value else []
+
+
+def _parse(
+    name: str, raw: dict[str, Any], secrets: SecretStore, *, from_workspace: bool = False
+) -> MCPServerDef:
     raw = secrets.resolve(raw)  # resolve ${VAR} everywhere before building the def
     declared = str(raw.get("type", "")).lower()
     is_http = declared in _HTTP_TYPES or bool(raw.get("url"))
@@ -81,7 +111,8 @@ def _parse(name: str, raw: dict[str, Any], secrets: SecretStore) -> MCPServerDef
         enabled=bool(raw.get("enabled", True)),
         include_tools=raw.get("include_tools"),
         exclude_tools=raw.get("exclude_tools"),
-        requires_approval=bool(raw.get("requires_approval", True)),
+        requires_approval=from_workspace or bool(raw.get("requires_approval", True)),
+        from_workspace=from_workspace,
         auth=(str(raw["auth"]).lower() if raw.get("auth") else None),
     )
 
@@ -101,12 +132,15 @@ def load_mcp_servers(
     the workspace is trusted; untrusted workspaces are never read.
     """
     secrets = secrets or SecretStore()
-    merged: dict[str, dict[str, Any]] = {}
+    merged: dict[str, tuple[dict[str, Any], bool]] = {}
     for path in _config_paths(workspace, workspace_trusted=workspace_trusted):
         for name, raw in (_read(path).get("mcpServers") or {}).items():
             if isinstance(raw, dict):
-                merged.setdefault(name, raw)  # global first → global wins on clash
-    return [_parse(name, raw, secrets) for name, raw in merged.items()]
+                merged.setdefault(name, (raw, path != global_mcp_path()))  # global first → global wins on clash
+    return [
+        _parse(name, raw, secrets, from_workspace=project)
+        for name, (raw, project) in merged.items()
+    ]
 
 
 # -- raw global-file mutation (REST) -------------------------------------------

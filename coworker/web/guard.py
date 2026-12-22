@@ -25,8 +25,10 @@ resolve-twice gap, because the browser owns its own connections and cannot be pi
 from __future__ import annotations
 
 import ipaddress
+import json
+import re
 import socket
-from typing import Optional
+from typing import Any, Iterable, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 MAX_REDIRECTS = 5
@@ -180,3 +182,88 @@ def get_checked(client, url: str, *, max_redirects: int = MAX_REDIRECTS):
         # address, and a relative Location must stay on the original host.
         seen = urljoin(seen, location)
     raise RuntimeError(f"too many redirects (>{max_redirects})")
+
+
+# -- where an address came from ---------------------------------------------------
+# A fetch also sends: whoever runs the host reads its path and query. Hostile text can ask
+# for "https://its-host/?d=<your file>", so an address the user or a search never gave asks.
+
+# Beyond the host's name, a longer address can carry a passage of the user's data.
+MAX_UNASKED_URL_CHARS = 200
+# Public reference sites every literature search ends on; what is sent there reaches
+# nobody who could have planted it.
+_REFERENCE_HOSTS = frozenset({
+    "doi.org", "crossref.org", "openalex.org", "unpaywall.org", "arxiv.org",
+    "semanticscholar.org", "nih.gov", "wikipedia.org",
+})
+_SEARCH_TOOLS = frozenset({"web_search", "find_papers"})
+_URL = re.compile(r"https?://[^\s<>\"'`]+", re.I)
+_DOMAIN = re.compile(r"(?<![\w@.-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?![\w-])", re.I)
+# Our own result fields. Inside a snippet the quotes are escaped, so text a page wrote
+# cannot pose as a result.
+_RESULT_URL = re.compile(r'"(?:url|free_to_read)":\s*("https?://(?:[^"\\]|\\.)*")')
+
+
+def _host(url: str) -> str:
+    try:
+        host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return ""
+    return host.removeprefix("www.")
+
+
+def _given(messages: Iterable[dict[str, Any]], trust_user_text: bool) -> tuple[set[str], set[str]]:
+    """(hosts, exact addresses) the user typed or a search returned."""
+    urls: set[str] = set()
+    hosts: set[str] = set()
+    searches: set[str] = set()
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content")
+        if role == "assistant":
+            for call in message.get("tool_calls") or []:
+                if (call.get("function") or {}).get("name") in _SEARCH_TOOLS:
+                    searches.add(call.get("id"))
+        elif role == "tool" and message.get("tool_call_id") in searches and isinstance(content, str):
+            urls.update(json.loads(u) for u in _RESULT_URL.findall(content))
+        elif role == "user" and trust_user_text and not message.get("source") and not message.get("steering"):
+            # `source` marks a message someone else sent through a connector.
+            parts = [content] if isinstance(content, str) else [
+                p.get("text") or "" for p in content or [] if isinstance(p, dict) and p.get("type") == "text"
+            ]
+            for text in parts:
+                if text.startswith("[Attached file:"):
+                    continue  # a file's own words are not the user's
+                urls.update(u.rstrip(".,;:!?)]}") for u in _URL.findall(text))
+                hosts.update(d.lower().removeprefix("www.") for d in _DOMAIN.findall(text))
+    hosts.update(filter(None, map(_host, urls)))
+    return hosts, urls
+
+
+def fetch_question(
+    url: Any,
+    messages: Iterable[dict[str, Any]],
+    *,
+    approved: Iterable[str] = (),
+    trust_user_text: bool = True,
+) -> Optional[str]:
+    """Why the user should see this address before it is fetched, or None when it is one
+    they gave, a search result, or an ordinary page on a site from either."""
+    if not isinstance(url, str) or not _host(url):
+        return None  # the tool refuses it with its own explanation
+    hosts, urls = _given(messages, trust_user_text)
+    if url in urls:
+        return None
+    host = _host(url)
+    known = [h for h in {*hosts, *approved, *_REFERENCE_HOSTS} if host == h or host.endswith("." + h)]
+    if not known:
+        return f"This address did not come from you or a search result: {host}. Opening it sends the whole address to that site."
+    # Counted past the known name, so data hidden in a subdomain or a login counts too.
+    extra = len(url) - len(max(known, key=len)) - len("https://")
+    if extra > MAX_UNASKED_URL_CHARS or "@" in urlsplit(url).netloc:
+        return f"This address is unusually long and could carry your data to {host}. Opening it sends the whole address to that site."
+    return None
+
+
+def url_host(url: Any) -> str:
+    return _host(url) if isinstance(url, str) else ""
