@@ -1,6 +1,8 @@
 import { test, expect, mockApi } from "./fixtures";
 
 test("the saved Mimi choice updates the floating pet in another window", async ({ page, context }, testInfo) => {
+  // Simulate an existing installation, including a second webview on the old preference.
+  await page.addInitScript(() => localStorage.setItem("mimiwork-companion-style", "classic"));
   await page.goto("/");
   await page.getByTestId("account-row").click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();

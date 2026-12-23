@@ -1,5 +1,5 @@
-**3D Mimi is now the default.** If you chose Classic or Teal in Settings, Mimi keeps that look. You can switch at any time under **Mimi style**.
+**Everyone starts with 3D Mimi after this update.** If you prefer Classic or Teal, choose it under **Settings → Mimi style**. MimiWork will remember your choice.
 
-Mimi now looks down as she opens her book and lifts her ears when she needs your attention. She lands on her paws before moving on, settles into a nap gradually and can wake halfway through lying down.
+While she works, Mimi reads, types on her laptop, looks through a magnifying glass and takes notes. Between tasks, she might wave, stretch, shake out her ears or follow a firefly to her nose.
 
-Mimi still respects your system’s reduced motion setting.
+When Mimi naps, her chest rises and falls gently. She stays still if you use reduced motion.

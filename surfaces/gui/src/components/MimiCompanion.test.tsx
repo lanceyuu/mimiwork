@@ -43,7 +43,20 @@ describe("MimiCompanion", () => {
   afterEach(() => {
     cleanup();
     localStorage.removeItem(COMPANION_STYLE_KEY);
+    localStorage.removeItem("mimiwork-companion-style");
     delete (globalThis as any).__TAURI__;
+  });
+
+  it.each(["classic", "teal"] as const)("starts on 3D after upgrading from %s and remembers a new choice", async (style) => {
+    localStorage.setItem("mimiwork-companion-style", style);
+    getActivity.mockResolvedValue({ busy: false, running_sessions: 0, running_automations: 0 });
+    const first = render(<MimiCompanion />);
+    const appearance = () => screen.getByTestId("companion-sprite").dataset.style;
+    await waitFor(() => expect(appearance()).toBe("3d"));
+    act(() => setCompanionStyle(style));
+    first.unmount();
+    render(<MimiCompanion />);
+    await waitFor(() => expect(appearance()).toBe(style));
   });
 
   it("changes pet styles live while preserving busy and approval state", async () => {

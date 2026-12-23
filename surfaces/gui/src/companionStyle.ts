@@ -3,7 +3,8 @@ import { useSyncExternalStore } from "react";
 export type CompanionStyle = "classic" | "teal" | "3d";
 // "sleep" is the original name for busy. "nap" means a period of inactivity.
 export type CompanionPhase = "sleep" | "wake" | "idle" | "alert" | "nap";
-export const COMPANION_STYLE_KEY = "mimiwork-companion-style";
+// Start everyone on 3D once, then keep any style chosen after the switch.
+export const COMPANION_STYLE_KEY = "mimiwork-companion-style-v2";
 const CHANGED = "mimiwork:companion-style";
 const DEFAULT_STYLE: CompanionStyle = "3d";
 let unsavedStyle: CompanionStyle | undefined;
