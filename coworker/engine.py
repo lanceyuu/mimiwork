@@ -57,6 +57,7 @@ from .tools import RecoveryPolicy, ToolRegistry
 from .tools.cancellation import tool_stop
 from .tools.context import tool_loop, tool_model, tool_progress, tool_resumed, tool_yield
 from .tools.registry import FAILED
+from .web.guard import fetch_question, url_host
 
 
 class ApprovalOutcome(str, Enum):
@@ -216,6 +217,10 @@ class TurnEngine:
         self.max_iterations = max_iterations
         self.model_settings = dict(model_settings or {})
         self.messages: list[dict[str, Any]] = list(messages or [])
+        # Sites the user agreed to open in this conversation (see web.guard.fetch_question).
+        self._approved_hosts: set[str] = set()
+        # False for a child agent: its "user" message was written by a model.
+        self.user_text_is_users = True
         self.audit_sink = audit_sink
         # Returns an ephemeral `<system-context>` block appended to the LAST user message at
         # send-time only (never persisted). We can't reliably inject system messages mid-thread
@@ -2067,6 +2072,22 @@ class TurnEngine:
             decision.needs_user = True
             decision.reason = "Review the recipients and message for this Gmail action."
             decision.rule = ""
+        # A fetch sends its address out. Bypass permissions already lets any command do that.
+        fetch = tool_call.name in {"web_fetch", "browser_read_url"}
+        if (
+            fetch
+            and decision.allowed
+            and self.permissions.mode is not Mode.AUTO
+            and tool_call.name not in self.permissions.session_allow_tools | self.permissions.auto_allow_tools
+        ):
+            question = fetch_question(
+                tool_call.arguments.get("url"),
+                self.messages,
+                approved=self._approved_hosts,
+                trust_user_text=self.user_text_is_users,
+            )
+            if question:
+                decision.allowed, decision.needs_user, decision.reason = False, True, question
         allowed = decision.allowed
         reason = decision.reason
         computer = tool_call.name.startswith("computer_")
@@ -2160,6 +2181,8 @@ class TurnEngine:
                     self.permissions.allow_command_for_session(
                         str(tool_call.arguments.get("command", ""))
                     )
+                if fetch:
+                    self._approved_hosts.add(url_host(tool_call.arguments.get("url")))
                 allowed, reason = True, "approved by user"
                 self._audit(
                     tool_call,

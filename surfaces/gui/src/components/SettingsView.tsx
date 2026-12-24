@@ -758,7 +758,7 @@ function TrustedWorkspacesCard() {
     <div className={CARD + " p-4 mb-4"} data-testid="trusted-workspaces-card">
       <div className={FIELD_LABEL}>Trusted workspaces</div>
       <div className={FIELD_HELP}>
-        Trusted projects may manage their command allowances in .coworker/config.toml.
+        Trusted projects can start the programs and run the commands you agreed to.
       </div>
       {workspaces === null ? (
         <div className="text-[12px] text-muted mt-3">Loading…</div>
@@ -771,9 +771,8 @@ function TrustedWorkspacesCard() {
               <div className="min-w-0 flex-1">
                 <div className="text-[12.5px] text-ink break-all">{workspace.workspace}</div>
                 <div className="text-[11.5px] text-muted mt-0.5">
-                  {workspace.requested_commands.length
-                    ? `${workspace.requested_commands.length} project command allowance${workspace.requested_commands.length === 1 ? "" : "s"}`
-                    : "No project command allowances currently declared"}
+                  {`${workspace.requested_commands.length} commands, ${workspace.requested_programs.length} programs`}
+                  {!workspace.trusted ? " · Changed since you agreed, so it will ask again" : ""}
                   {!workspace.exists ? " · Folder unavailable" : ""}
                 </div>
               </div>

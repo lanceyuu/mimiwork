@@ -69,6 +69,7 @@ from ..mcp import (
     put_global_server,
     read_global,
 )
+from ..mcp.config import workspace_mcp_programs
 from ..memory import MemorySettingsStore, MemoryStore, Scope, SQLiteMemoryStore
 from ..mentions import MentionSessionStore
 from ..permissions import Mode
@@ -97,7 +98,7 @@ from ..skills import (
 from ..subscriptions import ChannelBuffer, SubscriptionStore
 from ..unattended import UnattendedRegistry
 from ..unrouted import UnroutedStore
-from ..workspace_trust import WorkspaceTrustStore
+from ..workspace_trust import WorkspaceTrustStore, config_fingerprint
 
 _SCOPES = {s.value for s in Scope}
 
@@ -433,21 +434,25 @@ class SessionManager:
             return {
                 "workspace": "",
                 "requested_commands": [],
+                "requested_programs": [],
+                "fingerprint": "",
                 "trusted": False,
                 "required": False,
             }
         canonical = WorkspaceTrustStore.canonical(path)
-        commands = (
-            workspace_allowed_commands(canonical)
-            if Path(canonical).is_dir()
-            else []
-        )
+        # Hashed first: a file changed while it is being read then fails the check.
+        fingerprint = config_fingerprint(canonical)
+        found = Path(canonical).is_dir()
+        commands = workspace_allowed_commands(canonical) if found else []
+        programs = workspace_mcp_programs(canonical) if found else []
         trusted = self.workspace_trust.is_trusted(canonical)
         return {
             "workspace": canonical,
             "requested_commands": commands,
+            "requested_programs": programs,
+            "fingerprint": fingerprint,
             "trusted": trusted,
-            "required": bool(commands and not trusted),
+            "required": bool((commands or programs) and not trusted),
         }
 
     def _mcp_workspace_trusted(self, workspace: Optional[str | Path]) -> bool:
@@ -459,14 +464,23 @@ class SessionManager:
         return bool(workspace and self.workspace_trust.is_trusted(workspace))
 
     def set_workspace_trust(
-        self, path: str | Path, *, trusted: bool
+        self, path: str | Path, *, trusted: bool, fingerprint: str = ""
     ) -> dict[str, Any]:
         if not str(path).strip():
             return {"ok": False, "error": "workspace path is required"}
         candidate = Path(path).expanduser()
         if trusted and not candidate.is_dir():
             return {"ok": False, "error": "workspace is not a directory"}
-        canonical = self.workspace_trust.set_trusted(candidate, trusted)
+        # Agree to what was on screen, never to whatever the files say by now.
+        if trusted and fingerprint != config_fingerprint(candidate):
+            return {
+                "ok": False,
+                "error": "The project's settings changed. Check the updated list and choose again.",
+                **self.workspace_command_trust(candidate),
+            }
+        canonical = self.workspace_trust.set_trusted(
+            candidate, trusted, fingerprint=fingerprint
+        )
         effective = load_config(
             canonical, workspace_trusted=trusted
         ).allowed_commands
@@ -1940,7 +1954,8 @@ class SessionManager:
                 for fn in callables:
                     remote_name = fn.__coworker_remote_name__
                     fn.__aisuite_tool_metadata__.requires_approval = (
-                        (connector == "notion" and server.requires_approval)
+                        server.from_workspace
+                        or (connector == "notion" and server.requires_approval)
                         or approval_for_tool(tool_name(connector, remote_name), default=True)
                     )
             statuses.append(

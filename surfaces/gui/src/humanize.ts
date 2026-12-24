@@ -266,6 +266,8 @@ export function humanizeApprovalTitle(name: string, args: any): HumanLine {
       const { tail } = messageTarget(String(a.target ?? ""));
       return tail ? { pre: "Send a file to ", obj: tail } : { pre: "Send a file" };
     }
+    case "web_fetch":
+      return { pre: "Open a web page" };
     case "generate_image":
       return a.output ? { pre: "Draw a picture — ", obj: baseName(String(a.output)) } : { pre: "Draw a picture" };
     case "create_scheduled_task":

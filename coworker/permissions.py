@@ -36,6 +36,7 @@ _DESTRUCTIVE: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(^|\s)rmdir\s"), "removes a folder"),
     (re.compile(r"(^|\s)find\s.*\s(-delete\b|-exec\s+rm\b)"), "deletes files permanently (find -delete)"),
     (re.compile(r"(^|\s)git\s+(reset\s+--hard|clean\b|checkout\s+--\s|restore\b)"), "discards changes in git for good"),
+    (re.compile(r"(^|\s)git\s.*\bconfig\b.*(hookspath|fsmonitor|sshcommand|alias\.)", re.I), "changes which programs git runs"),
     (re.compile(r"(^|\s)sed\s+(-[A-Za-z]*i|--in-place)"), "rewrites a file in place (sed -i)"),
     (re.compile(r"(^|\s)(truncate|shred)\s"), "destroys a file's contents"),
     (re.compile(r"(^|\s)dd\s.*\bof="), "overwrites a file or a disk (dd)"),
@@ -62,6 +63,59 @@ _UNKNOWABLE = set("$`*?[]{}\\'\"|&;<>()\n")
 # name is still a word the redirection can point at.
 _QUOTED_FROM, _QUOTED_TO = 0xE000, 0xF8FF
 _UNPLACED = "writes to a file that may already exist"
+
+
+# Files that decide what runs later: MimiWork's own project settings, git's hooks and
+# config, editor tasks, and the instruction files and folders coding agents obey. Text the
+# agent has read must not be able to rewrite them quietly, so changing one always asks.
+_CONTROL_DIRS = {
+    ".coworker", ".git", ".vscode", ".claude", ".codex", ".cursor", ".gemini", ".opencode", ".agents",
+}
+_CONTROL_FILES = {
+    "agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md",
+    "copilot-instructions.md", ".cursorrules", ".mcp.json", "opencode.json",
+}
+_CONTROL_NAME = re.compile(
+    r"(?:^|[\s/\\'\"=:])(?:"
+    + "|".join(re.escape(n) for n in sorted(_CONTROL_DIRS | _CONTROL_FILES))
+    + r")(?=$|[\s/\\'\";|&)])",
+    re.I,
+)
+_CONTROL_EXCLUDED = re.compile(r"--exclude(-dir)?[= ]\S+|':[!^][^']*'")
+_READS = {"cat", "head", "tail", "less", "ls", "grep", "rg", "wc", "diff", "stat", "file", "cd", "pwd", "echo", "printf", "test", "["}
+_GIT_KEEPS_FILES = {"add", "commit", "diff", "status", "log", "show", "blame", "ls-files", "check-ignore"}
+_WRITES_TO = re.compile(r"(?<![<>])>{1,2}(?!\()\|?[ \t]*(&?)([^\s|&;<>()]*)")
+_INTERPRETER = re.compile(r"(^|[\s;&|(/])(python[\d.]*|node|ruby|perl|osascript|(ba|z|da|k)?sh|pwsh|powershell)\b", re.I)
+_PATCH_FILE = re.compile(r"^(?:\*\*\* (?:Add File|Update File|Delete File|Move to): |--- |\+\+\+ )(.+?)\s*$", re.M)
+_CONTROL_REASON = "{} can change what runs on this computer later — it always asks, in every mode"
+
+
+def _changes_control_files(command: str) -> bool:
+    """Whether a shell command that names a control file may write it. Plain reads pass.
+    ponytail: matches names in the text, so a command that builds the name itself is not
+    seen; outside Bypass every command already asks."""
+    raw = _CONTROL_EXCLUDED.sub(" ", command)
+    if not _CONTROL_NAME.search(raw):
+        return False
+    read = _shell_syntax(raw)
+    if read is None:
+        return True
+    syntax, quoted = read
+    if not any(_CONTROL_NAME.search(text) for text in (syntax, *quoted)):
+        # Only a here-document mentions it: text for a file, unless a program runs it.
+        return bool(_INTERPRETER.search(syntax))
+    if _substitutes(syntax) or any(_is_file_target(*m.groups()) for m in _WRITES_TO.finditer(syntax)):
+        return True
+    for part in re.split(r"&&|\|\||[;|\n]", syntax):
+        words = part.split()
+        if not words or words[0] in _READS:
+            continue
+        if words[0] == "git" and len(words) > 1 and words[1] in _GIT_KEEPS_FILES and "--output" not in part:
+            continue
+        if words[0] == "find" and not re.search(r"\s-(exec|ok|delete|fprint)", part):
+            continue
+        return True
+    return False
 
 
 def _substitutes(text: str) -> bool:
@@ -190,8 +244,11 @@ def destructive_reason(command: str, cwd: Optional[str] = None) -> Optional[str]
     command = command or ""
     why = next((why for pattern, why in _DESTRUCTIVE if pattern.search(command)), None)
     why = why or _overwrite_reason(command, cwd)
+    if not why and _changes_control_files(command):
+        return _CONTROL_REASON.format("this command changes project or agent settings, which")
     return f"this command {why} — it always asks, in every mode" if why else None
 
+from .secrets import state_dir
 from .risk import (  # re-exported for back-compat (manager.py imports WRITE_TOOLS);
     #                       redundant aliases mark them as intentional re-exports)
     SHELL_TOOL as SHELL_TOOL,
@@ -337,6 +394,12 @@ class PermissionEngine:
             if path is not None and not self._under_writable_root(path):
                 return Decision(False, f"path is not in a writable directory: {path}")
 
+        # Files that decide what runs later ask every time, whatever the mode or grants.
+        if consequential or tool_name in WRITE_PATH_ARGUMENTS:
+            changed = self._control_file(tool_name, arguments)
+            if changed:
+                return Decision(False, _CONTROL_REASON.format(changed), needs_user=True)
+
         # Non-consequential tools always run.
         if not consequential:
             return Decision(True, "low risk")
@@ -402,6 +465,31 @@ class PermissionEngine:
         # Relative paths resolve against the primary (workspace_root); absolute/`~` taken as-is.
         p = Path(path).expanduser()
         return p.resolve() if p.is_absolute() else (self.workspace_root / p).resolve()
+
+    def _control_file(self, tool_name: str, arguments: dict[str, Any]) -> Optional[str]:
+        """The first control file this call would write, or None."""
+        named = [arguments.get(k) for k in {WRITE_PATH_ARGUMENTS.get(tool_name, "path"), "path", "output"}]
+        for text in (arguments.get("patch"), arguments.get("diff")):
+            if isinstance(text, str):
+                for name in _PATCH_FILE.findall(text):
+                    name = name.split("\t", 1)[0]
+                    named += [name, name[2:]] if name[:2] in ("a/", "b/") else [name]
+        for name in named:
+            if not isinstance(name, str) or not name:
+                continue
+            path = self._candidate(name)
+            inside = [path.relative_to(r) for r, _ in self._resolved_roots() if path.is_relative_to(r)]
+            # Judged from the closest folder the user granted, so a project that itself
+            # lives under such a folder (.claude/worktrees/…) is still an ordinary project.
+            parts = min(inside, key=lambda p: len(p.parts)).parts if inside else path.parts
+            state = state_dir().resolve()
+            if (
+                _CONTROL_DIRS & {part.casefold() for part in parts}
+                or path.name.casefold() in _CONTROL_FILES
+                or (path.is_relative_to(state) and not any(r.is_relative_to(state) for r, _ in self._resolved_roots()))
+            ):
+                return path.name
+        return None
 
     def _under_root(self, path: str) -> bool:
         candidate = self._candidate(path)

@@ -57,7 +57,8 @@ def revision_instructions(text: str) -> str:
 
 
 def _esc(text: str) -> str:
-    return html.escape(text or "", quote=False)
+    # Used inside attributes as well as between tags, so quotes are escaped too.
+    return html.escape(text or "")
 
 
 class _Images:
@@ -71,7 +72,7 @@ class _Images:
             return '<span class="doc-img-skipped">[picture not shown — too large for the preview]</span>'
         self.used += len(blob)
         data = base64.b64encode(blob).decode("ascii")
-        return f'<img src="data:{content_type or "image/png"};base64,{data}" alt="{_esc(alt)}">'
+        return f'<img src="data:{_esc(content_type or "image/png")};base64,{data}" alt="{_esc(alt)}">'
 
 
 # -- Word ---------------------------------------------------------------------------

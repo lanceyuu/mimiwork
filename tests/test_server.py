@@ -886,7 +886,7 @@ def test_workspace_command_trust_controls_live_engine(tmp_path):
 
         trusted = client.post(
             "/v1/workspaces/trust",
-            json={"path": str(proj), "trusted": True},
+            json={"path": str(proj), "trusted": True, "fingerprint": policy["fingerprint"]},
         ).json()
         assert trusted["ok"] and trusted["trusted"]
         assert engine.permissions.evaluate(

@@ -782,6 +782,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         return manager.set_workspace_trust(
             str((body or {}).get("path", "")),
             trusted=bool((body or {}).get("trusted", False)),
+            fingerprint=str((body or {}).get("fingerprint") or ""),
         )
 
     @app.post("/v1/workspaces/pick")

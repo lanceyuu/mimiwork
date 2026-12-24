@@ -52,6 +52,10 @@ export interface RecentWorkspace {
 export interface WorkspaceCommandTrust {
   workspace: string;
   requested_commands: string[];
+  /** What the project's .coworker/mcp.json would start or contact, one line per server. */
+  requested_programs: string[];
+  /** The project settings these lists were read from; trust is given to exactly this. */
+  fingerprint: string;
   trusted: boolean;
   required: boolean;
   exists?: boolean;
@@ -105,11 +109,12 @@ export async function getTrustedWorkspaces(): Promise<WorkspaceCommandTrust[]> {
 export async function setWorkspaceTrusted(
   path: string,
   trusted: boolean,
+  fingerprint = "",
 ): Promise<{ ok: boolean; error?: string } & WorkspaceCommandTrust> {
   const res = await fetch(`${httpBase()}/v1/workspaces/trust`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, trusted }),
+    body: JSON.stringify({ path, trusted, fingerprint }),
   });
   return res.json();
 }

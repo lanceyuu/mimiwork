@@ -240,3 +240,37 @@ def test_only_the_office_review_requests_get_location_instructions():
     assert not revision_instructions(text.replace(".docx", ".txt"))
     assert not revision_instructions(text.replace("give me a link", "tell me"))
     assert not revision_instructions("Feedback on `deck.pptx`:\n1. Describe it")
+
+
+def test_names_and_comments_in_a_word_file_cannot_add_markup(tmp_path):
+    """Authors and comment text sit inside attributes, where a quote would end them."""
+    from html.parser import HTMLParser
+
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    hostile = 'x" onmouseover="probe()" y=\'"><img src=x onerror=probe()>'
+    doc = Document()
+    p = doc.add_paragraph("Body ")
+    for tag, text_tag in (("w:ins", "w:t"), ("w:del", "w:delText")):
+        change, run, text = (OxmlElement(t) for t in (tag, "w:r", text_tag))
+        change.set(qn("w:author"), hostile)
+        text.text = "changed"
+        run.append(text)
+        change.append(run)
+        p._p.append(change)
+    doc.add_comment(p.runs, text=hostile, author=hostile, initials="X")
+    path = tmp_path / "hostile.docx"
+    doc.save(str(path))
+
+    seen: list[tuple[str, set[str]]] = []
+
+    class Tags(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            seen.append((tag, {k for k, _ in attrs}))
+
+    Tags().feed(docx_to_html(path)["html"])
+    assert {"ins", "del", "sup"} <= {tag for tag, _ in seen}
+    assert "img" not in {tag for tag, _ in seen}
+    assert set().union(*(names for _, names in seen)) <= {"class", "title", "data-p", "data-comment"}

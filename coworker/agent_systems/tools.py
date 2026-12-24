@@ -241,6 +241,7 @@ def _agent_caller(title, provider, parent_model, ws, roots, approver, loop):
             max_iterations=25,
             model_settings=effort_settings(model, node["effort"]),
         )
+        engine.user_text_is_users = False
         reply, status = run_child(engine, prompt)
         if status.startswith("error"):
             raise RuntimeError(f"{node['name']}: {status[7:] or 'the model call failed'}")
