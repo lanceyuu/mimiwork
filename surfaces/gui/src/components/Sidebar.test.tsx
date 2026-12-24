@@ -509,6 +509,20 @@ describe("Long lists leave the recent conversations in reach", () => {
     expect(within(band).getAllByTestId(/^app-row-/)).toHaveLength(5);
   });
 
+  it("puts the conversations and the projects they are dragged onto before apps and agents", async () => {
+    stubFetch([
+      { match: "/v1/apps", json: { apps: rows(12, () => ({})) } },
+      { match: "/v1/agent-systems", json: { systems: rows(12, () => ({})) } },
+    ]);
+    const { container } = render(<Sidebar {...baseProps} />);
+    await screen.findByTestId("apps-band");
+    await screen.findByTestId("agents-band");
+    const order = [...container.querySelectorAll("[data-testid='recent-header'], [data-testid$='-band']")];
+    expect(order.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "recent-header", "projects-band", "apps-band", "agents-band",
+    ]);
+  });
+
   it("never folds away a single row, or an automation with new results", async () => {
     stubFetch([
       { match: "/v1/apps", json: { apps: rows(6, () => ({})) } },

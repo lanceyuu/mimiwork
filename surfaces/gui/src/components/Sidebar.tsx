@@ -1395,8 +1395,6 @@ export function Sidebar(props: Props) {
           />
           {pinnedBand()}
           {scheduledBand()}
-          {appsBand()}
-          {agentsBand()}
           <div>
             {recentHeader()}
             {layout === "grouped" ? (
@@ -1458,8 +1456,11 @@ export function Sidebar(props: Props) {
           </div>
           {/* Projects sit BELOW the conversations and stay quiet (2026-08-31). What you
               are looking for is nearly always a recent conversation; filing is the thing
-              you do occasionally, so it should not lead. */}
+              you do occasionally, so it should not lead. Nothing goes between the two:
+              dragging a conversation onto a project is the only way to file it. */}
           {projectsBand()}
+          {appsBand()}
+          {agentsBand()}
         </div>
       </div>
 
