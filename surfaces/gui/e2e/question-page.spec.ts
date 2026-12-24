@@ -13,6 +13,9 @@ import { test, expect } from "./fixtures";
 const COURSE = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "data", "course-questions.json"), "utf8"));
 const QUESTIONS = COURSE.questions.map((q: any) => ({ options: [], allow_text: true, multi: false, header: "", ...q, key: q.question }));
 
+const BEFORE = "Before I start I need to know a few things about your course.";
+const AFTER = "Thank you. Here is the plan for your twelve weeks.";
+
 type Answers = Record<string, string | string[]>;
 interface Item { state: string; [field: string]: unknown }
 
@@ -36,6 +39,8 @@ async function serveInbox(page: Page, current: () => Item | null, onAnswers: (an
 async function mimiAsksAPage(page: Page) {
   /** What reached Mimi, in that order. */
   const reached: { answers?: Answers; message?: string }[] = [];
+  /** The conversation as the server keeps it. */
+  const messages: object[] = [];
   let item: Item | null = null;
   let send = (_type: string, _data: object = {}) => {};
   await page.routeWebSocket(/\/ws\/session\//, (ws) => {
@@ -50,8 +55,12 @@ async function mimiAsksAPage(page: Page) {
         return;
       }
       item = courseItem({ visibility: "inline" });
+      messages.push({ role: "user", content: msg.text }, {
+        role: "assistant", content: BEFORE,
+        tool_calls: [{ id: "call_page", function: { name: "ask_user", arguments: JSON.stringify(COURSE) } }],
+      });
       send("turn_start", { input: msg.text });
-      send("assistant_message", { text: "Before I start I need to know a few things about your course." });
+      send("assistant_message", { text: BEFORE });
       send("tool_proposed", { name: "ask_user", arguments: COURSE });
       send("question_requested", { id: item.id, question: item.title, body: item.body, options: [], allow_text: true, multi: false, header: "", questions: QUESTIONS });
     });
@@ -59,10 +68,13 @@ async function mimiAsksAPage(page: Page) {
   await serveInbox(page, () => item, (answers) => {
     reached.push({ answers });
     const unanswered = QUESTIONS.map((q: any) => q.key).filter((key: string) => !(key in answers));
-    send("tool_finished", { name: "ask_user", status: "ok", result_preview: JSON.stringify({ answers, unanswered }) });
-    send("assistant_message", { text: "Thank you. Here is the plan for your twelve weeks." });
+    const result = JSON.stringify({ answers, unanswered });
+    messages.push({ role: "tool", tool_call_id: "call_page", content: result }, { role: "assistant", content: AFTER });
+    send("tool_finished", { name: "ask_user", status: "ok", result_preview: result });
+    send("assistant_message", { text: AFTER });
     send("turn_done", { completed: true });
   });
+  await page.route("**/v1/sessions/*/messages", (route) => route.fulfill({ json: { messages } }));
   await page.goto("/");
   await write(page, "Make a plan for my course. First ask me everything you need to know.");
   await expect(page.getByText("0 of 26 answered")).toBeVisible();
@@ -121,6 +133,16 @@ test("a page of questions can be answered over two sittings and reaches Mimi who
       "What should they be able to do when the course ends?": "Plan a small interview study,\nrun it, and defend what they found.",
     },
   }]);
+
+  // And they can be read back where they were asked, now and when the conversation is opened again.
+  for (const again of [false, true]) {
+    if (again) await page.reload();
+    await expect(page.getByText(AFTER)).toBeVisible();
+    await expect(page.getByText("35, in two groups")).toBeHidden();
+    await page.getByText("You answered 4 of 26 questions").click();
+    await expect(page.getByText("35, in two groups")).toBeVisible();
+    await expect(page.getByRole("listitem").filter({ hasText: "Which room do you have?" })).toBeVisible();
+  }
 });
 
 test("a message written instead takes the answers so far to Mimi with it", async ({ page }) => {
