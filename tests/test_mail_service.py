@@ -827,6 +827,22 @@ def test_passing_a_message_on_takes_its_text_and_files_and_answers_no_conversati
     assert (file.get_filename(), file.get_content()) == ("plan.pdf", b"%PDF-fake")
 
 
+def test_a_message_passed_on_or_shown_to_mimi_says_where_its_links_go(tmp_path):
+    server, _, service = _writer(tmp_path)
+    message = mail("Course list")
+    message.set_content(
+        '<p>The list is ready. <a href="https://courses.example.org/spring">Register here</a></p>', subtype="html"
+    )
+    server.add("INBOX", message)
+    (row,) = _synced(service)
+    words, address = "The list is ready. Register here", " <https://courses.example.org/spring>"
+    assert service.forward("INBOX", 1)["draft"]["quote"].endswith(f"\n\n{words}{address}\n")
+    assert service.message("INBOX", 1)["text"] == words + address
+    # The list, sorting and a reply go by the words alone.
+    assert row["preview"] == words
+    assert service.create_draft("INBOX", 1)["draft"]["quote"].endswith(f"\n> {words}\n")
+
+
 def _data_url(data):
     return "data:application/octet-stream;base64," + base64.b64encode(data).decode()
 

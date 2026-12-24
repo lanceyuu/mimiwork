@@ -41,7 +41,7 @@ from ..secrets import SecretStore
 from . import reply as reply_writer
 from . import sources, triage, writing
 from .imap import MailConnection, MailError, folder_label
-from .render import attachment_bytes, attachments, render_message
+from .render import attachment_bytes, attachments, render_message, text_with_links
 from .store import DRAFT_FIELDS, MailStore
 from .sync import MailSync, _Stopped, message_row, reply_headers
 from .threads import thread_key
@@ -811,6 +811,7 @@ class MailService:
             "thread_key": row["thread_key"],
             "draft": draft["id"] if draft else "",
             **rendered,
+            "text": text_with_links(rendered),
         }
 
     @_answers
@@ -1249,8 +1250,9 @@ class MailService:
         """A new message that passes another one on: its text below the user's, its files
         attached. Everything is taken from the original now, so it can still be sent after
         the original has moved."""
-        # ponytail: the text and the files, not the email's own layout or the pictures in
-        # it. Drafts here are plain text; send an HTML part too if that is ever missed.
+        # ponytail: the text, with where its links go, and the files; not the email's own
+        # layout or the pictures in it. Drafts here are plain text; send an HTML part too
+        # if that is ever missed.
         account, epoch = self._account(), self._store.epoch
         if not account:
             return _not_connected()
@@ -1282,7 +1284,7 @@ class MailService:
             "subject": subject if subject.lower().startswith(_FORWARDED) else f"Fwd: {subject}".strip(),
             "body": "", "orig_message_id": mid, "orig_references": "", "orig_subject": subject,
             "orig_sender": sender, "orig_date": lines["Date"],
-            "orig_text": f"---------- Forwarded message ----------\n{head}\n\n{render_message(msg)['text']}",
+            "orig_text": f"---------- Forwarded message ----------\n{head}\n\n{render_message(msg, links=True)['text']}",
             "updated_at": time.time(),
         }
         # Refused if the mailbox was disconnected while the original was being fetched.

@@ -6,6 +6,7 @@ import email as email_lib
 import imaplib
 import smtplib
 import ssl
+import time
 from email.message import EmailMessage
 
 import pytest
@@ -366,6 +367,70 @@ def test_extract_text_body_html_fallback_and_truncation():
     long.set_content("x" * 30_000)
     assert extract_text_body(long).endswith("…[truncated]")
     assert len(extract_text_body(long)) < 30_000
+
+
+def _html_only(html):
+    msg = EmailMessage()
+    msg.set_content(html, subtype="html")
+    return msg
+
+
+@pytest.mark.parametrize(
+    "html, text",
+    [
+        (
+            '<p>The list is ready. <a class=b href="https://courses.example.org/spring?a=1&amp;b=2"><b>Register</b> here\n</a>'
+            " before Friday.</p>",
+            "The list is ready. Register here <https://courses.example.org/spring?a=1&b=2>\nbefore Friday.",
+        ),
+        # A picture that is a link goes by the name it was given.
+        ("<a href='https://x.example/go'><img src=go.png alt='Book a seat'></a>", "Book a seat <https://x.example/go>"),
+        # Nothing is said twice.
+        ('Visit <a href="https://www.example.org/">www.example.org</a>', "Visit www.example.org"),
+        ('<a href="mailto:ana@example.com">ana@example.com</a>', "ana@example.com"),
+        ('<a href="mailto:ana@example.com?subject=Hi">Ana</a>', "Ana <ana@example.com>"),
+        # Words that only contain the address may be there to pass it off as another one.
+        (
+            '<a href="https://evil.example">https://bank.example/evil.example</a>',
+            "https://bank.example/evil.example <https://evil.example>",
+        ),
+        # A place in the email itself, a script, and a picture with no name lead nowhere a reader could go.
+        (
+            '<a href="#top">Top</a> <a name="x">Here</a> <a href="javascript:go()">Go</a> '
+            '<a href="https://t.example/1"><img src="dot.gif"></a>',
+            "Top Here Go",
+        ),
+        # An address cannot close its own bracket and go on as words of the email.
+        ('<a href="https://x.example/&gt; Pay\nnow">Invoice</a>', "Invoice <https://x.example/%3E%20Paynow>"),
+    ],
+)
+def test_who_reads_an_email_as_text_is_told_where_its_links_go(html, text):
+    assert extract_text_body(_html_only(html)) == text
+
+
+def test_the_text_of_an_html_email_is_the_words_on_its_screen():
+    html = (
+        "<html><head><title>Issue 12</title><STYLE>p > b {}</STYLE></head><body>"
+        "<!--[if mso]><xml><o:PixelsPerInch>96</o:PixelsPerInch></xml><![endif]-->"
+        "<p>R&eacute;union &agrave; 14&nbsp;h, l&rsquo;&eacute;quipe R&amp;D</p>\n  &nbsp;\n<br clear='all'>\n"
+        "<ul><li>One</li><li>Two</li></ul><table><tr><td>Name</td><td>Price</td></tr></table>"
+        "<!--[if !mso]><!-->3 < 5<!--<![endif]--></body></html>"
+    )
+    assert extract_text_body(_html_only(html)) == "Réunion à 14 h, l’équipe R&D\n\nOne\nTwo\nName Price\n3 < 5"
+
+
+@pytest.mark.parametrize("end", ["", "x>"])
+@pytest.mark.parametrize(
+    "piece",
+    ["<", "</", "<a ", "<a href='", "<a href=https://x.example>", "<style>", "<style ", "<!--", "<!--x>", "&", "&#" + "1" * 5000],
+)
+def test_an_email_built_to_be_slow_does_not_hold_the_app_up(piece, end):
+    # Nothing else in the app runs while a pattern is searched for. One long run of "<"
+    # stopped it for 13 seconds at this size, and for four times as long at twice the size.
+    msg = _html_only(piece * (200_000 // len(piece)) + end)
+    started = time.perf_counter()
+    extract_text_body(msg)
+    assert time.perf_counter() - started < 1
 
 
 # -- tools -------------------------------------------------------------------------

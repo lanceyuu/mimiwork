@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from urllib.parse import unquote
 
 from ..connectors.email_tools import (
-    _BODY_CHAR_LIMIT,
+    _cut,
     _decode_payload,
     _strip_html,
     attachment_name,
@@ -116,7 +116,8 @@ def attachment_bytes(part: Message) -> bytes:
     return part.get_payload(decode=True) or b""
 
 
-def render_message(msg: Message) -> dict[str, Any]:
+def render_message(msg: Message, links: bool = False) -> dict[str, Any]:
+    """`links` is for the text of an email that has only HTML: see `_strip_html`."""
     msg = _whole(msg)
     inline = {
         str(part.get("Content-ID", "")).strip("<> "): part
@@ -144,18 +145,22 @@ def render_message(msg: Message) -> dict[str, Any]:
             shown.append(f'<pre style="{_PLAIN_STYLE}">{escape(_decode_payload(part))}</pre>')
 
     words = [
-        _decode_payload(part) if part.get_content_type() == "text/plain" else _strip_html(_decode_payload(part))
+        _decode_payload(part) if part.get_content_type() == "text/plain" else _strip_html(_decode_payload(part), links)
         for part in _body_parts(msg, "text/plain")
     ]
-    text = "\n\n".join(piece.strip() for piece in words if piece.strip())
-    if len(text) > _BODY_CHAR_LIMIT:
-        text = text[:_BODY_CHAR_LIMIT] + "\n…[truncated]"
 
     return {
         "html": "\n".join(shown),
-        "text": text,
+        "text": _cut("\n\n".join(piece.strip() for piece in words if piece.strip())),
         "attachments": [
             {"filename": name, "content_type": part.get_content_type(), "size": len(attachment_bytes(part))}
             for name, part in attachments(msg)
         ],
     }
+
+
+def text_with_links(rendered: dict[str, Any]) -> str:
+    """What Mimi is given to read: the words on the screen, and where each link goes. The
+    text kept with a message has the words alone. The list, sorting and replies go by it."""
+    html = rendered["html"]
+    return _cut(_strip_html(html, links=True)) if re.search(r"<a\s", html, re.IGNORECASE) else rendered["text"]

@@ -29,6 +29,7 @@ from email.errors import HeaderParseError
 from email.header import Header, decode_header
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
+from html import unescape
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -287,22 +288,93 @@ def attachment_name(part: email_lib.message.Message) -> str:
     return " ".join(decode_mime_header(name).split())
 
 
-def _strip_html(html: str) -> str:
-    text = re.sub(r"<(br|/p|/div|/tr)\s*/?>", "\n", html, flags=re.IGNORECASE)
-    text = re.sub(
-        r"<(script|style)[^>]*>.*?</\1>", "", text, flags=re.IGNORECASE | re.DOTALL
-    )
-    text = re.sub(r"<[^>]+>", "", text)
-    for entity, char in (
-        ("&nbsp;", " "),
-        ("&amp;", "&"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", '"'),
-        ("&#39;", "'"),
-    ):
-        text = text.replace(entity, char)
-    return re.sub(r"\n{3,}", "\n\n", text).strip()
+# What a tag alone puts on the screen: a new line, or the gap between two cells.
+_GAPS = {
+    **dict.fromkeys(("br", "/p", "/div", "/tr", "/li", "/h1", "/h2", "/h3", "/h4", "/h5", "/h6"), "\n"),
+    **dict.fromkeys(("/td", "/th"), " "),
+}
+# Written in an email and never shown as words, each up to its closing tag.
+_UNSEEN = {name: re.compile(rf"</{name}\b", re.IGNORECASE) for name in ("script", "style", "title")}
+_TAG_NAME = re.compile(r"/?[a-zA-Z][^\s/>]*")
+_HREF, _ALT = (
+    re.compile(rf"""\s{name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))""", re.IGNORECASE)
+    for name in ("href", "alt")
+)
+# An address is put between angle brackets. This keeps it from closing them itself and
+# going on as words of the email.
+_IN_BRACKETS = str.maketrans({"\t": "", "\n": "", "\r": "", " ": "%20", "<": "%3C", ">": "%3E"})
+
+
+def _characters(text: str) -> str:
+    try:
+        return unescape(text)
+    except ValueError:  # a number far too long to stand for a character
+        return text
+
+
+def _attribute(pattern: re.Pattern, tag: str) -> str:
+    found = pattern.search(tag)
+    return _characters(next(filter(None, found.groups()), "")).strip() if found else ""
+
+
+def _leads_to(tag: str) -> str:
+    """The web or email address a link goes to, "" when it goes nowhere outside the email."""
+    address = _attribute(_HREF, tag)
+    if address[:7].lower() == "mailto:":
+        address = address[7:].partition("?")[0]
+    elif not address.lower().startswith(("http://", "https://")):
+        return ""
+    return address.translate(_IN_BRACKETS)
+
+
+def _bare(address: str) -> str:
+    return re.sub(r"^https?://|/$", "", address.strip().lower())
+
+
+def _strip_html(html: str, links: bool = False) -> str:
+    """The words of an HTML email. With `links`, the address of each link follows its
+    words, for a reader who cannot click it: Mimi, or whoever the email is passed on to.
+
+    One pass from start to end. What is opened and never closed runs to the end, as it does
+    on the screen, so no search is made twice: an email of nothing but "<" would otherwise
+    take minutes, and nothing else in the app runs meanwhile."""
+    out: list[str] = []
+    at, address, since = 0, "", 0
+    while (start := html.find("<", at)) >= 0:
+        out.append(_characters(html[at:start]))
+        if html.startswith("<!--", start):
+            end = html.find("-->", start + 2)
+            at = end + 3 if end >= 0 else len(html)
+            continue
+        named = _TAG_NAME.match(html, start + 1)
+        if not named and html[start + 1 : start + 2] not in ("!", "?"):
+            out.append("<")  # "3 < 5"
+            at = start + 1
+            continue
+        end = html.find(">", start)
+        at = end + 1 if end >= 0 else len(html)
+        tag, name = html[start : at - 1], named.group().lower() if named else ""
+        out.append(_GAPS.get(name, ""))
+        if name in _UNSEEN:
+            closed = _UNSEEN[name].search(html, at)
+            at = closed.start() if closed else len(html)
+        elif links and name == "a":
+            address, since = _leads_to(tag), len(out)
+        elif address and name == "img":
+            out.append(_attribute(_ALT, tag))
+        elif address and name == "/a":
+            words = "".join(out[since:])
+            shown = words.rstrip()
+            if shown and _bare(shown) != _bare(address):
+                out[since:] = [shown, f" <{address}>", words[len(shown) :]]
+            address = ""
+    out.append(_characters(html[at:]))
+    lines = "".join(out).replace("\xa0", " ").split("\n")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(line.strip() for line in lines)).strip()
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= _BODY_CHAR_LIMIT else text[:_BODY_CHAR_LIMIT] + "\n…[truncated]"
 
 
 def _decode_payload(part: email_lib.message.Message) -> str:
@@ -321,10 +393,7 @@ def extract_text_body(msg: email_lib.message.Message) -> str:
             plain = _decode_payload(part)
         elif ctype == "text/html" and not html:
             html = _decode_payload(part)
-    text = plain or _strip_html(html)
-    if len(text) > _BODY_CHAR_LIMIT:
-        text = text[:_BODY_CHAR_LIMIT] + "\n…[truncated]"
-    return text
+    return _cut(plain or _strip_html(html, links=True))
 
 
 def list_attachment_parts(
