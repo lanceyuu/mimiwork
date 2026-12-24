@@ -2735,7 +2735,13 @@ class TurnEngine:
             result: dict[str, Any] = {
                 "answer": "",
                 "error": (
-                    "no question was asked"
+                    # A long page can hit the model's reply limit, like a long document
+                    # (see ToolRegistry.execute). Told only "no question was asked", the
+                    # model sends the same list again.
+                    "The questions were cut off before they were complete, so the user saw "
+                    "nothing. Ask fewer in one call, for example one section at a time."
+                    if "_raw" in args
+                    else "no question was asked"
                     if not question
                     else "asking isn't available here"
                 ),
@@ -2766,7 +2772,9 @@ class TurnEngine:
             {
                 "name": tool_call.name,
                 "status": status,
-                "result_preview": _preview(result),
+                # Whole, not a 300-character preview: the conversation shows people their own
+                # answers from this.
+                "result_preview": json.dumps(result),
             },
         )
 

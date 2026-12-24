@@ -8,19 +8,26 @@ session runs unattended), the agent suspends until it's resolved, and the answer
 tool result. The callable here is only a schema carrier + a safe fallback.
 
 OPE-51 upgrades: options may be rich objects ({label, description, recommended, preview}) instead
-of plain strings, and `questions` groups up to 4 questions into ONE call (rendered as a stepper —
-one agent round-trip instead of several). Plain-string options and the singular `question` form
-stay valid: old sessions and simple asks render exactly as before.
+of plain strings, and `questions` groups several questions into ONE call (one agent round-trip
+instead of several). Plain-string options and the singular `question` form stay valid: old
+sessions and simple asks render exactly as before.
+
+How a group shows depends on the count alone. Up to QUICK_QUESTIONS are the small card, one after
+the other. More open as a page with sections, which the person fills in at their own pace and
+sends once ("first ask me everything you need to know", owner ask 2026-12-24).
 """
 
 from __future__ import annotations
 
 import json
+from collections import Counter
 
 from aisuite.agents import ToolMetadata, tool
 
-# How many questions one grouped call may carry (stepper chips get unreadable past this).
-MAX_GROUPED_QUESTIONS = 4
+# How many questions one grouped call may carry.
+MAX_GROUPED_QUESTIONS = 80
+# Up to this many show as the small card (its step chips get unreadable past four); more are a page.
+QUICK_QUESTIONS = 4
 
 # An option is a plain string OR a rich object. `label` is what the user picks (and what comes
 # back as the answer); `description` renders under it; `recommended` adds the green tag (put the
@@ -50,15 +57,25 @@ _ASK_SCHEMA = {
         "name": "ask_user",
         "description": (
             "Ask the user one or more questions and wait for their answer. Use for decisions or "
-            "information only the user can provide. Group related questions (up to "
-            f"{MAX_GROUPED_QUESTIONS}) into one call via `questions` instead of asking serially."
+            "information only the user can provide. Ask everything in one call via `questions` "
+            f"instead of asking serially: up to {QUICK_QUESTIONS} show as a small card, more (up to "
+            f"{MAX_GROUPED_QUESTIONS}) open as a page the user fills in and sends once."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "question": {
                     "type": "string",
-                    "description": "The full question, in plain language (single-question form).",
+                    "description": (
+                        "The full question, in plain language (single-question form). For a page: "
+                        "its title, e.g. \"Before I plan your course\"."
+                    ),
+                },
+                "intro": {
+                    "type": "string",
+                    "description": (
+                        "For a page: one or two sentences on what the answers are used for."
+                    ),
                 },
                 "options": {
                     "type": "array",
@@ -93,11 +110,18 @@ _ASK_SCHEMA = {
                         "type": "object",
                         "properties": {
                             "question": {"type": "string"},
+                            "section": {
+                                "type": "string",
+                                "description": (
+                                    "For a page: the heading this question belongs under. Give "
+                                    "questions that belong together the same one, next to each other."
+                                ),
+                            },
                             "header": {
                                 "type": "string",
                                 "description": (
-                                    "Short (≤ ~12 char) label — names this step in the stepper "
-                                    "chips and keys its answer in the result."
+                                    "Short (≤ ~12 char) label — names this step in the small card "
+                                    "and keys its answer in the result."
                                 ),
                             },
                             "options": {"type": "array", "items": _OPTION_SCHEMA},
@@ -108,8 +132,7 @@ _ASK_SCHEMA = {
                     },
                     "description": (
                         f"Grouped form: up to {MAX_GROUPED_QUESTIONS} questions asked in ONE "
-                        "round-trip, rendered as a stepper. When set, the singular "
-                        "question/options fields are ignored."
+                        "round-trip. When set, the singular options are ignored."
                     ),
                 },
             },
@@ -127,6 +150,7 @@ def ask_user_tool() -> object:
         multi: bool = False,
         header: str = "",
         questions: list | None = None,
+        intro: str = "",
     ) -> dict:
         """Ask the user a question and wait for their answer — use when you genuinely need a human
         decision or information you can't infer (a preference, a missing fact, a choice between real
@@ -134,8 +158,9 @@ def ask_user_tool() -> object:
 
         Single form returns `{"answer": "..."}` — the chosen option label(s) or the typed text.
         Grouped form (`questions`) returns `{"answers": {"<header or question>": "..."}}` — one
-        entry per question. Don't ask what you can reasonably decide yourself; reserve this for
-        choices that are actually the user's to make.
+        entry per question. A page also returns `"unanswered"`, the questions the user left open.
+        Don't ask what you can reasonably decide yourself; reserve this for choices that are
+        actually the user's to make.
         """
         # Real handling lives in the engine (it needs the out-of-band Inbox round-trip). This body
         # only runs if no question_asker is wired (e.g. a headless surface).
@@ -181,7 +206,7 @@ def option_label(opt) -> str:
 
 def normalize_questions(raw) -> list[dict]:
     """The grouped `questions` arg in canonical form (capped, blanks dropped). Each entry:
-    {question, header, options: [canonical option], allow_text, multi}."""
+    {key, question, header, section, options: [canonical option], allow_text, multi}."""
     out: list[dict] = []
     for entry in list(raw or [])[:MAX_GROUPED_QUESTIONS]:
         if not isinstance(entry, dict):
@@ -192,20 +217,59 @@ def normalize_questions(raw) -> list[dict]:
         out.append(
             {
                 "question": q,
-                "header": str(entry.get("header", "")),
+                "header": str(entry.get("header") or ""),
+                "section": str(entry.get("section") or "").strip(),
                 "options": [normalize_option(o) for o in entry.get("options") or []],
                 "allow_text": bool(entry.get("allow_text", True)),
                 "multi": bool(entry.get("multi", False)),
             }
         )
+    _set_keys(out)
     return out
+
+
+def _set_keys(questions: list[dict]) -> None:
+    """Give every question its own `key`, the name its answer comes back under. Answers used to be
+    kept by header alone, so two questions with one header overwrote each other's answer."""
+    page = len(questions) > QUICK_QUESTIONS
+    names = [q["question"] if page else q["header"] or q["question"] for q in questions]
+    for longer in (
+        lambda q: q["question"],
+        lambda q: f"{q['section']}: {q['question']}" if q["section"] else q["question"],
+    ):
+        count = Counter(names)
+        names = [longer(q) if count[name] > 1 else name for q, name in zip(questions, names)]
+    taken: set[str] = set()
+    for q, name in zip(questions, names):
+        key, n = name, 2
+        while key in taken:
+            key, n = f"{name} ({n})", n + 1
+        taken.add(key)
+        q["key"] = key
+
+
+def _key(question: dict) -> str:
+    """The name of a question's answer. Questions stored before they had a `key` keep the rule of
+    that time, which is also what the app falls back to."""
+    return str(question.get("key") or question.get("header") or question.get("question") or "")
 
 
 def question_item_fields(args: dict) -> dict | None:
     """`InboxStore.add_question` kwargs from raw ask_user args, or None when nothing was asked.
-    A grouped call surfaces its FIRST question as title/options too, so legacy surfaces (channel
-    mirrors, old persisted-item readers) degrade to a sensible single question."""
+    A small card surfaces its FIRST question as title/options too, so legacy surfaces (channel
+    mirrors, old persisted-item readers) degrade to a sensible single question. A page has a title
+    and an intro of its own."""
     grouped = normalize_questions(args.get("questions"))
+    if len(grouped) > QUICK_QUESTIONS:
+        return {
+            "title": str(args.get("question") or "").strip() or grouped[0]["question"],
+            "body": str(args.get("intro") or "").strip(),
+            "options": [],
+            "allow_text": True,
+            "multi": False,
+            "header": "",
+            "questions": grouped,
+        }
     if grouped:
         first = grouped[0]
         return {
@@ -236,20 +300,41 @@ def question_item_fields(args: dict) -> dict | None:
 
 def answer_result(item_questions: list, resolution: str | None) -> dict:
     """Shape the ask_user tool result from an Inbox item's resolution string. Grouped items
-    resolve with a JSON object string keyed by header-or-question → `{"answers": {...}}`;
+    resolve with a JSON object string keyed by each question's `key` → `{"answers": {...}}`;
     everything else returns the plain `{"answer": str}` shape."""
     if item_questions:
         try:
             parsed = json.loads(resolution or "")
         except (ValueError, TypeError):
             parsed = None
+        if len(item_questions) > QUICK_QUESTIONS and resolution:
+            return _page_result(item_questions, parsed, resolution)
         if isinstance(parsed, dict):
             return {"answers": {str(k): str(v) for k, v in parsed.items()}}
         if resolution:
             # Answered from a text-only surface (e.g. a mirrored channel): attribute the lone
             # answer to the first question rather than losing it.
             first = item_questions[0] if isinstance(item_questions[0], dict) else {}
-            key = str(first.get("header") or first.get("question") or "answer")
-            return {"answers": {key: str(resolution)}}
+            return {"answers": {_key(first) or "answer": str(resolution)}}
         return {"answer": ""}
     return {"answer": resolution or ""}
+
+
+def _page_result(questions: list, given: object, resolution: str) -> dict:
+    """What a page returns: the answers in the order of the questions, several choices as a list
+    (a label may contain a comma), and by name what was left open. Without that list Mimi guesses
+    silently or asks everything again."""
+    keys = [_key(q) for q in questions]
+    if not isinstance(given, dict):
+        # "Skip all", or words from a channel: they answer no question in particular.
+        return {"answers": {}, "unanswered": keys, "answer": resolution}
+    answers: dict[str, str | list[str]] = {}
+    for key in dict.fromkeys([*keys, *given]):
+        value = given.get(key)
+        if isinstance(value, list):
+            value = [str(v) for v in value if str(v).strip()]
+        else:
+            value = "" if value is None else str(value).strip()
+        if value:
+            answers[key] = value
+    return {"answers": answers, "unanswered": [k for k in keys if k not in answers]}
