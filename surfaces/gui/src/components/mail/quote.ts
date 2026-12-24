@@ -2,7 +2,7 @@
 // run, so the app reads what the reader selected, and marks the passages they commented
 // on, from outside. As in disarm.ts, nothing is read off the email's document or its
 // elements by name: an email can plant an element that answers to that name.
-import { own } from "./disarm";
+import { bodyOf, own, parentOf } from "./disarm";
 
 export const QUOTE_LIMIT = 1000;
 const MARK = "data-mail-comment";
@@ -13,8 +13,6 @@ const MARK_STYLE = "background: #fde68a; color: #1f2937;";
 const UNSEEN = new Set(["style", "script", "title", "textarea", "noframes", "noembed", "desc"]);
 const SVG = "http://www.w3.org/2000/svg";
 
-const bodyOf = own<HTMLElement | null>(Document.prototype, "body");
-const parentOf = own<Element | null>(Node.prototype, "parentElement");
 const tagOf = own<string>(Element.prototype, "localName");
 const spaceOf = own<string | null>(Element.prototype, "namespaceURI");
 // Not in every webview (it arrived in Safari 17.4). Where it is missing, hidden text is

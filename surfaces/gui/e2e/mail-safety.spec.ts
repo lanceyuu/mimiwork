@@ -2,7 +2,7 @@ import { test, expect } from "./fixtures";
 import type { Page } from "@playwright/test";
 import { TRACKER } from "./mail-data";
 
-// An email is untrusted. These three tests open a hostile one and check that nothing in it
+// An email is untrusted. These tests open a hostile one and check that nothing in it
 // runs, loads or navigates. They run in WebKit as well as Chromium (see playwright.config.ts),
 // because the macOS app is a WebKit webview and the two treat a sandboxed frame differently.
 
@@ -72,12 +72,32 @@ test("an email's remote image, stylesheet and background are not requested until
   expect(asked.filter((path) => !path.endsWith(".png"))).toEqual([]);
 });
 
+// The app takes the address off every link, and the browser's own link look goes with it.
+test("a link looks like a link, and so does an address written out in the text", async ({ page }) => {
+  await openHostile(page);
+  for (const selector of ["#plain", "#written [data-mail-href]"]) {
+    const look = await inFrame<Record<string, string> | null>(page, `(() => {
+      const link = Document.prototype.querySelector.call(doc, ${JSON.stringify(selector)});
+      if (!link) return null;
+      const { textDecorationLine: line, cursor, color } = win.getComputedStyle(link);
+      return { line, cursor, color, around: win.getComputedStyle(link.parentElement).color };
+    })()`);
+    expect(look, selector).toMatchObject({ line: "underline", cursor: "pointer" });
+    expect(look!.color).not.toBe(look!.around);
+  }
+  // An email address is not for the browser.
+  await clickInFrame(page, "#written [data-mail-href^=mailto]");
+  await expect(page.getByTestId("mail-link-address")).toHaveText("mailto:win@tracker.invalid");
+  await expect(page.getByTestId("mail-link-open")).toHaveText("Open in default app");
+});
+
 test("clicking a link in an email requests nothing and shows the address instead", async ({ page }) => {
   const asked = await openHostile(page);
   for (const [selector, address] of [
     ["#plain", `${TRACKER}/plain`],
     ["#self", `${TRACKER}/self`],
     ["#svg-text", `${TRACKER}/svg`],
+    ["#written [data-mail-href]", `${TRACKER}/written`],
   ]) {
     await clickInFrame(page, selector);
     await expect(page.getByTestId("mail-link-address")).toHaveText(address);

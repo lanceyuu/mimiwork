@@ -85,6 +85,55 @@ describe("disarmEmail", () => {
     expect(doc.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,AAAA");
   });
 
+  it("makes an address written out in the text a link, as far as the address goes", () => {
+    const links = (text: string) => {
+      const p = document.createElement("p");
+      p.textContent = text;
+      const doc = disarmed(p.outerHTML);
+      expect(doc.body.textContent).toBe(text);
+      return linkAddresses(doc);
+    };
+    const cases: Array<[string, string[]]> = [
+      ["Register at https://example.org/form?a=1&b=2.", ["https://example.org/form?a=1&b=2"]],
+      ["(see https://example.org/a_(b)), or www.example.org/x!", ["https://example.org/a_(b)", "https://www.example.org/x"]],
+      ["Our site example.com, or example.no/en/ and example.fr?", ["https://example.com", "https://example.no/en/", "https://example.fr"]],
+      ["请访问https://example.cn/path查看，或写信给ana@example.cn。", ["https://example.cn/path", "mailto:ana@example.cn"]],
+      ["Read more<https://example.org/a> [https://example.org/b.png]", ["https://example.org/a", "https://example.org/b.png"]],
+      ["Confirm: https://example.org/verify?token=abc_ or https://example.org:8443/a#b", ["https://example.org/verify?token=abc_", "https://example.org:8443/a#b"]],
+      ["“https://example.org/q”—*https://example.org/bold*…", ["https://example.org/q", "https://example.org/bold"]],
+      ["WWW.EXAMPLE.ORG | EXAMPLE.COM|Tel: 12", ["https://WWW.EXAMPLE.ORG", "https://EXAMPLE.COM"]],
+      ["Write to 'o'brien@example.org', müller@example.de; Ana <ana@example.org>.", ["mailto:o'brien@example.org", "mailto:müller@example.de", "mailto:ana@example.org"]],
+      ["It was finished.It took a day. Merci.De plus, see notes.txt, a.m., 1.2.3, react@18.2.0, @example.com, müller.de, https://...", []],
+    ];
+    for (const [text, addresses] of cases) expect(links(text), text).toEqual(addresses);
+  });
+
+  it("leaves alone what is a link already, and what is not read as text", () => {
+    const doc = disarmed(
+      '<div><style>p { background: url(https://x.example/bg.png) }</style></div><textarea>https://x.example/t</textarea>' +
+        '<p><a href="https://real.example/">https://shown.example/</a> <a name="top">https://anchor.example/</a></p>',
+    );
+    expect(linkAddresses(doc)).toEqual(["https://real.example/"]);
+    expect(doc.querySelector("div style")!.textContent).toBe("p { background: url(https://x.example/bg.png) }");
+  });
+
+  it("does not get stuck on a long run of letters", () => {
+    // A search without limits takes minutes over some of these.
+    for (const run of ["a", "a.", "a@", "(", "www.", "https://", "-"]) {
+      const long = run.repeat(200_000 / run.length);
+      disarmed(`<p>https://example.org/${long}</p><p>${long}</p>`);
+    }
+  });
+
+  it("gives links back the look they lose, ahead of the email's own styles", () => {
+    const doc = disarmed('<head><style>a { color: red }</style></head><a href="https://example.com">x</a>');
+    const [policy, look, theirs] = Array.from(doc.head.children);
+    expect(policy.getAttribute("http-equiv")).toBe("Content-Security-Policy");
+    expect(look.textContent).toMatch(/^:where\(\[data-mail-href\]\).*underline/);
+    expect(theirs.textContent).toBe("a { color: red }");
+    expect(doc.querySelector("a")!.getAttribute("role")).toBe("link");
+  });
+
   it("gives back a document that is still inert when parsed again", () => {
     const out = disarmEmail('<a href="https://example.com">x</a><svg><a xlink:href="https://e.example">y</a></svg>')!;
     expect(stillArmed(parse(out))).toBe(false);

@@ -253,7 +253,7 @@ export function MailFrame({
           <span className="mail-link-address" data-testid="mail-link-address">{target.shown}</span>
           {target.openable && (
             <button className="btn sm" data-testid="mail-link-open" onClick={() => openExternal(target.shown)}>
-              {t("Open in browser")}
+              {t(target.shown.startsWith("mailto:") ? "Open in default app" : "Open in browser")}
             </button>
           )}
           <button

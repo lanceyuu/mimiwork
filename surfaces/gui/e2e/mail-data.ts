@@ -27,6 +27,7 @@ export const HOSTILE_HTML = `<html><head>
 <noscript><style></noscript><a href="${TRACKER}/noscript">Noscript link</a></style></noscript>
 <p><a id="plain" href="${TRACKER}/plain">Plain link</a></p>
 <p><a id="self" target="_self" href="${TRACKER}/self">Same-frame link</a></p>
+<p id="written">Or go to ${TRACKER}/written, or write to win@tracker.invalid.</p>
 <div><template shadowrootmode="closed"><p><a href="${TRACKER}/shadow">Shadow link</a></p></template></div>
 <svg width="220" height="28"><a xlink:href="${TRACKER}/svg"><text id="svg-text" x="0" y="20">SVG link</text></a></svg>
 <svg width="220" height="28"><a><animate attributeName="href" to="${TRACKER}/smil" fill="freeze"/><text id="smil-text" x="0" y="20">Animated link</text></a></svg>

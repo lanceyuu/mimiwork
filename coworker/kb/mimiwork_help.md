@@ -135,7 +135,7 @@ An open conversation has "Reply", "Reply all", "Forward", "Archive", "Move to bi
 
 Keys in Mail, outside a text box: j and k (or the arrows in the list) next and previous conversation, r reply, a reply all, f forward, e archive, # move to bin, z undo, u mark unread, c new message, / search. Cmd+Enter (Ctrl+Enter on Windows) in a message opens the review before sending. Press ? anywhere outside a text box for the whole list.
 
-Images in an email stay blocked until "Show images". An email wider than the window is drawn smaller to fit. A link is never followed by a click: Mail shows where it goes and offers "Open in browser".
+Images in an email stay blocked until "Show images". An email wider than the window is drawn smaller to fit. Web and email addresses written in the text are links too. A link is never followed by a click: Mail shows where it goes and offers "Open in browser", or "Open in default app" for an email address.
 
 ## Mail: writing, replying, forwarding and attachments
 "Write reply" lets Mimi write a reply from the email and your notes; with no notes it writes a first draft from the email alone. To say what the reply should answer, click a paragraph in the email, or select a few words, and press the "Comment" button that appears there. In "New message" and in a forward, say in a line what the message should say and press "Write it for me"; Mimi writes the text, and the subject when it is empty. "Rewrite" changes a draft (shorter, warmer…). Details Mimi does not know are left in square brackets to fill in.
