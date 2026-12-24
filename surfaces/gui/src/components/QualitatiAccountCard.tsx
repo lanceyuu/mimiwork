@@ -11,6 +11,7 @@
  */
 import { useEffect, useState } from "react";
 import {
+  ACCOUNT_CHANGED,
   QualitatiStatus,
   addModel,
   getSettings,
@@ -179,6 +180,10 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
     }
   }, [state?.signed_in, footprint, region]);
 
+  const changed = () => {
+    window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED));
+    onChanged?.();
+  };
   const finish = (result: QualitatiStatus) => {
     if (!result.ok) {
       setError(result.error || "sign-in failed");
@@ -195,7 +200,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
     setCode("");
     setPhase("idle");
     refresh();
-    onChanged?.();
+    changed();
   };
 
   const submit = async () => {
@@ -267,7 +272,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
             onClick={async () => {
               await qualitatiLogout(site);
               refresh();
-              onChanged?.();
+              changed();
             }}
           >
             Sign out
@@ -330,7 +335,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                 setReconnecting(false);
                 if (out.ok) {
                   await refresh();
-                  onChanged?.();
+                  changed();
                 } else {
                   setReconnectError(out.error || "could not connect the models");
                 }
@@ -407,7 +412,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                       onClick={async () => {
                         await addModel(tier.id).catch(() => undefined);
                         await refreshSettings();
-                        onChanged?.();
+                        changed();
                       }}
                     >
                       Add
@@ -525,7 +530,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
       {state.signed_in ? null : phase === "mfa" ? (
         <div className="mt-2.5 flex items-center gap-2">
           <input
-            className="input w-[140px]"
+            className="tmpl-input w-[140px]"
             placeholder="MFA code"
             value={code}
             inputMode="numeric"
@@ -609,7 +614,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
           {mode === "signin" ? (
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <input
-                className="input w-[170px]"
+                className="tmpl-input w-[170px]"
                 placeholder="Username"
                 value={username}
                 autoComplete="username"
@@ -617,7 +622,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                 data-testid={tid("qualitati-username")}
               />
               <input
-                className="input w-[170px]"
+                className="tmpl-input w-[170px]"
                 placeholder="Password"
                 type="password"
                 value={password}
@@ -638,7 +643,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
           ) : (
             <div className="mt-2.5 grid grid-cols-2 gap-2 max-w-[360px]" data-testid={tid("qualitati-register-form")}>
               <input
-                className="input"
+                className="tmpl-input"
                 placeholder="Username"
                 value={username}
                 autoComplete="username"
@@ -646,7 +651,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                 data-testid={tid("qualitati-reg-username")}
               />
               <input
-                className="input"
+                className="tmpl-input"
                 placeholder="Email"
                 type="email"
                 value={email}
@@ -655,7 +660,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                 data-testid={tid("qualitati-reg-email")}
               />
               <input
-                className={"input" + (password && policy ? " border-red-500 focus:border-red-500" : "")}
+                className={"tmpl-input" + (password && policy ? " !border-danger" : "")}
                 placeholder="Password"
                 type="password"
                 value={password}
@@ -665,7 +670,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                 data-testid={tid("qualitati-reg-password")}
               />
               <input
-                className={"input" + (confirm && password !== confirm ? " border-red-500 focus:border-red-500" : "")}
+                className={"tmpl-input" + (confirm && password !== confirm ? " !border-danger" : "")}
                 placeholder="Confirm password"
                 type="password"
                 value={confirm}
@@ -675,7 +680,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                 data-testid={tid("qualitati-reg-confirm")}
               />
               <input
-                className="input col-span-2"
+                className="tmpl-input col-span-2"
                 placeholder="Invite code (optional)"
                 value={invite}
                 onChange={(e) => setInvite(e.target.value)}
@@ -686,7 +691,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                   (owner ask 2026-09-04). */}
               {password && policy ? (
                 <div
-                  className="col-span-2 flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[12.5px] font-medium text-red-700"
+                  className="col-span-2 flex items-start gap-2 rounded-lg border border-danger/30 bg-dangerSoft px-3 py-2 text-[12.5px] font-medium text-danger"
                   role="alert"
                   data-testid={tid("qualitati-reg-hint")}
                   data-state="problem"
@@ -696,7 +701,7 @@ export function QualitatiAccountCard({ onChanged, site = "global" }: { onChanged
                 </div>
               ) : confirm && password !== confirm ? (
                 <div
-                  className="col-span-2 flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[12.5px] font-medium text-red-700"
+                  className="col-span-2 flex items-start gap-2 rounded-lg border border-danger/30 bg-dangerSoft px-3 py-2 text-[12.5px] font-medium text-danger"
                   role="alert"
                   data-testid={tid("qualitati-reg-hint")}
                   data-state="problem"

@@ -388,6 +388,29 @@ def test_upgrade_rechecks_cached_messages_without_extending_body_retention_or_ch
     assert store.to_sort(ME, "INBOX", 3) == []
 
 
+def test_mail_stored_with_unreadable_characters_is_taken_out_once_to_be_read_again(tmp_path):
+    store = _store(tmp_path)
+    store.add([_row("INBOX", 1, subject="\ufffd\ufffd"), _row("INBOX", 2, subject="Fine", key="k2")])
+    rendered = {"html": "", "text": "Fine.", "attachments": [{"filename": "\ufffd.pdf"}]}
+    store.put_body(ME, "INBOX", 2, rendered, 100.0)
+    store.add([_row("INBOX", 3, subject="Read wrong", key="k3")])
+    store.put_body(ME, "INBOX", 3, {"html": "", "text": "\ufffd\ufffd", "attachments": []}, 100.0)
+    said = {"category": "fyi", "summary": "Something.", "for_message": "<a@x>"}
+    store.put_sorted(ME, [{**said, "key": key} for key in ("k1", "k2", "k3")], store.epoch)
+    store._conn.execute("PRAGMA user_version = 0")  # as an older version left it
+    store.close()
+
+    store = _store(tmp_path)
+    assert store.uids(ME, "INBOX") == {2, 3}
+    assert store.body(ME, "INBOX", 2, 100.0) is None
+    # What was sorted from unreadable text is sorted again; the rest keeps what it has.
+    assert [r["thread_key"] for r in store._all("SELECT * FROM thread_ai")] == ["k2"]
+    # Text that really holds the mark is kept from then on, not asked for on every start.
+    store.add([_row("INBOX", 1, subject="\ufffd\ufffd")])
+    store.close()
+    assert _store(tmp_path).uids(ME, "INBOX") == {1, 2, 3}
+
+
 def test_what_sorting_said_is_shown_only_while_it_is_about_the_newest_message(tmp_path):
     store = _store(tmp_path)
     store.add([_row("INBOX", 1, key="k1", message_id="<a@x>", date=100.0)])

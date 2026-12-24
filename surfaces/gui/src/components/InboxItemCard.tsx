@@ -1,16 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { useT } from "../i18n";
+import { Markdown } from "./Markdown";
 import type { InboxItem } from "../api";
 import type { QuestionOption } from "../types";
 import {
   approvalActionLabels,
   approvalTitle,
-  EmailPreview,
+  ApprovalBody,
   isGmailWrite,
-  ControlPreview,
-  PreviewBlock,
-  DelegatePreview,
-  SaveSkillPreview,
   scopeNote,
   TitleText,
 } from "./ApprovalCard";
@@ -234,11 +231,17 @@ function DraftReview({ question, respond, chip }: {
   const [comment, setComment] = useState("");
   const [editing, setEditing] = useState(false);
   const [heading, ...paragraphs] = question.split("\n\n");
+  // The designer's note for this step comes first when there is one (_person_asker writes it).
+  const CHECK = "What to check: ";
+  const check = paragraphs[0]?.startsWith(CHECK) ? paragraphs.shift()!.slice(CHECK.length) : "";
   return (
     <div data-testid="agent-review">
       <h3 className="font-semibold text-[14px]">{heading}</h3>
-      <div className="my-2 max-h-[28vh] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-[13px]"
-        data-no-translate tabIndex={0}>{paragraphs.join("\n\n")}</div>
+      {check && <p className="mt-1 text-[12.5px] text-muted" data-testid="agent-review-check">
+        <span className="font-medium">{t("What to check")}</span> <span data-no-translate>{check}</span>
+      </p>}
+      <div className="agent-review-draft my-2 max-h-[36vh] overflow-y-auto [overflow-wrap:anywhere] text-[13px]"
+        data-no-translate tabIndex={0}><Markdown text={paragraphs.join("\n\n")} /></div>
       {chip}
       {editing && (
         <label className="block my-2 text-[13px]">
@@ -382,7 +385,7 @@ export function InboxItemCard({
         <div className="flex items-center justify-between gap-3">
           <TitleText line={approvalTitle(item.data.tool, item.data.arguments)} />
           {(() => {
-            const s = scopeNote(item.data.tool, item.data.arguments);
+            const s = scopeNote(item.data.tool, item.data.arguments, item.data.category);
             return (
               <span className={"text-[11px] whitespace-nowrap pt-0.5 " + (s.external ? "text-warnInk" : "text-faint")}>
                 {s.text}
@@ -396,21 +399,8 @@ export function InboxItemCard({
           <div className="text-[15px] font-semibold mt-0.5 leading-snug">{item.title}</div>
         </>
       )}
-      {gmail ? (
-        <EmailPreview args={item.data?.arguments} gmail />
-      ) : item.kind === "approval" && (item.data?.tool?.startsWith("computer_") || item.data?.tool?.startsWith("browser_")) ? (
-        <ControlPreview args={item.data.arguments} />
-      ) : item.kind === "approval" && item.data?.tool === "save_skill" ? (
-        // Parked skill proposals wear the same review surface as the live card (§5.2).
-        <SaveSkillPreview args={item.data.arguments} />
-      ) : item.kind === "approval" && item.data?.tool === "start_agent" ? (
-        <DelegatePreview args={item.data.arguments} />
-      ) : item.kind === "approval" && item.data?.tool && typeof item.data.arguments?.content === "string" ? (
-        <PreviewBlock text={item.data.arguments.content} />
-      ) : item.kind === "approval" && item.data?.tool && typeof item.data.arguments?.command === "string" ? (
-        <PreviewBlock text={item.data.arguments.command} />
-      ) : item.kind === "approval" && item.data?.tool === "generate_image" && typeof item.data.arguments?.prompt === "string" ? (
-        <PreviewBlock text={item.data.arguments.prompt} mono={false} />
+      {item.kind === "approval" && item.data?.tool && item.data.arguments ? (
+        <ApprovalBody name={item.data.tool} args={item.data.arguments} />
       ) : !isQuestion && item.body ? (
         <div className="text-[13px] text-muted mt-1 whitespace-pre-wrap">{item.body}</div>
       ) : null}

@@ -471,6 +471,33 @@ class InboxStore:
 
 
 # -- approver routing -----------------------------------------------------------
+_ASKS = {
+    "write_file": "Write a file", "replace_in_file": "Edit a file", "apply_patch": "Edit files",
+    "apply_unified_diff": "Edit files", "delete_file": "Move a file to the Trash",
+    "write_document": "Write a document", "write_presentation": "Write a presentation",
+    "write_workbook": "Write a spreadsheet", "edit_document": "Edit a document",
+    "edit_presentation": "Edit a presentation", "edit_workbook": "Edit a spreadsheet",
+    "revise_document": "Suggest changes in a document",
+    "annotate_image": "Edit a picture", "edit_image": "Edit a picture", "combine_images": "Combine pictures",
+    "save_slide_photo": "Save a photo", "save_pdf_pages": "Save pages as pictures",
+    "run_shell": "Run a command", "run_python": "Run Python code", "run_r": "Run an R script",
+    "send_message": "Send a message", "send_file": "Send a file",
+    "email_send": "Send an email", "gmail_send_email": "Send an email",
+    "email_save_draft": "Save an email draft", "gmail_create_draft": "Save an email draft",
+    "generate_image": "Draw a picture", "save_skill": "Add a skill",
+    "create_scheduled_task": "Create an automation", "update_scheduled_task": "Change an automation",
+    "delete_scheduled_task": "Delete an automation", "save_script_key": "Keep a key for your scripts",
+    "qualitati_proofread": "Proofread on QualiTaTi", "qualitati_annotate": "Annotate on QualiTaTi",
+    "start_agent": "Start a coding agent", "run_agent_system": "Run your agents",
+}
+
+
+def approval_title(tool: str) -> str:
+    """What a waiting approval is called in the sidebar, the Inbox and a Slack mirror. It used
+    to read "Run `run_agent_system`?", a name only a developer can place."""
+    return (_ASKS.get(tool) or " ".join(tool.removeprefix("mcp__").replace("_", " ").split()).capitalize()) + "?"
+
+
 def inbox_approver(store: InboxStore, session_id: str, *, inbox: str = "default"):
     """An Approver that routes a permission request to the Inbox and suspends until resolved.
     Maps the resolution to an ApprovalOutcome (allow → ONCE, always → ALWAYS_TOOL, else DENY).
@@ -480,9 +507,10 @@ def inbox_approver(store: InboxStore, session_id: str, *, inbox: str = "default"
     async def approve(request: "PermissionRequest") -> "ApprovalOutcome":
         item = store.add_approval(
             session_id,
-            title=f"Run `{request.tool_name}`?",
+            title=approval_title(request.tool_name),
             body=request.reason or "",
             inbox=inbox,
+            data={"tool": request.tool_name},
         )
         resolution = await store.wait(item.id)
         if resolution == "always":

@@ -541,7 +541,7 @@ DESCRIPTORS: list[ConnectorDescriptor] = [
                 "app_password",
                 "App password",
                 secret=True,
-                help="Gmail/iCloud: generate an app password (requires 2-step verification). Not your account password.",
+                help="Not the password you sign in with.",
             ),
             Field(
                 "display_name",
@@ -553,7 +553,7 @@ DESCRIPTORS: list[ConnectorDescriptor] = [
                 "imap_host",
                 "IMAP host (advanced)",
                 required=False,
-                help="Only needed for providers we don't auto-detect.",
+                help="Only needed when Mimi does not know your provider.",
                 placeholder="imap.example.com",
             ),
             Field(
@@ -571,9 +571,9 @@ DESCRIPTORS: list[ConnectorDescriptor] = [
         ],
         instructions=[
             "Gmail: turn on 2-Step Verification, then create an app password at myaccount.google.com/apppasswords.",
-            "iCloud: generate an app-specific password at account.apple.com → Sign-In and Security.",
-            "Enter your address and the app password below. Gmail, iCloud, and Fastmail servers are detected automatically; for other providers fill in the IMAP/SMTP hosts.",
-            "Note: Google Workspace and Microsoft 365 accounts often have IMAP or app passwords disabled by the org admin.",
+            "iCloud: create an app-specific password at account.apple.com → Sign-In and Security.",
+            "Fastmail, Yahoo, GMX, QQ, 163 and most others: create an app password in your account's security settings.",
+            "Work or university mailboxes: many turn app passwords off, and Microsoft 365 always does. Ask your IT team.",
         ],
         validate=_validate_email,
     ),

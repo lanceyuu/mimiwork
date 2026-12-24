@@ -185,7 +185,8 @@ def account_rows(secrets: SecretStore, connector: str) -> list[dict[str, Any]]:
     return [
         {
             "account_id": account_id,
-            "name": str(profile.get("account") or account_id),
+            # Older connections kept a message count behind the address.
+            "name": str(profile.get("account") or account_id).split(" · INBOX: ")[0],
             "default": account_id == default,
             "managed": bool(profile.get("managed")),
             **(

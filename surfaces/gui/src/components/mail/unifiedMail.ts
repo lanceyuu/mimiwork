@@ -3,6 +3,7 @@ import type { MailDraft, MailStatus, MailThreadRow } from "../../api";
 import type { MailRow } from "./MailList";
 import type { Opened } from "./MailReader";
 import type { MailClient } from "./mailbox";
+import { fileNames } from "./mailWork";
 
 export interface MailboxSummary {
   account: string;
@@ -77,7 +78,7 @@ export function unifiedRows(boxes: MailboxSummary[], to: string) {
       const reply = replies.get(message.key);
       const row = {
         ...message, ...selection(account, { kind: "thread", key: message.key }),
-        draftFile: reply?.drive_file?.name, draftQuestion: reply?.question?.prompt,
+        draftFile: reply && fileNames(reply).join(", "), draftQuestion: reply?.question?.prompt,
       };
       rows.all.push(row);
       // Unsorted unread messages are useful even when credit-based sorting is off.
@@ -92,7 +93,7 @@ export function unifiedRows(boxes: MailboxSummary[], to: string) {
         : { kind: "draft", id: draft.id };
       const row = {
         ...selection(account, opened), date: draft.updated_at, sender: `${to}: ${draft.to}`,
-        subject: draft.subject, unread: false, draftFile: draft.drive_file?.name,
+        subject: draft.subject, unread: false, draftFile: fileNames(draft).join(", "),
         draftQuestion: draft.question?.prompt,
       };
       if (draft.question) {
@@ -119,9 +120,11 @@ export async function searchAccounts(boxes: MailboxSummary[], words: string) {
       return [];
     }
     return (response.results ?? []).map((r) => ({
-      ...selection(account, { kind: "message", folder: r.folder, uid: r.uid }),
+      ...selection(account, r.thread_key
+        ? { kind: "thread", key: r.thread_key, row: `${r.folder}/${r.uid}` }
+        : { kind: "message", folder: r.folder, uid: r.uid }),
       sender: r.from, subject: r.subject, date: r.date, unread: r.unread,
-      folder: r.folder, has_attachments: r.has_attachments,
+      folder: r.folder_name || r.folder, has_attachments: r.has_attachments,
     }));
   }));
   return { rows: groups.flat().sort(newestFirst), failures };

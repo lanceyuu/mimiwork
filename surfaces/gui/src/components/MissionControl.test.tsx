@@ -113,6 +113,21 @@ describe("MissionControl", () => {
     expect(onOpenInbox).not.toHaveBeenCalled();
   });
 
+  it("shows a chat that waits for an answer once, as the question, with the chat's name", async () => {
+    getActivity.mockResolvedValue({
+      busy: true,
+      items: [
+        { kind: "session", id: "s1", title: "Clean the survey data", started_at: 1 },
+        { kind: "session", id: "s2", title: "Draft the syllabus", started_at: 1 },
+        { kind: "approval", id: "i1", title: "Run Python code", session_id: "s1", chat: "Clean the survey data" },
+      ],
+    });
+    render(<MissionControl onSelectSession={noop} onOpenAutomation={noop} onOpenInbox={noop} />);
+    await waitFor(() => expect(screen.getByTestId("mc-approval")).toBeTruthy());
+    expect(screen.getByTestId("mc-approval").textContent).toBe("Run Python codeClean the survey data");
+    expect(screen.getAllByTestId("mc-session")).toHaveLength(1);
+  });
+
   it("a prompt with no conversation still goes to the inbox", async () => {
     const onOpenInbox = vi.fn();
     getActivity.mockResolvedValue({

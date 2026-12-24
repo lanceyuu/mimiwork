@@ -54,11 +54,11 @@ from ..connectors import (
 from ..connectors.computer_use import ComputerController, make_computer_tools
 from ..connectors.parked import ParkedStore
 from ..connectors.tool_defs import connector_for_tool
-from ..conversations import ConversationStore, title_from
+from ..conversations import ConversationStore, title_from, typed_text
 from ..engine import Approver, TurnEngine
 from ..events import TurnOutcome
 from ..google_privacy import is_google_tool
-from ..inbox import InboxStore, args_preview, is_google_approval
+from ..inbox import InboxStore, approval_title, args_preview, is_google_approval
 from ..inbox_routing import InboxRouting
 from ..mcp import (
     MCPManager,
@@ -231,6 +231,8 @@ class SessionManager:
         # all the busy logic ever tests).
         self._running_sessions: dict[str, float] = {}
         self._session_progress: dict[str, dict[str, Any]] = {}
+        # What Mimi has written of the reply it is on, for a window that opens the chat meanwhile.
+        self._unfinished_reply: dict[str, dict[str, str]] = {}
         # Sessions with an auto-title LLM call in flight (FB-010) — one call at a time.
         self._autotitle_inflight: set[str] = set()
         self._autotitle_tasks: set[asyncio.Task] = set()
@@ -1669,7 +1671,7 @@ class SessionManager:
         async def approve(request):
             item = self.inbox.add_approval(
                 session_id,
-                f"Run `{request.tool_name}`?",
+                approval_title(request.tool_name),
                 body=_approval_body(request),
                 inbox=self.inbox_routing.route_for(session_id, agent),
                 tool_call_id=getattr(request, "tool_call_id", None),
@@ -1748,13 +1750,17 @@ class SessionManager:
         """Resolve an Inbox item from any surface (REST / Slack button / channel reply). If the
         asking agent is still suspended live, that await handles it. Otherwise the process restarted
         (or the engine was evicted) while blocked → durably resume: rebuild the engine from the
-        saved thread and continue the turn."""
+        saved thread and continue the turn. That turn runs on its own: whoever pressed Approve
+        gets their answer now, not when the work is finished minutes later."""
         item = self.inbox.get(item_id)
         ok = self.inbox.resolve(item_id, resolution)
         if not ok or item is None:
             return ok
         if not self.is_running(item.session_id):
-            await self._durable_resume(item)
+            # Retained: the loop holds only a weak ref to a task.
+            task = asyncio.create_task(self._durable_resume(item))
+            self._drain_tasks.add(task)
+            task.add_done_callback(self._drain_tasks.discard)
         return ok
 
     async def _durable_resume(self, item) -> None:
@@ -1768,14 +1774,14 @@ class SessionManager:
             # approval proves this exact call parked before execution, so it is safe
             # to seed `prepared` after upgrade.  Generic row-less calls still fail closed.
             engine.seed_approved_recovery(item.tool_call_id)
-        if not self.try_mark_running(item.session_id):
-            return
-        try:
-            async for _event in engine.resume():
-                pass
-            self.save(item.session_id, engine)
-        finally:
-            self.mark_idle(item.session_id)
+        pending = engine._unanswered_trailing_tool_calls()
+        if item.tool_call_id not in {call.id for call in pending}:
+            # Asked from inside a run of agents (a review, or one agent's own approval). That
+            # run had its yes before the app was closed, so it is not asked for again.
+            engine.permissions.run_pressed = next(
+                (str(c.arguments.get("system") or "") for c in pending if c.name == "run_agent_system"), "")
+        if pending and self.try_mark_running(item.session_id):
+            await self._background_turn(item.session_id, engine, engine.resume())
 
     async def _refresh_connection_tools(self, session_id: str, engine: TurnEngine) -> None:
         await self._refresh_mcp_tools(session_id, engine)
@@ -3709,12 +3715,12 @@ class SessionManager:
                 temperature=0,
             )
         except Exception as exc:  # every provider failure mode lands here
-            from ..providers.errors import friendly_model_error
+            from ..providers.errors import friendly_error
 
             return {
                 "ok": False,
                 "model": model,
-                "error": friendly_model_error(model, exc) or str(exc)[:300],
+                "error": friendly_error(exc, model) or str(exc)[:300],
             }
         text = ""
         try:  # the shape differs per provider; a missing text is not a failure
@@ -3758,9 +3764,9 @@ class SessionManager:
                 tools=None,
             )
         except Exception as exc:
-            from ..providers.errors import friendly_model_error
+            from ..providers.errors import friendly_error
 
-            reason = friendly_model_error(model, exc) or str(exc)[:300]
+            reason = friendly_error(exc, model) or str(exc)[:300]
             raise RuntimeError(reason or "The model did not answer.") from exc
         return (getattr(turn, "text", None) or "").strip()
 
@@ -4874,6 +4880,15 @@ class SessionManager:
         data = message.get("data") or {}
         if kind == "turn_start":
             message = {**message, "data": {**data, "running_since": self.running_since(session_id)}}
+            if not data.get("resumed"):
+                # A chat that is free to start a new turn has nothing waiting in it. A question
+                # still open is from before the app was closed, and this message moved on.
+                self._close_task_prompts(session_id, "superseded by a newer instruction")
+        if kind in ("turn_start", "assistant_message"):
+            self._unfinished_reply.pop(session_id, None)
+        elif kind in ("assistant_delta", "reasoning_delta"):
+            reply = self._unfinished_reply.setdefault(session_id, {"text": "", "reasoning": ""})
+            reply["text" if kind == "assistant_delta" else "reasoning"] += data.get("text") or ""
         phases = {
             "turn_start": "model", "iteration_end": "model", "compacted": "model",
             "assistant_delta": "responding", "reasoning_delta": "thinking",
@@ -4925,6 +4940,8 @@ class SessionManager:
         data: dict[str, Any] = {
             "tool": request.tool_name,
             "arguments": getattr(request, "arguments", None) or {},
+            # Without it the card says "stays on this computer" of a step on a connected service.
+            "category": getattr(getattr(request, "metadata", None), "category", ""),
         }
         # The parked card draws itself from this payload, not from the item's body, so a
         # reason left out here is a reason the user never sees.
@@ -5021,7 +5038,7 @@ class SessionManager:
             # the Slack mirror renders only Approve/Deny buttons.
             item = self.inbox.add_approval(
                 session_id,
-                f"Run `{request.tool_name}`?",
+                approval_title(request.tool_name),
                 body=_approval_body(request),
                 inbox=self.inbox_routing.route_for(session_id, task.agent),
                 tool_call_id=getattr(request, "tool_call_id", None),
@@ -5224,6 +5241,7 @@ class SessionManager:
     def mark_idle(self, session_id: str, *, completed: bool = True) -> None:
         self._running_sessions.pop(session_id, None)
         self._session_progress.pop(session_id, None)
+        self._unfinished_reply.pop(session_id, None)
         engine = self._engines.get(session_id)
         if engine is not None and engine._cancel.is_set():
             self._close_task_prompts(session_id, "task stopped")
@@ -5294,15 +5312,16 @@ class SessionManager:
                 }
             )
         for item in pending:
-            # The session the item belongs to, so the NOW band can open THAT conversation
-            # — an attended prompt lives inline there, not in the cross-session Inbox
-            # (owner-hit 2026-09-03: the row led to an empty Inbox).
+            # The session the item belongs to, so the NOW band can open THAT conversation:
+            # a question is best read where it was asked.
             summary = self.session_store.summary(item.session_id) or {} if item.session_id else {}
             items.append(
                 {
                     "kind": "approval",
                     "id": item.id,
-                    "title": item.title,
+                    # "Run a command", as on the card, which the interface can translate.
+                    "title": item.title.removesuffix("?") if (item.data or {}).get("tool") else item.title,
+                    "chat": summary.get("title", ""),
                     "session_id": item.session_id,
                     "workspace": summary.get("workspace", ""),
                     "agent": summary.get("agent", "cowork"),
@@ -5370,6 +5389,9 @@ class SessionManager:
             else progress.get("phase", "model") if running else "idle",
         }
 
+    def unfinished_reply(self, session_id: str) -> Optional[dict[str, str]]:
+        return self._unfinished_reply.get(session_id)
+
     def _close_task_prompts(self, session_id: str, reason: str) -> None:
         from ..inbox import KIND_NOTIFICATION
 
@@ -5417,9 +5439,15 @@ class SessionManager:
                 await asyncio.sleep(0.1)
             await self.deliver_to_session(session_id, message, source=source)
             return
+        # Pressing Run allows the turn it starts, not one that a channel or a timer starts later.
+        engine.permissions.run_pressed = ""
+        await self._background_turn(session_id, engine, engine.run(message, source=source), message)
+
+    async def _background_turn(self, session_id: str, engine: Any, events: Any, message: str = "") -> None:
+        """Run a turn no open chat started. The caller has claimed the session."""
         outcome = TurnOutcome()
         try:
-            async for event in engine.run(message, source=source):
+            async for event in events:
                 outcome.observe(event)
                 # Stream every event to any socket viewing this session, so a background turn
                 # (channel delivery, self-wake, durable resume) is seen live — not just on reselect.
@@ -5433,14 +5461,16 @@ class SessionManager:
                     logger.warning(
                         "background turn failed for %s: %s", session_id, reason
                     )
-                    self.unrouted.record(session_id, "-", message, reason=reason)
+                    if message:
+                        self.unrouted.record(session_id, "-", message, reason=reason)
             self.save(session_id, engine)
         except (
             Exception
         ) as exc:  # an unexpected raise out of the turn must not be swallowed
             logger.warning("background turn crashed for %s: %s", session_id, exc)
             outcome.failure = str(exc) or "The run failed."
-            self.unrouted.record(session_id, "-", message, reason=str(exc))
+            if message:
+                self.unrouted.record(session_id, "-", message, reason=str(exc))
             await self.broadcast_session(
                 session_id, {"type": "error", "data": {"error": str(exc)}}
             )
@@ -6244,13 +6274,7 @@ class SessionManager:
             # "help me with this" should not outlive the work that followed.
             self._maybe_retitle_from_content(session_id, engine)
             return
-        from ..attachments import content_to_text
-
-        openers = [
-            text
-            for m in users
-            if (text := content_to_text(m.get("content"), image_placeholder="").strip())
-        ][:2]
+        openers = [text for m in users if (text := typed_text(m))][:2]
         if not openers:
             return
         self._autotitle_attempts[session_id] = (
@@ -6311,14 +6335,7 @@ class SessionManager:
         has_files = digest.startswith("Files produced:")
         if not has_files and turns < 4:
             return  # nothing produced and barely under way — the opening title still fits
-        from ..attachments import content_to_text
-
-        openers = [
-            text
-            for m in engine.messages
-            if m.get("role") == "user"
-            and (text := content_to_text(m.get("content"), image_placeholder="").strip())
-        ][:1]
+        openers = [text for m in engine.messages if m.get("role") == "user" and (text := typed_text(m))][:1]
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -6652,9 +6669,18 @@ class SessionManager:
         # (opening a "running" automation showed a blank session; owner report 2026-07-04).
         engine = self._engines.get(session_id)
         if engine is not None:
-            return list(engine.messages)
-        record = self.session_store.load(session_id)
-        return record.messages if record else []
+            messages = list(engine.messages)
+        else:
+            record = self.session_store.load(session_id)
+            messages = record.messages if record else []
+        last = messages[-1] if messages else {}
+        if (last.get("role") in ("user", "tool") or last.get("tool_calls")) and not (
+            self.is_running(session_id) or self.inbox.pending(session_id)
+        ):
+            # The app was closed in the middle of this turn. With nothing said, the chat looks
+            # finished and the answer looks lost.
+            messages.append({"role": "notice", "kind": "interrupted", "text": "This was not finished."})
+        return messages
 
     def rename_session(self, session_id: str, title: str) -> dict[str, Any]:
         if session_id.startswith("__"):
@@ -6823,12 +6849,33 @@ class SessionManager:
             return {"ok": False, "error": str(e)}
         return {"ok": True, "path": str(path)}
 
+    def _run_view(self, run: dict[str, Any]) -> dict[str, Any]:
+        """A saved run as the Agents page shows it. One is under way only while its chat is
+        working, or while a question of it can still be answered; any other was cut off when the
+        app closed. That is worked out here and not written down: the file is what a late answer
+        goes on from."""
+        from ..inbox import KIND_NOTIFICATION
+
+        run = {k: v for k, v in run.items() if k not in ("at", "design", "copies")}
+        session_id = run.get("session_id") or ""
+        if run["status"] == "working" and not self.is_running(session_id) and not (
+            session_id and any(i.kind != KIND_NOTIFICATION for i in self.inbox.pending(session_id))
+        ):
+            run["status"] = "stopped"
+            run["notes"] = [*run.get("notes", []), "MimiWork was closed before this run was finished."]
+            run["node_states"] = {
+                nid: "stopped" if state in ("working", "waiting_for_person") else state
+                for nid, state in run["node_states"].items()}
+        if not self.session_store.summary(session_id):
+            run.pop("session_id", None)  # that chat was deleted, so the page offers no link to it
+        return run
+
     def list_agent_system_runs(self, system_id: str) -> dict[str, Any]:
-        return {"runs": self.agent_system_store.list_runs(system_id)}
+        return {"runs": [self._run_view(r) for r in self.agent_system_store.list_runs(system_id)]}
 
     def get_agent_system_run(self, system_id: str, run_id: str) -> dict[str, Any]:
         run = self.agent_system_store.get_run(system_id, run_id)
-        return {"ok": True, "run": run} if run else {"ok": False, "error": "not found"}
+        return {"ok": True, "run": self._run_view(run)} if run else {"ok": False, "error": "not found"}
 
     # -- apps (Mimi-written HTML tools) -------------------------------------------
     def list_apps(self) -> dict[str, Any]:
@@ -6842,12 +6889,16 @@ class SessionManager:
 
     def import_app(self, body: dict[str, Any]) -> dict[str, Any]:
         """A share file or a starter, saved as the user's own app."""
+        from ..apps.store import unpack
+
+        manifest, html = unpack(str(body.get("html") or ""))
+        body = {**body, **{k: v for k, v in manifest.items() if v}}  # an exported app names itself
         try:
             app = self.app_store.create(
                 title=str(body.get("title") or ""),
-                html=str(body.get("html") or ""),
+                html=html,
                 model=str(body.get("model") or "") or None,
-                icon=str(body.get("icon") or "✨"),
+                icon=str(body.get("icon") or ""),
                 description=str(body.get("description") or ""),
                 intro=str(body.get("intro") or ""),
                 suggestions=body.get("suggestions"),
@@ -6909,7 +6960,10 @@ class SessionManager:
                 model=app.model or self.model, messages=messages, tools=None
             )
         except Exception as e:
-            return {"ok": False, "error": str(e) or "the model did not answer"}
+            from ..providers.errors import friendly_error
+
+            why = friendly_error(e, app.model or self.model) or str(e) or "The model did not answer."
+            return {"ok": False, "error": why}
         answer = (getattr(turn, "text", None) or "").strip()
         if not answer:
             return {"ok": False, "error": "Mimi returned an empty answer. Try again or choose another model."}

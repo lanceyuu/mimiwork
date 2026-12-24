@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { AgentEdge, AgentNode } from "../../api";
 import { AgentCanvas, newEdge } from "./AgentCanvas";
+import { COL, arrange, overlapping } from "./arrange";
 
 afterEach(cleanup);
 
@@ -91,6 +92,75 @@ describe("AgentCanvas", () => {
     expect(lastSave(onSave).nodes).toHaveLength(2);
   });
 
+  it("undo brings a removed agent back with its connections, and redo removes it again", async () => {
+    const onSave = vi.fn();
+    render(
+      <AgentCanvas system={{ nodes: [node("a"), node("b")], edges: [flow("a", "b")], entry: "a" }} onSave={onSave} saveDelayMs={5} />,
+    );
+    const undo = screen.getByTestId("agent-undo") as HTMLButtonElement;
+    expect(undo.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("agent-node-a"));
+    fireEvent.click(await screen.findByTestId("node-delete"));
+    await waitFor(() => expect(lastSave(onSave).entry).toBe("b"));
+    fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+    await waitFor(() => expect(lastSave(onSave)).toMatchObject({ entry: "a", edges: [flow("a", "b")] }));
+    expect(screen.getByTestId("agent-node-a")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("agent-redo"));
+    await waitFor(() => expect(lastSave(onSave).nodes.map((n: AgentNode) => n.id)).toEqual(["b"]));
+  });
+
+  it("typing a name is one step to undo, and the shortcut inside a field is left to the field", async () => {
+    render(<AgentCanvas system={{ nodes: [node("a")], edges: [], entry: "a" }} onSave={vi.fn()} saveDelayMs={60} />);
+    fireEvent.click(screen.getByTestId("agent-node-a"));
+    const name = await screen.findByTestId("node-name") as HTMLInputElement;
+    for (const v of ["D", "Dr", "Draft"]) fireEvent.change(name, { target: { value: v } });
+    expect(fireEvent.keyDown(name, { key: "z", ctrlKey: true })).toBe(true);
+    expect(name.value).toBe("Draft");
+    fireEvent.click(screen.getByTestId("agent-undo"));
+    expect(name.value).toBe("A");
+    expect((screen.getByTestId("agent-undo") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("a change made right after adding an agent, or right after undo, is a step of its own", async () => {
+    render(<AgentCanvas system={{ nodes: [node("a")], edges: [], entry: "a" }} onSave={vi.fn()} saveDelayMs={10_000} />);
+    const press = (id: string) => fireEvent.click(screen.getByTestId(id));
+    press("agent-add-agent");
+    fireEvent.change(await screen.findByTestId("node-name"), { target: { value: "Editor" } });
+    press("agent-undo");
+    expect(screen.getByTestId("agent-node-n2")).toBeTruthy(); // only the name was taken back
+    fireEvent.change(screen.getByTestId("node-name"), { target: { value: "Checker" } });
+    press("agent-undo");
+    expect(screen.getByTestId("agent-node-n2").textContent).not.toContain("Checker");
+    press("agent-undo");
+    expect(screen.queryByTestId("agent-node-n2")).toBeNull();
+  });
+
+  it("an agent added while another is open is placed after it and gets its work", async () => {
+    const onSave = vi.fn();
+    render(<AgentCanvas system={{ nodes: [node("a")], edges: [], entry: "a" }} onSave={onSave} saveDelayMs={5} />);
+    fireEvent.click(screen.getByTestId("agent-node-a"));
+    fireEvent.click(screen.getByTestId("agent-add-review"));
+    // The new one is open now, so the next follows it: a chain, without dragging a line.
+    fireEvent.click(screen.getByTestId("agent-add-agent"));
+    await waitFor(() => expect(lastSave(onSave).edges).toMatchObject([{ from: "a", to: "n2" }, { from: "n2", to: "n3" }]));
+    fireEvent.click(screen.getByTestId("agent-node-a"));
+    fireEvent.click(screen.getByTestId("agent-add-agent"));
+    await waitFor(() => expect(lastSave(onSave).nodes).toHaveLength(4));
+    expect(overlapping(lastSave(onSave).nodes)).toBe(false);
+  });
+
+  it("agents saved on one spot are laid out in the order they work", async () => {
+    const onSave = vi.fn();
+    render(
+      <AgentCanvas system={{ nodes: [node("c"), node("a"), node("b")], edges: [flow("a", "b"), flow("b", "c")], entry: "a" }}
+        onSave={onSave} saveDelayMs={5} />,
+    );
+    fireEvent.click(screen.getByTestId("agent-add-agent"));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    const x = Object.fromEntries(lastSave(onSave).nodes.map((n: AgentNode) => [n.id, n.position.x]));
+    expect(x).toMatchObject({ a: 0, b: COL, c: 2 * COL });
+  });
+
   it("problems are pinned on their agent and whole-design problems show above the diagram", () => {
     render(
       <AgentCanvas
@@ -121,6 +191,26 @@ describe("AgentCanvas", () => {
     render(<AgentCanvas system={{ nodes: [node("a")], edges: [], entry: "a" }} readOnly />);
     expect(screen.queryByTestId("agent-palette")).toBeNull();
     expect(screen.getByText("A")).toBeTruthy();
+  });
+});
+
+describe("arrange", () => {
+  const at = (nodes: AgentNode[]) => Object.fromEntries(nodes.map((n) => [n.id, [n.position.x / COL, n.position.y]]));
+
+  it("puts parallel agents side by side, the one that waits for them after, and helpers next to their lead", () => {
+    const nodes = ["read", "needs", "cost", "join", "lead", "helper"].map((id) => node(id));
+    const placed = arrange(nodes, [
+      flow("read", "needs"), flow("read", "cost"), flow("needs", "join"), flow("cost", "join"),
+      flow("join", "read", { max_rounds: 2 }), flow("join", "lead"), flow("lead", "helper", { kind: "assign" }),
+    ]);
+    expect(at(placed)).toEqual({ read: [0, 0], needs: [1, -75], cost: [1, 75], join: [2, 0], lead: [3, 0], helper: [4, 0] });
+    expect(overlapping(nodes)).toBe(true);
+    expect(overlapping(placed)).toBe(false);
+  });
+
+  it("a design that wrongly goes in a circle still gets a place for every agent", () => {
+    const placed = arrange([node("a"), node("b"), node("c")], [flow("a", "b"), flow("b", "c"), flow("c", "a")]);
+    expect(overlapping(placed)).toBe(false);
   });
 });
 

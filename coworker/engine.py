@@ -40,10 +40,7 @@ from .google_grants import VaultUnavailable
 from .permissions import Mode, PermissionEngine
 from .providers import AssistantTurn, ProviderClient, ToolCall
 from .providers.errors import (
-    friendly_credential_error,
-    friendly_gateway_error,
-    friendly_model_error,
-    friendly_transient_error,
+    friendly_error,
     insufficient_credits,
     is_image_refusal,
     is_stale_credential,
@@ -58,7 +55,7 @@ from .risk import SHELL_TOOL, classify, is_consequential
 from .timesaved import TimeSaved, looks_like_question
 from .tools import RecoveryPolicy, ToolRegistry
 from .tools.cancellation import tool_stop
-from .tools.context import tool_loop, tool_model, tool_progress, tool_yield
+from .tools.context import tool_loop, tool_model, tool_progress, tool_resumed, tool_yield
 from .tools.registry import FAILED
 
 
@@ -495,6 +492,16 @@ class TurnEngine:
             if free_task.selection != self.selected_model:
                 raise ValueError("Free task does not match the selected model")
             free_task.save(message)
+        # The app was closed on these calls and the person has moved on from them. Providers
+        # refuse a thread with an unanswered call, so without this the chat never works again.
+        for call in self._unanswered_trailing_tool_calls():
+            spec = self.registry.get(call.name)
+            again = spec is not None and spec.recovery_policy is RecoveryPolicy.REPLAY_SAFE
+            self.messages.append(_tool_error_message(
+                call, "MimiWork was closed before this finished. " + (
+                    "To go on with it, make the same call again." if again
+                    else "It may have happened all the same: check before doing it again."),
+                error="not finished"))
         self.messages.append(message)
         self._reset_controls()
         data: dict[str, Any] = {"input": user_input}
@@ -641,7 +648,7 @@ class TurnEngine:
             return
         self._reset_controls()
         self._begin_turn()
-        yield Event(EventType.TURN_START, {"input": "(resumed)"})
+        yield Event(EventType.TURN_START, {"input": "", "resumed": True})
         if self.prepare_turn is not None:
             await self.prepare_turn()
         self._resuming = True
@@ -756,6 +763,7 @@ class TurnEngine:
     async def _iterate(self, route: Optional[AutoRoute]) -> AsyncIterator[Event]:
         iterations = 0
         retries_used = 0
+        announced = None
         credential_reloaded = False  # one silent key-reload per turn, no loops
         # Fresh per turn: a stuck model re-sends near-identical iterations, and each
         # lap costs the user credits (see coworker/repetition.py, adapted from
@@ -798,7 +806,8 @@ class TurnEngine:
                     route.initial(latest_user) if iterations == 0
                     else route.correction(self.model, self.messages[-1])
                 )
-                if choice:
+                if choice and choice != announced:  # the same step called again has said so already
+                    announced = choice
                     self.model, reason = choice
                     tier = self.model.split(":mimi-")[1].title()
                     text = f"Auto chose Mimi {tier} {reason}."
@@ -930,7 +939,7 @@ class TurnEngine:
                         EventType.NOTICE,
                         {
                             "kind": "retry",
-                            "text": f"Model busy — retrying ({retries_used}/{len(self.retry_delays)})…",
+                            "text": f"The model is busy. Trying again ({retries_used} of {len(self.retry_delays)})…",
                             "attempt": retries_used,
                             "delay": delay,
                         },
@@ -985,12 +994,8 @@ class TurnEngine:
                 # arrive survives the failure.
                 if streamed or streamed_reasoning:
                     self.messages.append(_assistant_message(_partial_turn()))
-                friendly = (
-                    friendly_gateway_error(exc, paid_exhausted=bool(route and route.paid_exhausted))
-                    or friendly_model_error(self.model, exc)
-                    or friendly_credential_error(exc)
-                    or friendly_transient_error(exc)
-                )
+                friendly = friendly_error(
+                    exc, self.model, paid_exhausted=bool(route and route.paid_exhausted), retried=True)
                 payload = {
                     "error": friendly or str(exc),
                     "error_type": type(exc).__name__,
@@ -1841,10 +1846,11 @@ class TurnEngine:
                 in {"request_directory", "propose_plan", "ask_user"}
                 else self._prepare_tool_recovery(tool_call)
             )
-            yield Event(
-                EventType.TOOL_PROPOSED,
-                {"name": tool_call.name, "arguments": tool_call.arguments},
-            )
+            if not self._resuming:  # the chat already shows a resumed call, from the saved thread
+                yield Event(
+                    EventType.TOOL_PROPOSED,
+                    {"name": tool_call.name, "arguments": tool_call.arguments},
+                )
             self._audit(tool_call, stage="proposed")
             # `request_directory` and `propose_plan` are interactive: the user decides
             # out-of-band and that decision IS the consent, so they skip the
@@ -2203,9 +2209,11 @@ class TurnEngine:
         model_token = tool_model.set(
             self.background_model if self._using_task(self.model) else self.model
         )
+        resumed_token = tool_resumed.set(self._resuming)
         try:
             return self._execute_tool_sync(tool_call)
         finally:
+            tool_resumed.reset(resumed_token)
             tool_model.reset(model_token)
             tool_stop.reset(token)
 
@@ -3071,11 +3079,11 @@ def _tool_result_message(
     }
 
 
-def _tool_error_message(tool_call: ToolCall, reason: str) -> dict[str, Any]:
+def _tool_error_message(tool_call: ToolCall, reason: str, error: str = "tool call not executed") -> dict[str, Any]:
     return {
         "role": "tool",
         "tool_call_id": tool_call.id,
-        "content": json.dumps({"error": "tool call not executed", "reason": reason}),
+        "content": json.dumps({"error": error, "reason": reason}),
         "ts": time.time(),
     }
 

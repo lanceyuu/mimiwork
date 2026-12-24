@@ -344,6 +344,12 @@ def connect_connector(
     existing = secrets.get(f"{name}:default") or {}
     if name == "slack" and existing.get("mode") == "browser":
         return {"ok": False, "error": "Disconnect Slack before switching to Socket Mode."}
+    if name == "email" and (address := str(fields.get("address") or "").strip()):
+        # Signing in again with a new password keeps this mailbox's servers and sender name,
+        # and a second mailbox takes nothing from the first.
+        from . import accounts as _accounts
+
+        existing = _accounts.resolve(secrets, name, address)[2] or {}
 
     def _resolved(f) -> str:
         v = str(fields.get(f.key) or "").strip()

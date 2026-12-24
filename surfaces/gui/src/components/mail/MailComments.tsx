@@ -6,10 +6,12 @@ import { Icon } from "../Icon";
 import type { MailNotes } from "./mailWork";
 
 /** Where the reader is in the open conversation: the message they clicked or selected in,
- *  and the passage selected there, "" after a plain click. */
+ *  and the passage selected there, "" after a plain click. `pick` then takes the paragraph
+ *  they clicked in and gives its text. */
 export interface Picked {
   messageId: string;
   quote: string;
+  pick?: () => string;
 }
 
 /** The column beside the email: a comment on each passage that needs an answer, one note
@@ -59,11 +61,14 @@ export function MailComments({
   const [held, setHeld] = useState<Picked | null>(null);
   const from = held ?? picked;
   const taken = !!from && comments.some((c) => c.message_id === from.messageId && c.quote === from.quote);
-  const canWrite = hasContext || !!note.trim() || comments.some((c) => c.note.trim());
+  const noted = hasContext || !!note.trim() || comments.some((c) => c.note.trim());
 
+  const read = (at: Picked) => ({ messageId: at.messageId, quote: at.quote || at.pick?.() || "" });
   const add = () => {
     setHeld(null);
-    if (from?.quote && !taken) onAdd(from);
+    // Reached from the keyboard there was no press, so the paragraph is read now.
+    const chosen = from && read(from);
+    if (chosen?.quote && !taken) onAdd(chosen);
   };
   const setNote = (index: number, value: string) =>
     onChange({ comments: comments.map((c, i) => (i === index ? { ...c, note: value } : c)), note });
@@ -76,8 +81,8 @@ export function MailComments({
       <button
         className="btn sm"
         data-testid="mail-comment-add"
-        disabled={!ready || locked || !from?.quote || taken}
-        onPointerDown={() => setHeld(picked)}
+        disabled={!ready || locked || !(from?.quote || from?.pick) || taken}
+        onPointerDown={() => setHeld(picked && read(picked))}
         onPointerLeave={() => setHeld(null)}
         onPointerCancel={() => setHeld(null)}
         onClick={add}
@@ -127,12 +132,12 @@ export function MailComments({
       {sourcePanel}
       {audience && onAudience && <MailAudienceSelect value={audience} onChange={onAudience} disabled={locked} />}
       {error && <div className="mail-error" role="alert" data-testid="mail-comments-error">{t(error)}</div>}
-      <button className="btn-primary" data-testid="mail-write-reply" disabled={pending || !canWrite || locked} onClick={onWrite}>
+      <button className="btn-primary" data-testid="mail-write-reply" disabled={!ready || pending || locked} onClick={onWrite}>
         {writing ? t("Writing the reply…") : t("Write reply")}
       </button>
-      {!canWrite && !pending && (
+      {!noted && !pending && (
         <p className="mail-side-hint" data-testid="mail-write-hint">
-          {t("Add a note to a comment, or write one here, and Mimi can write the reply.")}
+          {t("With no notes, Mimi writes a first draft from the email alone. Nothing is sent.")}
         </p>
       )}
     </aside>

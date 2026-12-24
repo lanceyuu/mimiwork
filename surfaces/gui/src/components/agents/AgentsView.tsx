@@ -24,8 +24,13 @@ import {
   type AgentSystemProblem,
   type AgentSystemRun,
   type CodingAgent,
+  type PageRequest,
 } from "../../api";
+import { readFile } from "../../attach";
+import { baseName } from "../../paths";
+import { chooseFolder } from "../../tauri";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { EditableText } from "../EditableText";
 import { Icon } from "../Icon";
 import { InlineNotice } from "../InlineNotice";
 import { PanelHead } from "../IntegrationsView";
@@ -50,19 +55,24 @@ const RUN_LABELS: Record<string, string> = {
   stopped: "Stopped",
 };
 
+/** Open a conversation with Mimi and send `prompt` under the mimi-agents skill. `folder` becomes
+ *  that conversation's folder; the answer is false when it cannot be opened. */
+type OnBuild = (prompt: string, request: PageRequest & { folder?: string }) => void | Promise<boolean>;
+
 interface Props {
-  /** Open a conversation with Mimi and send `prompt` under the mimi-agents skill. */
-  onBuild: (prompt: string) => void;
+  onBuild: OnBuild;
+  onOpenChat?: (sessionId: string) => void;
   initialOpenId?: string | null;
 }
 
-export function AgentsView({ onBuild, initialOpenId }: Props) {
+export function AgentsView({ onBuild, onOpenChat, initialOpenId }: Props) {
   const t = useT();
   const wishField = useRef<HTMLTextAreaElement>(null);
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState("");
   const [preview, setPreview] = useState<AgentSystemPattern | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const importer = useRef<HTMLInputElement>(null);
   const { items: systems, error: listError, refresh } = useLibraryItems(getAgentSystems, true);
   const { items: patterns, error: patternError, refresh: loadPatterns } = useLibraryItems(getAgentSystemPatterns);
   const [openId, setOpenId] = useState<string | null>(initialOpenId ?? null);
@@ -70,8 +80,9 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
   const [problem, setProblem] = useState("");
   const [confirmDel, setConfirmDel] = useState<AgentSystem | null>(null);
 
-  const back = useCallback(() => {
+  const back = useCallback((why = "") => {
     setOpenId(null);
+    setProblem(why);
     void refresh();
   }, [refresh]);
   useEffect(() => {
@@ -86,6 +97,7 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
         onOpen={setOpenId}
         onBack={back}
         onBuild={onBuild}
+        onOpenChat={onOpenChat}
       />
     );
   }
@@ -93,20 +105,38 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
   const describe = () => {
     const text = wish.trim();
     if (!text) return;
-    onBuild(`Design an agent system for me: ${text}`);
+    void onBuild(`Design an agent system for me: ${text}`, { display: `${t("Design a team of agents")}: ${text}` });
     setWish("");
   };
 
-  const addPattern = async (p: AgentSystemPattern) => {
+  const add = async (key: string, system: Partial<AgentSystem>, failed: string) => {
     if (adding) return;
-    setAdding(p.pattern);
+    setAdding(key);
     setProblem("");
-    const r = await createAgentSystem(p.system).catch(() => ({ ok: false as const, system: undefined }));
+    const r = await createAgentSystem(system).catch(() => null);
     setAdding("");
-    if (r.ok && r.system) {
+    if (r?.ok && r.system) {
       announceAgentSystemsChanged();
       setOpenId(r.system.id);
-    } else setProblem(`"${p.title}" could not be added. Try again in a moment.`);
+    } else setProblem(failed);
+  };
+  const addPattern = (p: AgentSystemPattern) =>
+    add(p.pattern, p.system, `"${p.title}" could not be added. Try again in a moment.`);
+  const blank = () => add("blank", {
+    title: t("New team"),
+    nodes: [{ id: "n1", kind: "agent", name: t("First agent"), instructions: "", model: "", effort: "", tools: [],
+      agent: "", folder: "", position: { x: 0, y: 0 } }],
+    edges: [], entry: "n1",
+  }, "The new team could not be made. Try again in a moment.");
+  const importDesign = async (file: File) => {
+    const notOne = `${file.name} is not an agent design. Choose a file saved with Export on a team's page.`;
+    let design: Partial<AgentSystem> | null = null;
+    try {
+      design = JSON.parse((await readFile(file))?.text || "");
+    } catch { /* not JSON: said below */ }
+    if (!Array.isArray(design?.nodes)) return setProblem(notOne);
+    const { title, description, pattern, nodes, edges, entry } = design;
+    await add("import", { title, description, pattern, nodes, edges, entry }, notOne);
   };
 
   const found = systems.filter((s) => matchesSearch(query, s.title, s.description, ...s.nodes.map((n) => n.name)));
@@ -160,6 +190,20 @@ export function AgentsView({ onBuild, initialOpenId }: Props) {
               {label}
             </button>
           ))}
+          <span className="ml-auto flex gap-3 text-[12.5px]">
+            <button className="link" data-testid="agents-blank" disabled={!!adding} onClick={() => void blank()}>
+              {t("Start with a blank team")}
+            </button>
+            <button className="link" data-testid="agents-import" disabled={!!adding} onClick={() => importer.current?.click()}>
+              {t("Import a design")}
+            </button>
+            <input ref={importer} type="file" accept=".json,application/json" hidden data-testid="agents-import-file"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void importDesign(file);
+              }} />
+          </span>
         </div>
       </div>
 
@@ -326,11 +370,13 @@ function AgentSystemDetail({
   onOpen,
   onBack,
   onBuild,
+  onOpenChat,
 }: {
   id: string;
   onOpen: (id: string) => void;
-  onBack: () => void;
-  onBuild: (prompt: string) => void;
+  onBack: (why?: string) => void;
+  onBuild: OnBuild;
+  onOpenChat?: (sessionId: string) => void;
 }) {
   const [system, setSystem] = useState<AgentSystem | null>(null);
   const [problems, setProblems] = useState<AgentSystemProblem[]>([]);
@@ -349,8 +395,9 @@ function AgentSystemDetail({
   const [codingAgents, setCodingAgents] = useState<CodingAgent[]>([]);
   const [runOpen, setRunOpen] = useState(false);
   const [input, setInput] = useState("");
-  const [renaming, setRenaming] = useState(false);
-  const [title, setTitle] = useState("");
+  const [folder, setFolder] = useState("");
+  const [changeOpen, setChangeOpen] = useState(false);
+  const [change, setChange] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone: "error" | "info" } | null>(null);
   const [saving, setSaving] = useState<"" | "saving" | "saved" | "failed">("");
@@ -358,16 +405,16 @@ function AgentSystemDetail({
   useEffect(() => {
     getAgentSystem(id)
       .then((r) => {
-        if (!r.ok || !r.system) return onBack();
+        if (!r.ok || !r.system) return onBack("That team could not be opened. It may have been deleted.");
         setSystem(r.system);
         setProblems(r.problems || []);
       })
-      .catch(() => onBack());
+      .catch(() => onBack("That team could not be opened. Try again in a moment."));
     getSettings()
       .then((s) => {
         setModels(s.models || []);
         setLabels(s.model_labels || {});
-        setDefaultModel(s.model || "");
+        setDefaultModel(s.chat_model || s.model || "");
       })
       .catch(() => {});
     getCodingAgents().then(setCodingAgents).catch(() => {});
@@ -393,6 +440,10 @@ function AgentSystemDetail({
       clearTimeout(h);
     };
   }, [id]);
+
+  const openChat = ({ session_id: chat }: AgentSystemRun) => chat && onOpenChat && (
+    <button className="btn sm" data-testid="agent-run-chat" onClick={() => onOpenChat(chat)}>{t("Open the chat")}</button>
+  );
 
   if (!system) {
     return (
@@ -427,14 +478,23 @@ function AgentSystemDetail({
     setSaving("saved");
   };
 
-  const startRun = () => {
+  const startRun = async () => {
     const text = input.trim();
     if (!text || !runnable) return;
-    onBuild(
+    const opened = await onBuild(
       `Run the agent system "${system.title}" (id ${system.id}) with run_agent_system on this input:\n\n${text}`,
+      { display: `${t("Run")} ${system.title}\n\n${text}`, runSystem: system.id, folder: folder || undefined },
     );
+    if (opened === false) return setNotice({ tone: "error", text: "That folder could not be opened. Choose another one." });
     setRunOpen(false);
     setInput("");
+  };
+
+  const improve = () => {
+    const text = change.trim();
+    if (!text || unsaved) return;
+    void onBuild(`Change the agent system "${system.title}" (id ${system.id}): ${text}`,
+      { display: `${t("Change")} ${system.title}: ${text}` });
   };
 
   const busy = dirty || saving === "saving" || copying;
@@ -444,41 +504,15 @@ function AgentSystemDetail({
   return (
     <div className="app-page ag-page" data-testid="agent-system-page">
       <div className="app-head">
-        <button className="artifact-icon-btn" disabled={busy} onClick={onBack} aria-label="Back to agents" title="Back">
+        <button className="artifact-icon-btn" disabled={busy} onClick={() => onBack()} aria-label="Back to agents" title="Back">
           <Icon name="arrowLeft" size={16} />
         </button>
         <div className="app-head-text">
-          {renaming ? (
-            <input
-              className="tmpl-input app-title-input"
-              autoFocus
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setRenaming(false);
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
-              }}
-              onBlur={() => {
-                setRenaming(false);
-                if (title.trim() && title.trim() !== system.title) void save({ title: title.trim() });
-              }}
-            />
-          ) : (
-            <button
-              className="app-title"
-              title="Rename"
-              data-testid="agent-system-title"
-              onClick={() => {
-                setTitle(system.title);
-                setRenaming(true);
-              }}
-            >
-              {system.title}
-            </button>
-          )}
-          <div className="app-desc" title={system.description}>
-            {system.description || "No description yet."}
-          </div>
+          <EditableText className="app-title" value={system.title} label={t("Rename")} maxLength={80}
+            testId="agent-system-title" onSave={(title) => { if (title) void save({ title }); }} />
+          <EditableText className="app-desc" value={system.description} empty={t("Add a description")}
+            label={t("Description")} maxLength={500} testId="agent-system-description"
+            onSave={(description) => void save({ description })} />
         </div>
         <span className="ag-save-state" data-testid="agent-save-state" aria-live="polite">
           {saving === "failed" ? (
@@ -486,8 +520,13 @@ function AgentSystemDetail({
           ) : dirty || saving === "saving" ? "Saving…" : saving === "saved" ? "Saved" : ""}
         </span>
         <div className="app-head-actions">
-          <button className="btn-primary sm" data-testid="agent-system-run" onClick={() => setRunOpen((v) => !v)}>
+          <button className="btn-primary sm" data-testid="agent-system-run"
+            onClick={() => { setRunOpen((v) => !v); setChangeOpen(false); }}>
             {t("Run")}
+          </button>
+          <button className="btn sm" data-testid="agent-system-improve"
+            onClick={() => { setChangeOpen((v) => !v); setRunOpen(false); }}>
+            {t("Improve")}
           </button>
           <button
             className="btn sm"
@@ -521,6 +560,31 @@ function AgentSystemDetail({
         </div>
       </div>
       {notice && <InlineNotice text={notice.text} tone={notice.tone} onDismiss={() => setNotice(null)} />}
+      {changeOpen && (
+        <div className="flow-note app-note" data-testid="agent-change-box">
+          <div className="flow-note-head">
+            <span>{t("What should be different?")}</span>
+            <button className="link" onClick={() => setChangeOpen(false)}>{t("Close")}</button>
+          </div>
+          <textarea
+            autoFocus
+            className="tmpl-input tmpl-textarea flow-note-text"
+            data-testid="agent-change-text"
+            aria-label={t("What should be different?")}
+            placeholder={t("For example: add an agent that checks every price before I see the draft.")}
+            value={change}
+            onChange={(e) => setChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) improve();
+            }}
+          />
+          <div className="flow-note-actions">
+            <button className="btn-primary sm" data-testid="agent-change-go" disabled={!change.trim() || unsaved} onClick={improve}>
+              {t("Ask Mimi to change it")}
+            </button>
+          </div>
+        </div>
+      )}
       {runOpen && (
         <div className="flow-note app-note" data-testid="agent-run-box">
           <div className="flow-note-head">
@@ -542,7 +606,7 @@ function AgentSystemDetail({
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && runnable) startRun();
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && runnable) void startRun();
             }}
           />
           <div className="flow-note-actions">
@@ -550,10 +614,23 @@ function AgentSystemDetail({
               className="btn-primary sm"
               data-testid="agent-run-go"
               disabled={!input.trim() || !runnable}
-              onClick={startRun}
+              onClick={() => void startRun()}
             >
               Run in a chat
             </button>
+            {folder ? (
+              <span className="ag-run-folder" title={folder} data-testid="agent-run-folder">
+                <Icon name="folder" size={13} /> <span data-no-translate>{baseName(folder)}</span>
+                <button className="link" onClick={() => setFolder("")}>{t("Remove")}</button>
+              </span>
+            ) : (
+              <button className="btn sm" data-testid="agent-run-choose-folder" onClick={async () => {
+                const picked = await chooseFolder().catch(() => null);
+                if (picked) setFolder(picked);
+              }}>
+                <Icon name="folder" size={13} /> {t("Work in a folder…")}
+              </button>
+            )}
             {!runnable && <span className="text-[12px] text-muted">
               {saving === "failed" ? "Retry the save before running." : busy ? "Waiting for changes to save…" : "Fix what is marked on the diagram first."}
             </span>}
@@ -562,14 +639,17 @@ function AgentSystemDetail({
       )}
       {run && (
         <div className={`ag-run-status run-${run.status}`} data-testid="agent-run-status">
-          <button aria-expanded={historyOpen} onClick={() => setHistoryOpen((open) => !open)}>
-            <Icon name={historyOpen ? "chevronDown" : "chevronRight"} size={14} />
-            <strong>{RUN_LABELS[run.status] || run.status}</strong>
-            {run.status === "working" && Object.values(run.node_states || {}).includes("waiting_for_person")
-              ? "Waiting for your answer in chat"
-              : <span>{Object.values(run.node_states || {}).filter((s) => s === "done").length} completed</span>}
-            <span className="ml-auto">{t("Run history")} ({runs.length})</span>
-          </button>
+          <div className="ag-run-head">
+            <button className="ag-run-toggle" aria-expanded={historyOpen} onClick={() => setHistoryOpen((open) => !open)}>
+              <Icon name={historyOpen ? "chevronDown" : "chevronRight"} size={14} />
+              <strong>{RUN_LABELS[run.status] || run.status}</strong>
+              {run.status === "working" && Object.values(run.node_states || {}).includes("waiting_for_person")
+                ? "Waiting for your answer in chat"
+                : <span>{Object.values(run.node_states || {}).filter((s) => s === "done").length} completed</span>}
+              <span className="ml-auto">{t("Run history")} ({runs.length})</span>
+            </button>
+            {openChat(run)}
+          </div>
           {historyOpen && (
             <div className="ag-history">
               {runs.map((past, i) => (
@@ -579,6 +659,7 @@ function AgentSystemDetail({
                     {past.started_at ? ", " + new Date(past.started_at * 1000).toLocaleString() : ""}
                   </summary>
                   {past.notes?.map((note, index) => <p key={index}>{note}</p>)}
+                  {i > 0 && openChat(past)}
                   {past.input && (
                     <>
                       <p><strong>Input</strong>{"\n"}{past.input}</p>

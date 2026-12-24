@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({
+  attachMailFile: vi.fn(),
   createMailDraft: vi.fn(),
   deleteMailDraft: vi.fn(),
+  detachMailFile: vi.fn(),
   getMailComments: vi.fn(),
   getMailDraft: vi.fn(),
   putMailComments: vi.fn(),
@@ -200,11 +202,51 @@ describe("useMailDraft", () => {
     save.answer(0, OK);
     await act(() => sending);
     expect(save.call.mock.calls[0]).toEqual(["d1", { to: "ana@example.com", cc: "", subject: "Re: Plan", body: "final words" }]);
-    expect(api.sendMailDraft).toHaveBeenCalledWith("d1", { to: "ana@example.com", cc: "", subject: "Re: Plan", body: "final words" });
+    expect(api.sendMailDraft).toHaveBeenCalledWith("d1", {
+      to: "ana@example.com", cc: "", subject: "Re: Plan", body: "final words", files: [],
+    });
     expect(onSent).toHaveBeenCalledWith("", expect.objectContaining({
       to: "ana@example.com", cc: "", subject: "Re: Plan", body: "final words", at: expect.any(Number),
     }));
     expect(result.current.draft).toBeNull();
+  });
+
+  it("sends the files that were reviewed, after one was refused and one removed, and names them afterwards", async () => {
+    const { result, onSent } = await open();
+    const kept = { id: "f1", name: "plan.pdf", mime: "application/pdf", size: 3 };
+    const dropped = { ...kept, id: "f2", name: "old.pdf" };
+    api.attachMailFile
+      .mockResolvedValueOnce({ ok: true, files: [kept] })
+      .mockResolvedValueOnce({ ok: true, files: [kept, dropped] })
+      .mockResolvedValueOnce({ ok: false, error: "The files on one message can be 20 MB in all." });
+    const files = ["plan.pdf", "old.pdf", "film.mov"].map((name) => new File(["abc"], name));
+    await act(() => result.current.attach(files));
+    expect(api.attachMailFile.mock.calls[0]).toEqual(["d1", "plan.pdf", expect.stringMatching(/^data:.*;base64,YWJj$/)]);
+    expect(result.current.error).toContain("20 MB");
+    expect(result.current.attaching).toBe(false);
+    api.detachMailFile.mockResolvedValue({ ok: true, files: [kept] });
+    await act(() => result.current.detach("f2"));
+    expect(result.current.error).toBe("");
+    // Typing afterwards saves the text and leaves the files alone.
+    act(() => result.current.edit({ body: "Here it is." }));
+    await act(() => result.current.send());
+    expect(api.updateMailDraft.mock.calls[0][1]).not.toHaveProperty("files");
+    expect(api.sendMailDraft).toHaveBeenCalledWith("d1", expect.objectContaining({ body: "Here it is.", files: [kept] }));
+    expect(onSent).toHaveBeenCalledWith("", expect.objectContaining({ files: ["plan.pdf"] }));
+  });
+
+  it("gives a new message the subject Mimi wrote, and never replaces one the user chose", async () => {
+    api.getMailDraft.mockResolvedValue({ ok: true, draft: { ...DRAFT, thread_key: "", reply: false, subject: "", answers_id: "" } });
+    api.writeMailReply.mockResolvedValue({ ok: true, text: "Hi Ana", subject: "Venue visit" });
+    const { result } = await open();
+    const nothing = { folder: "", uid: 0, message_id: "" };
+    await act(() => result.current.write(nothing, "ask about the venue"));
+    expect(api.createMailDraft).not.toHaveBeenCalled();
+    expect(result.current.draft).toMatchObject({ subject: "Venue visit", body: "Hi Ana" });
+    expect(api.updateMailDraft).toHaveBeenLastCalledWith("d1", { body: "Hi Ana", subject: "Venue visit" });
+    act(() => result.current.edit({ subject: "Mine" }));
+    await act(() => result.current.write(nothing, "shorter"));
+    expect(result.current.draft!.subject).toBe("Mine");
   });
 
   it("does not send when the last words could not be saved", async () => {

@@ -107,29 +107,57 @@ describe("Activity — credits", () => {
     render(<AuditView />);
     await waitFor(() => expect(getAudit).toHaveBeenCalled());
     expect(screen.queryByTestId("activity-credits")).toBeNull();
-    expect(screen.getByText("No audit events yet.")).toBeTruthy();
+    expect(screen.getByText(/^Nothing yet\./)).toBeTruthy();
   });
 });
 
-describe("Activity — empty list and wording", () => {
-  it("says a filter matched nothing instead of claiming nothing was ever logged", async () => {
-    getAudit.mockResolvedValue([]);
+const step = (id: number, stage: string, more: object = {}) => ({
+  id, stage, timestamp: "2026-12-24 08:52:31", session_id: "s1", agent: "", workspace: "", connector: "", tool: "run_shell",
+  status: "", approval: "", args: { command: "ls | wc -l" }, result_preview: "", reason: "", resource: "", ...more,
+});
+
+describe("Activity — the list and its wording", () => {
+  it("shows one plain line for each action, however many steps the log kept, in local time", async () => {
+    // Newest first, as the server sends them. The log's own times are UTC.
+    getAudit.mockResolvedValue([
+      step(7, "finished", { status: "ok" }), step(6, "started"),
+      step(5, "approval_resolved", { status: "approved", approval: "once", reason: "approved by user" }),
+      step(4, "approval_requested", { reason: "requires approval" }), step(3, "proposed"),
+      step(2, "approval_requested", { tool: "write_file", args: { path: "/w/plan.md" } }),
+      step(1, "proposed", { tool: "write_file", args: { path: "/w/plan.md" } }),
+    ]);
     qualitatiCredits.mockResolvedValue({ ok: false });
-    render(<AuditView />);
-    await screen.findByText("No audit events yet.");
-    fireEvent.change(screen.getByPlaceholderText("session id"), { target: { value: "typo" } });
-    fireEvent.click(screen.getByText("Filter"));
-    expect(await screen.findByText(/Nothing matches these filters/)).toBeTruthy();
-    fireEvent.click(screen.getByText("Clear filters"));
-    await screen.findByText("No audit events yet.");
-    expect(getAudit).toHaveBeenLastCalledWith({ limit: 150 });
+    const onOpenSession = vi.fn();
+    const chat = { session_id: "s1", title: "Count the files" } as any;
+    render(<AuditView sessions={[chat]} onOpenSession={onOpenSession} />);
+    const rows = await screen.findAllByTestId("activity-row");
+    expect(rows.map((row) => row.querySelector("summary")!.textContent)).toEqual([
+      expect.stringMatching(/^Ran ls \| wc -lYou allowed it/), expect.stringMatching(/^Wanted to write plan\.mdNot answered/),
+    ]);
+    expect(rows[0].querySelector("time")!.textContent)
+      .toBe(new Date(Date.UTC(2026, 11, 24, 8, 52, 31)).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }));
+    fireEvent.click(screen.getAllByText("Count the files")[0]);
+    expect(onOpenSession).toHaveBeenCalledWith(chat);
   });
 
-  it("says the list could not be loaded when the server does not answer", async () => {
-    getAudit.mockRejectedValue(new Error("offline"));
+  it("tells a search that found nothing apart from a list with nothing in it", async () => {
+    getAudit.mockResolvedValue([step(1, "finished", { status: "ok" })]);
+    qualitatiCredits.mockResolvedValue({ ok: false });
+    render(<AuditView />);
+    const search = await screen.findByTestId("activity-search");
+    fireEvent.change(search, { target: { value: "typo" } });
+    expect(screen.getByTestId("activity-empty").textContent).toContain("Nothing here matches your search.");
+    fireEvent.click(screen.getByText("Clear search"));
+    expect(screen.getAllByTestId("activity-row")).toHaveLength(1);
+  });
+
+  it("says the list could not be loaded when the server does not answer, and tries again", async () => {
+    getAudit.mockRejectedValueOnce(new Error("offline")).mockResolvedValue([]);
     qualitatiCredits.mockResolvedValue({ ok: false });
     render(<AuditView />);
     expect(await screen.findByText(/Activity could not be loaded/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Try again"));
+    expect(await screen.findByText(/^Nothing yet\./)).toBeTruthy();
   });
 
   it("promises cost only when there is a credit ledger to show it", async () => {

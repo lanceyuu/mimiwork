@@ -22,6 +22,7 @@ import {
   type SkillUploadPreview,
 } from "../api";
 import { Icon } from "./Icon";
+import { MenuBackdrop } from "./MenuBackdrop";
 import { useT } from "../i18n";
 
 // Settings ▸ Skills (SKILLS-SPEC §5/§6) — the management home: the LIST is the page; every
@@ -365,11 +366,10 @@ export function SkillsTab({
           </button>
           {addOpen ? (
             <>
-              <div className="fixed inset-0 z-10" onClick={() => setAddOpen(false)} />
+              <MenuBackdrop layer="z-10" onClose={() => setAddOpen(false)} />
               <div
                 role="menu"
                 className="absolute right-0 top-full mt-1.5 w-80 rounded-xl2 border border-line bg-panel shadow-xl z-20 p-1.5"
-                onKeyDown={(e) => e.key === "Escape" && setAddOpen(false)}
               >
                 <button
                   role="menuitem"
@@ -816,7 +816,7 @@ export function SkillsTab({
         </div>
       ) : null}
       {error ? (
-        <div className="text-[12.5px] text-red-500 mb-3" role="alert">
+        <div className="text-[12.5px] text-danger mb-3" role="alert">
           {error}
         </div>
       ) : null}

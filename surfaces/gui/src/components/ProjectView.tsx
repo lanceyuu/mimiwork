@@ -20,7 +20,8 @@ import {
   type ProjectDetail,
 } from "../api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { CHOOSABLE_ICONS, Icon, chosenIcon } from "./Icon";
+import { Icon, chosenIcon } from "./Icon";
+import { IconPicker } from "./IconPicker";
 import { useT } from "../i18n";
 import { ReportProblem } from "./ReportProblem";
 
@@ -49,7 +50,6 @@ export function ProjectView(props: {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
-  const [emojiOpen, setEmojiOpen] = useState(false);
   const [text, setText] = useState("");
   const [savedText, setSavedText] = useState("");
   const [saving, setSaving] = useState(false);
@@ -132,33 +132,8 @@ export function ProjectView(props: {
       <div className="mx-auto max-w-[760px] px-6 py-8">
         {/* Identity */}
         <div className="flex items-center gap-3">
-          <div className="relative">
-            <button
-              className="w-11 h-11 rounded-xl2 border border-line bg-panel text-[20px] leading-none flex items-center justify-center hover:border-lineStrong"
-              data-testid="project-emoji"
-              title="Choose an icon"
-              onClick={() => setEmojiOpen((v) => !v)}
-            >
-              <Icon name={chosenIcon(proj.emoji, "folder")} size={20} />
-            </button>
-            {emojiOpen && (
-              <div className="absolute z-20 mt-1.5 p-2 rounded-xl2 border border-line bg-panel shadow-xl grid grid-cols-8 gap-1 w-[280px]">
-                {CHOOSABLE_ICONS.map((e) => (
-                  <button
-                    key={e}
-                    className="w-8 h-8 rounded-lg hover:bg-paper flex items-center justify-center text-muted hover:text-ink"
-                    data-testid={`project-icon-${e}`}
-                    onClick={() => {
-                      setEmojiOpen(false);
-                      void patch({ emoji: e });
-                    }}
-                  >
-                    <Icon name={e} size={17} />
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <IconPicker kind="project" value={chosenIcon(proj.emoji, "folder")} onPick={(emoji) => void patch({ emoji })}
+            className="w-11 h-11 rounded-xl2 border border-line bg-panel text-[20px] leading-none flex items-center justify-center hover:border-lineStrong" />
           <input
             className="flex-1 min-w-0 bg-transparent outline-none text-[19px] font-semibold text-ink border-b border-transparent focus:border-line py-0.5"
             value={name}

@@ -41,6 +41,13 @@ const api = vi.hoisted(() => ({
   putMailSettings: vi.fn(),
   getMailBin: vi.fn(),
   restoreMailMessage: vi.fn(),
+  undoMailMove: vi.fn(),
+  getMailPeople: vi.fn(),
+  attachMailFile: vi.fn(),
+  detachMailFile: vi.fn(),
+  revealMailAttachment: vi.fn(),
+  getConnectors: vi.fn(),
+  connectConnector: vi.fn(),
 }));
 const DRAFT = {
   id: "d1", thread_key: "", to: "ben@example.com", cc: "", subject: "Lunch on Thursday", body: "Noon?",
@@ -76,6 +83,9 @@ beforeEach(() => {
   api.getMailBin.mockResolvedValue([]);
   api.restoreMailMessage.mockResolvedValue({ ok: true });
   api.searchMail.mockResolvedValue({ ok: true, results: [{ ...ENVELOPE, folder: "Archive", uid: 9, subject: "Invoice January" }] });
+  api.getMailPeople.mockResolvedValue([]);
+  api.undoMailMove.mockResolvedValue({ ok: true });
+  api.revealMailAttachment.mockResolvedValue({ ok: true });
 });
 
 afterEach(() => {
@@ -84,15 +94,35 @@ afterEach(() => {
 });
 
 describe("MailView", () => {
-  it("explains what to connect when no mailbox is connected, and syncs nothing", async () => {
+  it("connects a mailbox where you are, and syncs nothing before there is one", async () => {
     api.getMailStatus.mockResolvedValue({ ...STATUS, connected: false, address: "" });
+    api.getConnectors.mockResolvedValue([{
+      name: "email", title: "Email (IMAP)", instructions: [],
+      fields: [{ key: "address", label: "Email address", required: true, secret: false }],
+    }]);
+    api.connectConnector.mockResolvedValue({ ok: true });
     const onOpenConnectors = vi.fn();
     render(<MailView onOpenConnectors={onOpenConnectors} />);
-    expect((await screen.findByTestId("mail-not-connected")).textContent).toContain("Connectors, Email");
-    fireEvent.click(screen.getByTestId("mail-open-connectors"));
-    expect(onOpenConnectors).toHaveBeenCalled();
+    expect((await screen.findByTestId("mail-not-connected")).textContent).toContain("app password");
+    fireEvent.click(screen.getByTestId("mail-connect"));
+    fireEvent.change(await screen.findByLabelText("Email address"), { target: { value: "me@example.com" } });
     expect(api.syncMail).not.toHaveBeenCalled();
     expect(api.getMailThreads).not.toHaveBeenCalled();
+    api.getMailStatus.mockResolvedValue(STATUS);
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await screen.findByTestId("mail-row");
+    expect(api.connectConnector).toHaveBeenCalledWith("email", { address: "me@example.com" });
+    expect(api.syncMail).toHaveBeenCalled();
+    expect(onOpenConnectors).not.toHaveBeenCalled();
+  });
+
+  it("goes to Connectors when the form cannot be loaded", async () => {
+    api.getMailStatus.mockResolvedValue({ ...STATUS, connected: false, address: "" });
+    api.getConnectors.mockRejectedValue(new Error("offline"));
+    const onOpenConnectors = vi.fn();
+    render(<MailView onOpenConnectors={onOpenConnectors} />);
+    fireEvent.click(await screen.findByTestId("mail-connect"));
+    await waitFor(() => expect(onOpenConnectors).toHaveBeenCalled());
   });
 
   it("lists the inbox and starts one sync when it opens", async () => {
@@ -117,6 +147,74 @@ describe("MailView", () => {
     await waitFor(() => expect(screen.queryByTestId("mail-row")).toBeNull());
     expect(api.archiveMailThread).toHaveBeenCalledWith("k1");
     expect(screen.queryByTestId("mail-reader")).toBeNull();
+  });
+
+  it("archiving opens the next conversation and can be undone, with the mouse or the keys", async () => {
+    const rows = ["k1", "k2", "k3"].map((key) => ({ ...ROW, key, subject: `Subject ${key}` }));
+    api.getMailThreads.mockResolvedValue(rows);
+    api.getMailThread.mockImplementation(async (key: string) => ({
+      ok: true, key, subject: `Subject ${key}`, in_inbox: true, messages: [ENVELOPE],
+      answer: { folder: "INBOX", uid: 1, message_id: "<1@x>" }, draft: "",
+    }));
+    api.archiveMailThread.mockResolvedValue({ ok: true, undo: true });
+    render(<MailView onOpenConnectors={() => {}} />);
+    const opens = async (subject: string) =>
+      waitFor(() => expect(screen.getByTestId("mail-subject").textContent).toBe(subject));
+    fireEvent.click((await screen.findAllByTestId("mail-row"))[1]);
+    await opens("Subject k2");
+    api.getMailThreads.mockResolvedValue([rows[0], rows[2]]);
+    fireEvent.click(screen.getByTestId("mail-archive"));
+    await opens("Subject k3");
+    const button = await screen.findByTestId("mail-undo");
+    api.getMailThreads.mockResolvedValue(rows);
+    fireEvent.click(button);
+    await waitFor(() => expect(api.undoMailMove).toHaveBeenCalledWith("k2"));
+    await opens("Subject k2");
+    expect(screen.getByTestId("mail-notice").textContent).toBe("Moved back to the inbox.");
+
+    // The same without the mouse: next, archive, undo. The last row has only one before it.
+    await waitFor(() => expect(screen.getAllByTestId("mail-row")).toHaveLength(3));
+    fireEvent.keyDown(document.body, { key: "j" });
+    await opens("Subject k3");
+    api.getMailThreads.mockResolvedValue(rows.slice(0, 2));
+    fireEvent.keyDown(document.body, { key: "e" });
+    await opens("Subject k2");
+    await screen.findByTestId("mail-undo");
+    fireEvent.keyDown(document.body, { key: "z" });
+    await waitFor(() => expect(api.undoMailMove).toHaveBeenLastCalledWith("k3"));
+  });
+
+  it("offers no Undo when the conversation could not be found again", async () => {
+    api.binMailThread.mockResolvedValue({ ok: true, undo: false });
+    render(<MailView onOpenConnectors={() => {}} />);
+    fireEvent.click(await screen.findByTestId("mail-row"));
+    fireEvent.click(await screen.findByTestId("mail-bin"));
+    await waitFor(() => expect(api.binMailThread).toHaveBeenCalled());
+    expect(screen.getByTestId("mail-notice").textContent).toBe("Moved to the bin.");
+    expect(screen.queryByTestId("mail-undo")).toBeNull();
+  });
+
+  it("forwards a message as a draft of its own", async () => {
+    render(<MailView onOpenConnectors={() => {}} />);
+    fireEvent.click(await screen.findByTestId("mail-row"));
+    api.createMailDraft.mockResolvedValue({ ok: true, draft: { ...DRAFT, id: "d9", forward: true } });
+    fireEvent.click(await screen.findByTestId("mail-forward"));
+    await waitFor(() => expect(api.getMailDraft).toHaveBeenCalledWith("d9"));
+    expect(api.createMailDraft).toHaveBeenCalledWith({ folder: "INBOX", uid: 1, forward: true });
+    expect(await screen.findByTestId("mail-draft-pane")).toBeTruthy();
+  });
+
+  it("shows a saved attachment in its folder when asked", async () => {
+    api.getMailMessage.mockResolvedValue({
+      ...ENVELOPE, ok: true, thread_key: "k1", draft: "", html: "<p>x</p>", text: "x",
+      attachments: [{ filename: "plan.pdf", content_type: "application/pdf", size: 10 }],
+    });
+    api.saveMailAttachment.mockResolvedValue({ ok: true, path: "/Users/me/Downloads/plan.pdf" });
+    render(<MailView onOpenConnectors={() => {}} />);
+    fireEvent.click(await screen.findByTestId("mail-row"));
+    fireEvent.click(await screen.findByTestId("mail-attachment-save"));
+    fireEvent.click(await screen.findByTestId("mail-attachment-reveal"));
+    expect(api.revealMailAttachment).toHaveBeenCalledWith("/Users/me/Downloads/plan.pdf");
   });
 
   it("a refused archive brings the conversation back with the reason on its row", async () => {
@@ -169,6 +267,21 @@ describe("MailView", () => {
     await waitFor(() => expect(screen.getByTestId("mail-row").textContent).toContain("Plan for Friday"));
   });
 
+  it("opens a search result that is still in the inbox as its conversation", async () => {
+    api.searchMail.mockResolvedValue({ ok: true, results: [{ ...ENVELOPE, folder_name: "Inbox", thread_key: "k1" }] });
+    render(<MailView onOpenConnectors={() => {}} />);
+    await screen.findByTestId("mail-row");
+    fireEvent.change(screen.getByTestId("mail-search"), { target: { value: "plan" } });
+    fireEvent.submit(screen.getByRole("search"));
+    await waitFor(() => expect(screen.getByTestId("mail-row").textContent).toContain("Inbox"));
+    fireEvent.click(screen.getByTestId("mail-row"));
+    await waitFor(() => expect(api.getMailThread).toHaveBeenCalledWith("k1"));
+    expect(screen.getByTestId("mail-row").getAttribute("aria-current")).toBe("true");
+    fireEvent.click(await screen.findByTestId("mail-archive"));
+    // It is not in the inbox any more, so what was found there is gone from the results.
+    await waitFor(() => expect(screen.getByTestId("mail-list-empty").textContent).toBe("Nothing found."));
+  });
+
   it("a search that fails shows the reason in place of results", async () => {
     api.searchMail.mockResolvedValue({ ok: false, error: "the mail server could not search this folder" });
     render(<MailView onOpenConnectors={() => {}} />);
@@ -204,6 +317,16 @@ describe("MailView", () => {
     expect(screen.getByTestId("mail-row").textContent).toContain("Lunch on Thursday");
     fireEvent.click(screen.getByTestId("mail-tab-all"));
     expect(screen.getByTestId("mail-row").textContent).toContain("Plan for Friday");
+  });
+
+  it("does not list a new message that was left untouched", async () => {
+    api.getMailDrafts.mockResolvedValue([{ ...DRAFT, to: "", subject: "", body: "" }]);
+    render(<MailView onOpenConnectors={() => {}} />);
+    await screen.findByTestId("mail-row");
+    await waitFor(() => expect(api.getMailDrafts).toHaveBeenCalled());
+    expect(screen.getByTestId("mail-tab-drafts").textContent).toBe("Drafts");
+    fireEvent.click(screen.getByTestId("mail-tab-drafts"));
+    expect(screen.getByTestId("mail-list-empty").textContent).toBe("No drafts.");
   });
 
   it("New message opens an empty draft in the editor, under Drafts", async () => {

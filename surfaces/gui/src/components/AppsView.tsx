@@ -23,25 +23,23 @@ import {
   type AppStarter,
   type MimiApp,
 } from "../api";
-import { AppFrame, AskLog, type AskEntry } from "./AppFrame";
+import { readFile } from "../attach";
+import { AppFrame, AskLog, changeRequest, type AskEntry } from "./AppFrame";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { EditableText } from "./EditableText";
 import { Icon, chosenIcon } from "./Icon";
+import { IconPicker } from "./IconPicker";
 import { InlineNotice } from "./InlineNotice";
 import { PanelHead } from "./IntegrationsView";
-import { RunSettings } from "./ScheduledView";
+import { RunSettings, useModelName } from "./RunSettings";
 
 /** What the build conversation should run with, and what the app should be pinned to. */
 export interface BuildOptions {
   builderSession?: string;
   model?: string;
   mode?: string;
-}
-
-/** The short display name for a model id ("Mimi Hound", not "qualitati:mimi-hound"). */
-function shortLabel(labels: Record<string, string>, id: string): string {
-  const raw = labels[id]?.split(" · ")[0];
-  if (raw) return raw;
-  return id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
+  /** What the chat shows for the request, when the request carries the app's whole file. */
+  display?: string;
 }
 
 const EXAMPLES = [
@@ -62,6 +60,7 @@ interface Props {
 export function AppsView({ onBuild, initialOpenId }: Props) {
   const t = useT();
   const field = useRef<HTMLTextAreaElement>(null);
+  const importer = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const [adding, setAdding] = useState("");
@@ -110,7 +109,8 @@ export function AppsView({ onBuild, initialOpenId }: Props) {
     const text = wish.trim();
     if (!text) return;
     const pin = model ? `\n\nWhen you save it with create_app, pass model="${model}" so the app asks that model.` : "";
-    onBuild(`Build me an app: ${text}${pin}`, { model: model || undefined, mode });
+    const display = `Build me an app: ${text}`;
+    onBuild(display + pin, { model: model || undefined, mode, display });
     setWish("");
   };
 
@@ -119,17 +119,25 @@ export function AppsView({ onBuild, initialOpenId }: Props) {
   const visible = starters.filter((s) => (!category || category === s.category) &&
     matchesSearch(query, s.title, s.description, s.category, s.intro, ...(s.suggestions || [])));
 
-  const add = async (starter: AppStarter) => {
+  const save = async (name: string, app: Parameters<typeof importApp>[0], failed: string) => {
     if (adding) return;
-    setAdding(starter.name);
+    setAdding(name);
     setProblem("");
-    const { title, icon, description, intro, suggestions, html } = starter;
-    const r = await importApp({ title, icon, description, intro, suggestions, html }).catch(() => null);
+    const r = await importApp(app).catch(() => null);
     setAdding("");
     if (r?.ok && r.app) {
       announceAppsChanged();
       setOpenId(r.app.id);
-    } else setProblem(`Could not add ${title}. Try again.`);
+    } else setProblem(failed);
+  };
+  const add = ({ name, title, icon, description, intro, suggestions, html }: AppStarter) =>
+    save(name, { title, icon, description, intro, suggestions, html }, `Could not add ${title}. Try again.`);
+  // The file as it is: an exported app carries its own name, icon and description.
+  const importFile = async (file: File) => {
+    const html = (await readFile(file).catch(() => null))?.text || "";
+    const notOne = `${file.name} is not an app. Choose a file saved with Export on an app's page.`;
+    if (!/<(html|body|script|div)\b/i.test(html)) return setProblem(notOne);
+    await save("import", { title: file.name.replace(/(\.mimiapp)?\.html?$/i, ""), html }, notOne);
   };
 
   return (
@@ -195,6 +203,15 @@ export function AppsView({ onBuild, initialOpenId }: Props) {
           {!wish.trim() && EXAMPLES.map(([label, prompt]) => (
             <button key={label} className="btn sm" onClick={() => { setWish(prompt); field.current?.focus(); }}>{label}</button>
           ))}
+          <button className="link ml-auto text-[12.5px]" data-testid="apps-import" disabled={!!adding} onClick={() => importer.current?.click()}>
+            {t("Import an app")}
+          </button>
+          <input ref={importer} type="file" accept=".html,text/html" hidden data-testid="apps-import-file"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void importFile(file);
+            }} />
         </div>
         <details className="apps-build-settings text-[12px] text-muted">
           <summary className="cursor-pointer">{t("Model and permissions")}</summary>
@@ -297,12 +314,10 @@ function AppDetail({
   const [app, setApp] = useState<MimiApp | null>(null);
   const [html, setHtml] = useState("");
   const [models, setModels] = useState<string[]>([]);
-  const [labels, setLabels] = useState<Record<string, string>>({});
+  const modelName = useModelName();
   const [defaultModel, setDefaultModel] = useState("");
   const [note, setNote] = useState(false);
   const [noteText, setNoteText] = useState("");
-  const [renaming, setRenaming] = useState(false);
-  const [title, setTitle] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
   const [asks, setAsks] = useState<AskEntry[]>([]);
   const [suggestion, setSuggestion] = useState<{ text: string; nonce: number } | null>(null);
@@ -333,7 +348,6 @@ function AppDetail({
     getSettings()
       .then((s) => {
         setModels(s.models || []);
-        setLabels(s.model_labels || {});
         setDefaultModel(s.model || "");
       })
       .catch(() => setModels([]));
@@ -351,7 +365,7 @@ function AppDetail({
   }
 
   const busy = saving || copying || undoing;
-  const change = async (patch: { title?: string; model?: string }) => {
+  const change = async (patch: { title?: string; description?: string; icon?: string; model?: string }) => {
     setSaving(true);
     setNotice(null);
     const r = await updateApp(id, patch).catch(() => null);
@@ -359,7 +373,6 @@ function AppDetail({
     setSaving(false);
     if (r?.ok && r.app) {
       setApp(r.app);
-      setRenaming(false);
       announceAppsChanged();
     } else setNotice({ tone: "error", text: "Changes were not saved. Try again." });
   };
@@ -375,13 +388,14 @@ function AppDetail({
     } else setNotice({ tone: "error", text: "Could not make a copy. Try again." });
   };
 
+  // The chat that built the app goes on with the model it has. The one chosen on this page
+  // answers the app's questions, and may be far too small to write code.
+  const ask = (display: string, request: string) =>
+    onBuild(request, { builderSession: app.builder_session || undefined, display });
   const improve = () => {
     const text = noteText.trim();
     if (!text) return;
-    onBuild(
-      `Change the app ${app.title} (id ${app.id}): ${text}\n\nHere is its current index.html — make exactly that change, keep the rest, and save it with update_app:\n\n\`\`\`html\n${html}\n\`\`\``,
-      { builderSession: app.builder_session || undefined, model: app.model || undefined },
-    );
+    ask(`Change ${app.title}: ${text}`, changeRequest(app, html, text));
     setNote(false);
     setNoteText("");
   };
@@ -392,44 +406,14 @@ function AppDetail({
         <button className="artifact-icon-btn" onClick={onBack} aria-label="Back to apps" title="Back">
           <Icon name="arrowLeft" size={16} />
         </button>
-        <span className="app-icon" aria-hidden>
-          <Icon name={chosenIcon(app.icon, "diamond")} size={20} />
-        </span>
+        <IconPicker kind="app" value={chosenIcon(app.icon, "diamond")} className="app-icon-btn"
+          onPick={(icon) => void change({ icon })} />
         <div className="app-head-text">
-          {renaming ? (
-            <input
-              className="tmpl-input app-title-input"
-              autoFocus
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              aria-label="App name"
-              maxLength={80}
-              disabled={saving}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setRenaming(false);
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
-              }}
-              onBlur={() => {
-                if (!title.trim() || title.trim() === app.title) setRenaming(false);
-                else void change({ title: title.trim() });
-              }}
-            />
-          ) : (
-            <button
-              className="app-title"
-              title="Rename"
-              data-testid="app-title" disabled={busy}
-              onClick={() => {
-                setTitle(app.title);
-                setRenaming(true);
-              }}
-            >
-              {app.title}
-            </button>
-          )}
-          <div className="app-desc" title={app.description}>
-            {app.description || "No description yet — Improve can add one."}
-          </div>
+          <EditableText value={app.title} label={t("App name")} className="app-title" testId="app-title" maxLength={80}
+            onSave={(title) => title && void change({ title })} />
+          <EditableText value={app.description} empty={t("Add a description")} label={t("Description")}
+            className="app-desc" testId="app-desc" maxLength={300}
+            onSave={(description) => void change({ description })} />
         </div>
         <label className="app-model-field" title="Which model answers this app's questions">
           <span>{t("Model")}</span>
@@ -440,10 +424,10 @@ function AppDetail({
             disabled={busy}
             onChange={(e) => void change({ model: e.target.value })}
           >
-            <option value="">Default{defaultModel ? `, ${shortLabel(labels, defaultModel)}` : ""}</option>
+            <option value="">Default{defaultModel ? `, ${modelName(defaultModel)}` : ""}</option>
             {models.map((m) => (
               <option value={m} key={m}>
-                {shortLabel(labels, m)}
+                {modelName(m)}
               </option>
             ))}
           </select>
@@ -540,7 +524,9 @@ function AppDetail({
             <button
               key={s}
               type="button"
-              className="app-chip"
+              // Some apps only take note of a chip and wait for text: say here that it was taken.
+              className={"app-chip" + (suggestion?.text === s ? " active" : "")}
+              aria-pressed={suggestion?.text === s}
               data-testid="app-chip"
               onClick={() => setSuggestion({ text: s, nonce: Date.now() })}
             >
@@ -556,6 +542,7 @@ function AppDetail({
           html={html}
           suggestion={suggestion}
           onAsk={(e) => setAsks((cur) => [...cur.slice(-49), e])}
+          onFix={ask}
         />
       </div>
       <AskLog entries={asks} />

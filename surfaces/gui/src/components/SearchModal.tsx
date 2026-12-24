@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Persona } from "../api";
+import { searchSessions, type Persona } from "../api";
+import { useT } from "../i18n";
 import type { SessionInfo } from "../types";
 import { isProjectScoped, shortPersonaName } from "../personaScope";
 import { Icon } from "./Icon";
@@ -8,10 +9,23 @@ import { baseName } from "../paths";
 
 // Command-palette search (Codex-style): clicking Search opens this overlay over the whole app
 // rather than filtering the sidebar in place (which made the grouped list collapse). It searches
-// ALL sessions, split into Pinned + Recent, filters as you type, and supports ↑/↓ + Enter + ⌘1–9.
+// ALL sessions, by title as you type and inside the messages once typing pauses, and supports
+// ↑/↓ + Enter + ⌘1–9.
 
 const byRecent = (a: SessionInfo, b: SessionInfo) =>
   (b.updated_at || "").localeCompare(a.updated_at || "");
+
+const LETTERS = /[.*+?^${}()|[\]\\]/g;
+
+/** The passage a search matched, with the words that were typed in bold. */
+function Passage({ text, words }: { text: string; words: string[] }) {
+  const parts = text.split(new RegExp(`(${words.map((w) => w.replace(LETTERS, "\\$&")).join("|")})`, "gi"));
+  return (
+    <span className="block truncate text-[12px] text-faint" data-testid="search-passage" data-no-translate>
+      {parts.map((part, i) => (i % 2 ? <strong className="text-ink font-medium" key={i}>{part}</strong> : part))}
+    </span>
+  );
+}
 
 export function SearchModal({
   sessions,
@@ -24,8 +38,11 @@ export function SearchModal({
   onSelect: (id: string, workspace: string, agent: string) => void;
   onClose: () => void;
 }) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const [passages, setPassages] = useState<Record<string, string>>({});
+  const [looking, setLooking] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -40,16 +57,37 @@ export function SearchModal({
       : shortPersonaName(personaOf(s.agent)?.name, s.agent);
 
   const q = query.trim().toLowerCase();
-  const real = sessions.filter((s) => !s.session_id.startsWith("__") && !s.archived);
+  useEffect(() => {
+    setPassages({});
+    setLooking(q.length > 1);
+    if (q.length < 2) return;
+    let on = true;
+    const wait = setTimeout(() => {
+      searchSessions(q)
+        .then((hits) => on && setPassages(Object.fromEntries(hits.map((h) => [h.session_id, h.snippet]))))
+        .catch(() => {})
+        .finally(() => on && setLooking(false));
+    }, 200);
+    return () => {
+      on = false;
+      clearTimeout(wait);
+    };
+  }, [q]);
+
+  const real = sessions.filter((s) => !s.session_id.startsWith("__"));
   const match = (s: SessionInfo) =>
     !q ||
     (s.title || s.session_id).toLowerCase().includes(q) ||
     tagFor(s).toLowerCase().includes(q);
 
-  const filtered = real.filter(match);
-  const pinned = filtered.filter((s) => s.pinned).sort(byRecent);
-  const recent = filtered.filter((s) => !s.pinned).sort(byRecent);
-  const ordered = [...pinned, ...recent]; // flat order drives keyboard nav + ⌘N
+  const live = real.filter((s) => !s.archived);
+  const groups = [
+    { name: "Pinned chats", rows: live.filter((s) => s.pinned && match(s)) },
+    { name: "Recent chats", rows: live.filter((s) => !s.pinned && match(s)) },
+    { name: "Found in messages", rows: live.filter((s) => !match(s) && passages[s.session_id]) },
+    { name: "Archived chats", rows: real.filter((s) => q && s.archived && (match(s) || passages[s.session_id])) },
+  ].map((g) => ({ ...g, rows: g.rows.sort(byRecent) }));
+  const ordered = groups.flatMap((g) => g.rows); // flat order drives keyboard nav + ⌘N
 
   // Reset the highlight whenever the result set changes.
   useEffect(() => {
@@ -97,8 +135,9 @@ export function SearchModal({
         onMouseEnter={() => setActive(idx)}
         onClick={() => choose(s)}
       >
-        <span className="min-w-0 flex-1 truncate text-[13.5px] text-ink">
-          {s.title || s.session_id}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13.5px] text-ink" data-no-translate>{s.title || s.session_id}</span>
+          {passages[s.session_id] && <Passage text={passages[s.session_id]} words={q.split(/\s+/)} />}
         </span>
         <span className="text-[12px] text-faint shrink-0">{tagFor(s)}</span>
         {idx < 9 && (
@@ -133,27 +172,16 @@ export function SearchModal({
           </kbd>
         </div>
         <div className="max-h-[52vh] overflow-y-auto hairline-scroll py-2">
-          {ordered.length === 0 ? (
-            <div className="px-4 py-8 text-center text-[13px] text-faint">No chats found.</div>
-          ) : (
-            <>
-              {pinned.length > 0 && (
-                <div className="px-2">
-                  <div className="px-2 py-1 text-[11px] text-faint font-semibold">
-                    Pinned chats
-                  </div>
-                  {pinned.map((s, i) => row(s, i))}
-                </div>
-              )}
-              {recent.length > 0 && (
-                <div className="px-2 mt-1">
-                  <div className="px-2 py-1 text-[11px] text-faint font-semibold">
-                    Recent chats
-                  </div>
-                  {recent.map((s, i) => row(s, pinned.length + i))}
-                </div>
-              )}
-            </>
+          {groups.map((g) => g.rows.length > 0 && (
+            <div className="px-2 mt-1 first:mt-0" key={g.name}>
+              <div className="px-2 py-1 text-[11px] text-faint font-semibold">{t(g.name)}</div>
+              {g.rows.map((s) => row(s, ordered.indexOf(s)))}
+            </div>
+          ))}
+          {(looking || ordered.length === 0) && (
+            <div className={"px-4 text-center text-[13px] text-faint " + (ordered.length ? "py-2" : "py-8")} role="status">
+              {t(looking ? "Looking inside your chats…" : "No chats found.")}
+            </div>
           )}
         </div>
       </div>

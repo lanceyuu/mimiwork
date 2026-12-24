@@ -29,6 +29,20 @@ def validate_html(html: str) -> Optional[str]:
     return None
 
 
+def edited(html: str, edits: list[Any]) -> str:
+    """The file with every {find, replace} made. A piece has to be there exactly once: a change
+    must never land in a place nobody meant."""
+    for e in edits:
+        find = str(e.get("find") or "") if isinstance(e, dict) else ""
+        n = html.count(find) if find else 0
+        if n != 1:
+            raise ValueError(
+                f"{find[:80]!r} is in the file {n} times. Copy a piece that is there exactly once, "
+                "or send the whole file as html. Nothing was changed.")
+        html = html.replace(find, str(e.get("replace") or ""))
+    return html
+
+
 @dataclass
 class App:
     id: str

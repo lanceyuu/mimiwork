@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -1090,6 +1092,46 @@ def test_ws_set_mode_auto_skips_approval(tmp_path):
         types = _drain(ws)  # no approval handler — would hang if it asked
         assert "permission_required" not in types
     assert (proj / "a.py").read_text() == "x"
+
+
+def test_the_inbox_lists_what_was_asked_in_an_open_chat_too(tmp_path):
+    """The sidebar counted it and the Inbox did not show it, so "1 item needs you" led to an empty page."""
+    client = _client(tmp_path, [_text("ok"), _text("Title")])
+    mgr = client.app.state.manager
+    with client.websocket_connect("/ws/session/open-chat") as ws:
+        ws.receive_json()
+        ws.send_json({"type": "user_message", "text": "hi"})
+        _drain(ws)
+    mgr.inbox.add_approval("open-chat", "Run a command?", visibility="inline")
+    listed = client.get("/v1/inbox", params={"state": "pending"}).json()["items"]
+    assert [item["title"] for item in listed] == ["Run a command?"]
+
+
+def test_a_window_that_opens_a_running_chat_gets_what_is_written_so_far(tmp_path):
+    client = _client(tmp_path, [])
+    mgr = client.app.state.manager
+
+    def say(kind, **data):
+        asyncio.run(mgr.broadcast_session("busy", {"type": kind, "data": data}))
+
+    def opened():
+        with client.websocket_connect("/ws/session/busy") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            ws.send_json({"type": "ping"})
+            return ws.receive_json()["data"].get("reply")
+
+    assert mgr.try_mark_running("busy")
+    say("turn_start", input="hi")
+    assert opened() is None
+    say("assistant_delta", text="First step.")
+    say("assistant_message", text="First step.")  # finished, so it comes with the history
+    say("reasoning_delta", text="Let me ")
+    say("reasoning_delta", text="think.")
+    say("assistant_delta", text="Remote work ")
+    say("assistant_delta", text="changes trust")
+    assert opened() == {"text": "Remote work changes trust", "reasoning": "Let me think."}
+    mgr.mark_idle("busy")
+    assert opened() is None
 
 
 def test_ws_set_mode_is_remembered_without_waiting_for_a_turn(tmp_path):

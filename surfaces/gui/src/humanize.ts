@@ -4,7 +4,7 @@
 // model-written intent and is preferred when present. Fallback: "Used <tool> — <short args>".
 
 import { shortArgs } from "./components/ApprovalCard";
-import { tr } from "./i18n";
+import { getLang, tr } from "./i18n";
 
 // Keep page content, text being typed and screen capture identifiers out of
 // the transcript summary. Approval cards show the proposed input separately.
@@ -75,10 +75,68 @@ export const AGENT_NAMES: Record<string, string> = {
 };
 const agentName = (a: any) => AGENT_NAMES[String(a?.agent ?? "")] || String(a?.agent ?? "a coding agent");
 
+// Steps that need no more than a verb and the file or name they worked on: [text, argument].
+// Without an entry here a step reads "Used write_document", which is the app talking to itself.
+const DONE: Record<string, [string, string?]> = {
+  read_document: ["Read", "path"], read_pdf: ["Read", "path"], read_presentation: ["Read", "path"],
+  read_workbook: ["Read", "path"], read_file_lines: ["Read", "path"], read_image_info: ["Looked at", "path"],
+  write_document: ["Wrote", "path"], write_presentation: ["Wrote", "path"], write_workbook: ["Wrote", "path"],
+  edit_document: ["Edited", "path"], revise_document: ["Revised", "path"],
+  annotate_image: ["Edited a picture", "output"], edit_image: ["Edited a picture", "output"],
+  combine_images: ["Combined pictures", "output"], save_slide_photo: ["Saved a photo", "output"],
+  save_pdf_pages: ["Saved pages as pictures", "output"], search_slide_photos: ["Looked for a photo", "query"],
+  inspect_data: ["Looked through the data in", "path"], run_python: ["Ran Python code"], run_r: ["Ran an R script", "script"],
+  reset_python: ["Restarted Python"], list_files: ["Looked in the folder", "path"],
+  list_directory: ["Looked in the folder", "path"], kb_search: ["Searched the research library", "query"],
+  remember: ["Saved a memory"], memory_read: ["Read a memory"], memory_update: ["Updated a memory"],
+  memory_forget: ["Removed a memory"], mimiwork_help: ["Checked the MimiWork help"],
+  save_skill: ["Added a skill", "name"], run_command: ["Ran a saved command", "name"],
+  list_commands: ["Looked at your saved commands"],
+  create_scheduled_task: ["Created an automation", "title"], update_scheduled_task: ["Changed an automation", "title"],
+  delete_scheduled_task: ["Deleted an automation"], list_scheduled_tasks: ["Looked at your automations"],
+  sleep_for: ["Set a time to continue"], sleep_until: ["Set a time to continue"],
+  wake_on: ["Set a time to continue"], wake_on_event: ["Set a time to continue"],
+  run_agent_system: ["Ran your agents", "system"], create_agent_system: ["Designed a team of agents", "title"],
+  update_agent_system: ["Changed a team of agents", "title"], list_agent_systems: ["Looked at your agents"],
+  create_app: ["Built an app", "title"], update_app: ["Changed an app", "title"], list_apps: ["Looked at your apps"],
+  qualitati_projects: ["Looked at your QualiTaTi projects"], qualitati_mimi: ["Asked Mimi on QualiTaTi"],
+  qualitati_proofread: ["Proofread on QualiTaTi", "path"], qualitati_annotate: ["Annotated on QualiTaTi", "path"],
+  save_script_key: ["Kept a key for your scripts", "name"],
+};
+
+// The same for what a step asks to do: "Use write document" names the tool, not the action.
+const ASKS: Record<string, [string, string?]> = {
+  write_document: ["Write", "path"], write_presentation: ["Write", "path"], write_workbook: ["Write", "path"],
+  edit_document: ["Edit", "path"], revise_document: ["Suggest changes in", "path"],
+  annotate_image: ["Edit a picture", "output"], edit_image: ["Edit a picture", "output"],
+  combine_images: ["Combine pictures", "output"], save_slide_photo: ["Save a photo", "output"],
+  save_pdf_pages: ["Save pages as pictures", "output"], run_python: ["Run Python code"], run_r: ["Run an R script", "script"],
+  save_script_key: ["Keep a key for your scripts", "name"],
+  update_scheduled_task: ["Change an automation", "title"], delete_scheduled_task: ["Delete an automation"],
+  qualitati_proofread: ["Proofread on QualiTaTi", "path"], qualitati_annotate: ["Annotate on QualiTaTi", "path"],
+};
+
+/** `text`, then what it was done to. An id ("sys-3f2a91bc") says nothing to the person. */
+function withName(text: string, raw: unknown): HumanLine {
+  const full = typeof raw === "string" ? raw.trim() : "";
+  if (!full || /^(sys|app)-[0-9a-f]+$/.test(full)) return { pre: tr(text) };
+  // "Read notes.md", but "Built an app: Expense tracker".
+  const verb = !text.includes(" ") || /( at| in)$/.test(text);
+  return { pre: tr(text) + (verb ? " " : ": "), obj: trunc(baseName(full), 60) };
+}
+
+/** A tool's own name as words: "mcp__canva__list-folder-items" is "canva: list folder items". */
+const plainName = (name: string) =>
+  name.replace(/^mcp__/, "").replace(/__/g, ": ").replace(/[_-]+/g, " ").trim();
+
 export function humanizeTool(name: string, args: any): HumanLine {
   const a = args && typeof args === "object" ? args : {};
   const control = controlAction(name, a) ?? officeAction(name, a);
   if (control) return control;
+  if (Object.prototype.hasOwnProperty.call(DONE, name)) {
+    const [text, arg] = DONE[name];
+    return withName(text, arg && (a[arg] ?? a.system?.[arg]));
+  }
   switch (name) {
     case "run_shell": {
       const cmd = trunc(String(a.command ?? ""), 60);
@@ -169,7 +227,7 @@ export function humanizeTool(name: string, args: any): HumanLine {
       return { pre: "Asked for folder access — ", obj: String(a.path ?? "") };
     default: {
       const rest = trunc(shortArgs(a), 80);
-      return { pre: `Used ${name}`, ...(rest ? { post: ` — ${rest}` } : {}) };
+      return { pre: `Used ${plainName(name)}`, ...(rest ? { post: ` — ${rest}` } : {}) };
     }
   }
 }
@@ -180,6 +238,10 @@ export function humanizeApprovalTitle(name: string, args: any): HumanLine {
   const a = args && typeof args === "object" ? args : {};
   const control = controlAction(name, a) ?? officeAction(name, a);
   if (control) return control;
+  if (Object.prototype.hasOwnProperty.call(ASKS, name)) {
+    const [text, arg] = ASKS[name];
+    return withName(text, arg && a[arg]);
+  }
   switch (name) {
     case "write_file":
       return { pre: "Write ", obj: baseName(String(a.path ?? "a file")) };
@@ -217,35 +279,34 @@ export function humanizeApprovalTitle(name: string, args: any): HumanLine {
       return a.name
         ? { pre: "Add skill ", obj: String(a.name), post: " to your skills" }
         : { pre: "Add a skill to your skills" };
+    case "run_agent_system":
+      return withName("Run your agents", a.system);
     default:
-      return { pre: `Use ${name}` };
+      return { pre: `Use ${plainName(name)}` };
   }
 }
 
 // Approvals with no executed tool call (typically declined): the ask, phrased as intent.
 export function humanizeAsk(name: string, args: any): HumanLine {
   const a = args && typeof args === "object" ? args : {};
-  switch (name) {
-    case "run_shell":
-      return { pre: "Wanted to run ", obj: trunc(String(a.command ?? ""), 60) };
-    case "write_file":
-      return { pre: "Wanted to write ", obj: baseName(String(a.path ?? "a file")) };
-    case "delete_file":
-      return { pre: "Wanted to move to the Trash ", obj: baseName(String(a.path ?? "a file")) };
-    case "replace_in_file":
-    case "apply_patch":
-    case "apply_unified_diff":
-      return { pre: "Wanted to edit ", obj: a.path ? baseName(String(a.path)) : "files" };
-    case "send_message": {
-      const { platform, tail } = messageTarget(String(a.target ?? ""));
-      if (!tail) return { pre: "Wanted to send a message" };
-      return { pre: `Wanted to message `, obj: tail, post: ` on ${platform}` };
-    }
-    case "start_agent":
-      return { pre: "Wanted to start ", obj: agentName(a) };
-    default:
-      return { pre: `Wanted to use ${name}` };
-  }
+  const translated = getLang() === "en" ? undefined : controlAction(name, a) ?? officeAction(name, a);
+  if (translated) return translated;
+  if (name === "run_shell") return { pre: "Wanted to run ", obj: trunc(String(a.command ?? ""), 60) };
+  const { platform, tail } = messageTarget(String(a.target ?? ""));
+  if (name === "send_message" && tail) return { pre: "Wanted to message ", obj: tail, post: ` on ${platform}` };
+  const title = humanizeApprovalTitle(name, a);
+  return { ...title, pre: "Wanted to " + title.pre.charAt(0).toLowerCase() + title.pre.slice(1) };
+}
+
+const DOING: Record<string, string> = {
+  Ran: "Running", Kept: "Keeping", Read: "Reading", Wrote: "Writing", Set: "Setting", Built: "Building", Drew: "Drawing", Sent: "Sending",
+  Wanted: "Wants",
+};
+/** A step that has not ended yet. "Ran ls" over a command that still waits for a yes reads as
+ *  if it ran without one. */
+export function humanizeRunning(name: string, args: any, asking: boolean): HumanLine {
+  const line = (asking ? humanizeAsk : humanizeTool)(name, args);
+  return { ...line, pre: line.pre.replace(/^\w+/, (word) => DOING[word] ?? word.replace(/ed$/, "ing")) };
 }
 
 // "Working for 1m 24s" / "Worked for 12s" — the elapsed clock on a turn (and the
@@ -261,12 +322,21 @@ export function formatElapsed(ms: number): string {
 // One line for a run of tool calls between two pieces of narration — "Read 3 files, ran a
 // command, searched the web" — the collapsed shape of activity in the turn view. Categories
 // keep first-seen order; counts appear only where they mean something.
+const READ: [string, string] = ["read a file", "read {n} files"];
+const EDITED: [string, string] = ["edited a file", "edited {n} files"];
 const STEP_KINDS: Record<string, [string, string] | [string]> = {
-  read_file: ["read a file", "read {n} files"],
-  write_file: ["edited a file", "edited {n} files"],
-  replace_in_file: ["edited a file", "edited {n} files"],
-  apply_patch: ["edited a file", "edited {n} files"],
-  apply_unified_diff: ["edited a file", "edited {n} files"],
+  read_file: READ, read_file_lines: READ, read_document: READ, read_pdf: READ, read_presentation: READ, read_workbook: READ,
+  write_document: EDITED, write_presentation: EDITED, write_workbook: EDITED,
+  edit_document: EDITED, edit_presentation: EDITED, edit_workbook: EDITED, revise_document: EDITED,
+  run_python: ["ran some code"], run_r: ["ran some code"],
+  list_files: ["looked in a folder"], list_directory: ["looked in a folder"],
+  kb_search: ["searched the research library"],
+  run_agent_system: ["ran your agents"], create_agent_system: ["designed a team"], update_agent_system: ["changed a team"],
+  create_app: ["built an app"], update_app: ["changed an app"],
+  write_file: EDITED,
+  replace_in_file: EDITED,
+  apply_patch: EDITED,
+  apply_unified_diff: EDITED,
   run_shell: ["ran a command", "ran {n} commands"],
   shell_task_output: ["ran a command", "ran {n} commands"],
   shell_task_kill: ["ran a command", "ran {n} commands"],

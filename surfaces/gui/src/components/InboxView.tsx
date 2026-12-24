@@ -146,7 +146,7 @@ export function InboxView({
         <div className="max-w-4xl mx-auto px-7 py-6">
           <PanelHead
             title="Inbox"
-            sub="Approvals, questions, and notifications from your coworkers — including sessions running unattended."
+            sub="What waits for your answer, also from work that runs on its own."
           />
 
           <div className="flex gap-5 border-b border-line mb-4">
@@ -199,8 +199,7 @@ export function InboxView({
                   <span>Delivered here only. </span>
                 ) : (
                   <span>
-                    Delivered here only. Connect Slack (Connectors page) to also get these in a
-                    channel — more platforms later.{" "}
+                    Delivered here only. Connect Slack to get them in a channel too.{" "}
                   </span>
                 )}
                 <button

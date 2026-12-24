@@ -3,11 +3,23 @@ import { useEffect, useRef, useState } from "react";
 import type { MailDraft, MailDraftFields, MailQuestion } from "../../api";
 import { useT } from "../../i18n";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { Icon } from "../Icon";
 import { ReportProblem } from "../ReportProblem";
+import { MailAddressField } from "./MailAddressField";
 import { MailAudienceSelect, MailFollowUp } from "./MailWriting";
 import { useMailbox } from "./mailbox";
-import { senderName } from "./MailList";
-import { useMailDraft, type MailBusy, type OnSent } from "./mailWork";
+import { fileSize, senderName } from "./MailList";
+import { isUntouched, useMailDraft, type MailBusy, type OnSent } from "./mailWork";
+
+// Words that promise a file, in the languages of the app, to catch one that was forgotten.
+const PROMISES_FILE =
+  /\b(?:attached|attachment|enclosed|vedlagt|vedlegg|adjunt[oa]s?|anbei|anhang|anexos?)\b|angehängt|ci-jointe?|pi[èe]ces? jointe|附件|添付|مرفق/i;
+// What Mimi leaves for the user to fill in ("[confirm the date]"). A reply cannot be sent
+// with one in it.
+const GAP =
+  /\[(?:(?:confirm|choose|provide|decide|insert|specify|enter|add|fill in|your|Mimi:|TBD|TODO)\b[^\]\n]{0,180}|(?:date|time|name|amount|deadline|link|location))\]/i;
+// Other words in brackets, "[number of people]" say, may be meant: they are pointed out.
+const BRACKETS = /\[[^\]\n\d][^\]\n]{3,180}\](?!\()/;
 
 /** Why the last thing asked of a draft did not happen. */
 export function MailDraftError({ error, report }: { error: string; report: boolean }) {
@@ -37,6 +49,10 @@ export function MailComposer({
   onDismiss,
   older = false,
   onRestore,
+  focus = false,
+  attaching = false,
+  onAttach,
+  onDetach,
 }: {
   draft: MailDraft;
   suggestedFile?: MailSources["file"];
@@ -46,7 +62,7 @@ export function MailComposer({
   onEdit: (fields: MailDraftFields) => void;
   onSend: () => void;
   onDiscard: () => void;
-  /** Have Mimi write the reply again, with one line on how. A reply only. */
+  /** Have Mimi write the message, or write it again, with a line on what or how. */
   onRewrite?: (guidance: string) => void;
   question?: MailQuestion;
   onAnswer?: (choice: string) => void;
@@ -55,6 +71,12 @@ export function MailComposer({
   older?: boolean;
   /** Put back what was in the editor before Mimi wrote over it; absent when there is nothing to put back. */
   onRestore?: () => void;
+  /** The user just asked for this editor, so the cursor goes where they will type first. */
+  focus?: boolean;
+  /** Files are on their way to the draft. */
+  attaching?: boolean;
+  onAttach?: (files: File[]) => void;
+  onDetach?: (id: string) => void;
 }) {
   const t = useT();
   const { account } = useMailbox();
@@ -62,26 +84,44 @@ export function MailComposer({
   const [asking, setAsking] = useState(false);
   const [review, setReview] = useState<MailDraft | null>(null);
   const box = useRef<HTMLElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [over, setOver] = useState(false);
   // It opens beneath the conversation, which can be below the bottom of the window.
   useEffect(() => box.current?.scrollIntoView?.({ block: "nearest" }), []);
   const reviewing = review === draft;
   const locked = busy !== "" || reviewing;
-  const unfinished = draft.reply && /\[(?:(?:confirm|choose|provide|decide|insert|specify|enter|add|fill in|your|Mimi:|TBD|TODO)\b[^\]\n]{0,180}|(?:date|time|name|amount|deadline|link|location))\]/i.test(draft.body);
-  const field = (name: "to" | "cc" | "subject", label: string) => (
-    <label className="mail-field">
-      <span>{label}</span>
-      <input
-        className="tmpl-input"
-        data-testid={`mail-draft-${name}`}
-        disabled={locked}
-        value={draft[name]}
-        onChange={(event) => onEdit({ [name]: event.target.value })}
-      />
-    </label>
+  const gap = GAP.test(draft.body);
+  const gaps = gap || BRACKETS.test(draft.body);
+  // A new message may hold brackets on purpose, so nothing in it blocks sending.
+  const unfinished = draft.reply && gap;
+  const files = draft.files ?? [];
+  const blank = !draft.body.trim();
+  const canSend = !locked && !attaching && !question && !unfinished && !!draft.to.trim();
+  const take = (list: FileList) => !locked && !attaching && onAttach?.(Array.from(list));
+  const address = (name: "to" | "cc", label: string, first = false) => (
+    <MailAddressField label={label} testId={`mail-draft-${name}`} disabled={locked} value={draft[name]}
+      autoFocus={first} onChange={(value) => onEdit({ [name]: value })} />
   );
 
   return (
-    <section ref={box} className="mail-composer" data-testid="mail-composer" aria-label={draft.reply ? t("Reply") : t("New message")}>
+    <section
+      ref={box}
+      className={"mail-composer" + (over ? " drop" : "")}
+      data-testid="mail-composer"
+      aria-label={draft.reply ? t("Reply") : t("New message")}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && canSend) {
+          event.preventDefault();
+          setReview(draft);
+        }
+      }}
+      onDragOver={(event) => onAttach && event.dataTransfer.types.includes("Files") && setOver(true)}
+      onDragLeave={() => setOver(false)}
+      onDrop={(event) => {
+        setOver(false);
+        take(event.dataTransfer.files);
+      }}
+    >
       {draft.interrupted && (
         <div className="mail-error" role="alert" data-testid="mail-draft-interrupted">
           {t("A send was interrupted. Check Sent before sending again.")}
@@ -98,9 +138,18 @@ export function MailComposer({
         </div>
       )}
       {account && <div className="mail-field"><span>{t("From")}</span><bdi data-no-translate>{account}</bdi></div>}
-      {field("to", t("To"))}
-      {field("cc", t("Cc"))}
-      {field("subject", t("Subject"))}
+      {address("to", t("To"), focus && !draft.to)}
+      {address("cc", t("Cc"))}
+      <label className="mail-field">
+        <span>{t("Subject")}</span>
+        <input
+          className="tmpl-input"
+          data-testid="mail-draft-subject"
+          disabled={locked}
+          value={draft.subject}
+          onChange={(event) => onEdit({ subject: event.target.value })}
+        />
+      </label>
       {draft.drive_file ? <div className="mail-side-hint">
         <span data-no-translate>{t("Attached from Drive")}, {draft.drive_file.name}, {draft.drive_file.account}</span>
         <button className="btn sm ml-2" disabled={locked} onClick={() => onEdit({drive_file: null})}>{t("Remove")}</button>
@@ -109,8 +158,8 @@ export function MailComposer({
       {question && onAnswer && onDismiss && (
         <MailFollowUp key={question.id} question={question} busy={locked} onAnswer={onAnswer} onDismiss={onDismiss} />
       )}
-      {unfinished && !question && (
-        <p className="mail-side-hint" role="status">{t("Replace the missing details in brackets or ask Mimi to rewrite this reply.")}</p>
+      {gaps && !question && (
+        <p className="mail-side-hint" role="status" data-testid="mail-gaps">{t("Fill in the details in brackets before you send.")}</p>
       )}
       <textarea
         className="tmpl-input mail-draft-body"
@@ -118,17 +167,57 @@ export function MailComposer({
         rows={10}
         disabled={locked}
         aria-label={t("Message")}
+        autoFocus={focus && !!draft.to}
         value={draft.body}
         onChange={(event) => onEdit({ body: event.target.value })}
+        onPaste={(event) => {
+          // A screenshot has no text. Words copied from a document can bring a picture of
+          // themselves along, and there the words are what was meant.
+          if (!event.clipboardData.files.length || event.clipboardData.getData("text/plain")) return;
+          event.preventDefault();
+          take(event.clipboardData.files);
+        }}
       />
+      {files.length > 0 && (
+        <ul className="mail-attachments" data-testid="mail-draft-files">
+          {files.map((file) => (
+            <li key={file.id}>
+              <Icon name="file" size={13} />
+              <span className="mail-attachment-name" data-no-translate>{file.name}</span>
+              <span className="mail-attachment-size">{fileSize(file.size)}</span>
+              <button className="mail-inline-link" disabled={locked || attaching} aria-label={`${t("Remove")}: ${file.name}`}
+                onClick={() => onDetach?.(file.id)}>{t("Remove")}</button>
+            </li>
+          ))}
+        </ul>
+      )}
       {draft.reply && (
         <p className="mail-side-hint">{t("The original message will be quoted beneath your reply.")}</p>
       )}
+      {draft.forward && (
+        <details className="mail-passed-on" data-testid="mail-passed-on">
+          <summary>{t("The message you are forwarding goes beneath your text, as plain text.")}</summary>
+          <div className="mail-review-text" data-no-translate>{draft.quote}</div>
+        </details>
+      )}
       <div className="mail-composer-actions">
-        <button className="btn-primary" data-testid="mail-send" disabled={locked || !!question || unfinished || !draft.to.trim()} onClick={() => setReview(draft)}>
+        <button className="btn-primary" data-testid="mail-send" disabled={!canSend} onClick={() => setReview(draft)}>
           {busy === "sending" ? t("Sending…") : t("Review and send")}
         </button>
-        <button className="btn sm" data-testid="mail-discard" disabled={locked} onClick={() => setAsking(true)}>
+        {onAttach && (
+          <>
+            <button className="btn sm" data-testid="mail-attach" disabled={locked || attaching} onClick={() => picker.current?.click()}>
+              {attaching ? t("Attaching…") : t("Attach files")}
+            </button>
+            <input ref={picker} type="file" multiple hidden data-testid="mail-attach-input" onChange={(event) => {
+              if (event.target.files) take(event.target.files);
+              // The same file can be chosen again after it was removed.
+              event.target.value = "";
+            }} />
+          </>
+        )}
+        <button className="btn sm" data-testid="mail-discard" disabled={locked}
+          onClick={() => (isUntouched(draft) ? onDiscard() : setAsking(true))}>
           {t("Discard")}
         </button>
         <span role="status" className="text-[12px] text-muted" data-testid="mail-save-state">
@@ -148,14 +237,15 @@ export function MailComposer({
               className="tmpl-input"
               data-testid="mail-rewrite-guidance"
               disabled={locked}
-              maxLength={200}
-              placeholder={t("How should it change? Shorter, warmer…")}
-              aria-label={t("How should it change? Shorter, warmer…")}
+              maxLength={1000}
+              placeholder={t(blank ? "Tell Mimi what it should say" : "How should it change? Shorter, warmer…")}
+              aria-label={t(blank ? "Tell Mimi what it should say" : "How should it change? Shorter, warmer…")}
               value={guidance}
               onChange={(event) => setGuidance(event.target.value)}
             />
-            <button className="btn sm" data-testid="mail-rewrite" disabled={locked}>
-              {busy === "writing" ? t("Writing the reply…") : t("Rewrite")}
+            {/* A reply can be started from the email alone. A new message needs a word on what it is for. */}
+            <button className="btn sm" data-testid="mail-rewrite" disabled={locked || (blank && !draft.reply && !guidance.trim())}>
+              {busy === "writing" ? t("Writing…") : t(blank ? "Write it for me" : "Rewrite")}
             </button>
           </form>
         )}
@@ -182,14 +272,34 @@ export function MailComposer({
               {draft.cc.trim() && <><dt>{t("Cc")}</dt><dd data-no-translate>{draft.cc}</dd></>}
               <dt>{t("Subject")}</dt><dd data-no-translate>{draft.subject.trim() || t("No subject")}</dd>
             </dl>
-            {draft.drive_file ? <p data-no-translate>Attachment, {draft.drive_file.name} from {draft.drive_file.account},
-              {" "}{new Date(draft.drive_file.modified).toLocaleString()}</p> :
-              <p className={/\b(?:attached|attachment|enclosed)\b/i.test(draft.body) ? "mail-error" : "text-muted"}>
-                {t("No attachments")}{/\b(?:attached|attachment|enclosed)\b/i.test(draft.body) && ". Your draft mentions a file. Check before sending."}
-              </p>}
+            {files.length || draft.drive_file ? (
+              <ul className="mail-attachments" data-testid="mail-review-files">
+                {files.map((file) => (
+                  <li key={file.id}>
+                    <Icon name="file" size={13} />
+                    <span className="mail-attachment-name" data-no-translate>{file.name}</span>
+                    <span className="mail-attachment-size">{fileSize(file.size)}</span>
+                  </li>
+                ))}
+                {draft.drive_file && (
+                  <li>
+                    <Icon name="file" size={13} />
+                    <span className="mail-attachment-name" data-no-translate>{draft.drive_file.name}</span>
+                    <span className="mail-attachment-size" data-no-translate>
+                      Google Drive, {draft.drive_file.account}, {new Date(draft.drive_file.modified).toLocaleString()}
+                    </span>
+                  </li>
+                )}
+              </ul>
+            ) : PROMISES_FILE.test(draft.body) ? (
+              <p className="mail-error">{t("Your message mentions a file, and none is attached.")}</p>
+            ) : (
+              <p className="text-muted">{t("No attachments")}</p>
+            )}
+            {gaps && <p className="mail-error">{t("Fill in the details in brackets before you send.")}</p>}
             <div className="mail-review-text" data-no-translate>{draft.body.trim() ? draft.body : t("Empty message")}</div>
             {draft.quote && <details>
-              <summary>{t("Original message")}</summary>
+              <summary>{t(draft.forward ? "Forwarded message" : "Original message")}</summary>
               <div className="mail-review-text text-muted" data-no-translate>{draft.quote}</div>
             </details>}
           </div>
@@ -234,8 +344,6 @@ export function MailDraftPane({
   return (
     <div className="mail-reader" data-testid="mail-draft-pane">
       <MailDraftError error={work.error} report={work.modelFailed} />
-      {work.draft && <MailSourcesPanel attachmentOnly={!work.draft.reply} value={work.sources}
-        onChange={work.setSources} disabled={work.busy !== ""} />}
       {work.draft?.reply && <MailAudienceSelect value={work.audience} onChange={work.setAudience} disabled={work.busy !== ""} />}
       {work.draft ? (
         <MailComposer
@@ -250,15 +358,21 @@ export function MailDraftPane({
           saving={work.saving}
           onRetry={work.retrySave}
           onEdit={work.edit}
+          attaching={work.attaching}
+          onAttach={(files) => void work.attach(files)}
+          onDetach={(file) => void work.detach(file)}
+          focus={!work.draft.to}
           onSend={() => void work.send()}
           onDiscard={() => void work.discard().then((gone) => gone && onClosed())}
           // The comments made on the conversation are still kept, so the reply can be rewritten.
-          onRewrite={work.draft.reply ? (guidance) => void work.write(answer, guidance) : undefined}
+          onRewrite={(guidance) => void work.write(answer, guidance)}
           onRestore={work.canRestore ? work.restore : undefined}
         />
       ) : (
         !work.error && <div className="mail-note">{t("Loading…")}</div>
       )}
+      {work.draft && <MailSourcesPanel attachmentOnly={!work.draft.reply} value={work.sources}
+        onChange={work.setSources} disabled={work.busy !== ""} />}
     </div>
   );
 }

@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 import aisuite as ai
 
-from .store import AppStore
+from .store import AppStore, edited
 
 _CREATE = {
     "type": "function",
@@ -23,7 +23,8 @@ _CREATE = {
             "window.Mimi.ask(prompt) for anything that needs a model and "
             "Mimi.state.get()/set(obj) to remember things, and Mimi.saveFile(name, text) to give "
             "the user a file (.ics, .csv, .txt …) — browser downloads do not work in the app. "
-            "Appears in the Apps section at once."
+            "Appears in the Apps section at once. Give the user the `link` it returns: a click "
+            "opens the app."
         ),
         "parameters": {
             "type": "object",
@@ -73,21 +74,36 @@ _UPDATE = {
     "function": {
         "name": "update_app",
         "description": (
-            "Replace an existing app's HTML (the whole file, not a diff) after the user asked "
-            "for a change. Title, icon and description are optional."
+            "Change an existing app after the user asked for it: `edits` for a few places, or "
+            "`html` for the whole file. The rest is optional."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "id": {"type": "string", "description": "The app id, e.g. 'app-1a2b3c4d'."},
-                "html": {"type": "string", "description": "The complete new index.html."},
+                "edits": {
+                    "type": "array",
+                    "description": (
+                        "The usual way. Each `find` is copied from the current file, long enough "
+                        "to be there exactly once, and `replace` takes its place."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {"find": {"type": "string"}, "replace": {"type": "string"}},
+                        "required": ["find", "replace"],
+                    },
+                },
+                "html": {
+                    "type": "string",
+                    "description": "The complete new index.html, when most of it changes.",
+                },
                 "title": {"type": "string"},
-                "icon": {"type": "string"},
+                "icon": {"type": "string", "description": "One of create_app's icon names."},
                 "description": {"type": "string"},
                 "intro": {"type": "string"},
                 "suggestions": {"type": "array", "items": {"type": "string"}},
             },
-            "required": ["id", "html"],
+            "required": ["id"],
         },
     },
 }
@@ -100,6 +116,12 @@ _LIST = {
         "parameters": {"type": "object", "properties": {}},
     },
 }
+
+
+def _link(app) -> str:
+    """The Markdown link the chat turns into a click that opens this app."""
+    title = app.title.replace("[", "(").replace("]", ")")
+    return f"[{title}](app:{app.id})"
 
 
 def _tool(func: Callable, schema: dict) -> Callable:
@@ -133,13 +155,16 @@ def app_tools(store: AppStore, *, session_id: str = "") -> list[Callable[..., An
             )
         except ValueError as e:
             return {"error": str(e)}
-        return {"ok": True, "id": app.id, "title": app.title}
+        return {"ok": True, "id": app.id, "title": app.title, "link": _link(app)}
 
     def update_app(
-        id, html, title=None, icon=None, description=None, intro=None, suggestions=None
+        id, html=None, edits=None, title=None, icon=None, description=None, intro=None, suggestions=None
     ):
         try:
-            store.set_html(id, html)
+            if edits and html is None:
+                html = edited(store.html(id), edits)
+            if html is not None:
+                store.set_html(id, html)
             app = store.update(
                 id,
                 title=title,
@@ -152,12 +177,12 @@ def app_tools(store: AppStore, *, session_id: str = "") -> list[Callable[..., An
             return {"error": f"no app with id {id!r}"}
         except ValueError as e:
             return {"error": str(e)}
-        return {"ok": True, "id": app.id, "title": app.title}
+        return {"ok": True, "id": app.id, "title": app.title, "link": _link(app)}
 
     def list_apps():
         return {
             "apps": [
-                {"id": a.id, "title": a.title, "description": a.description}
+                {"id": a.id, "title": a.title, "description": a.description, "link": _link(a)}
                 for a in store.list()
             ]
         }

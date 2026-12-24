@@ -211,8 +211,52 @@ describe("ApprovalCard — §35 shapes", () => {
     );
     expect(screen.getByText(/Run a command — fetch semiconductor stock data/)).toBeTruthy();
     expect(screen.getByText(/python3 fetch\.py/)).toBeTruthy();
-    expect(screen.getByText(/stays on this computer/)).toBeTruthy();
+    expect(screen.getByText("runs on this computer")).toBeTruthy(); // it may still reach the internet
     expect(screen.getByText("Yes, always for this command")).toBeTruthy();
+  });
+});
+
+describe("The question names the action, and hides nothing it is about", () => {
+  const card = (name: string, args: object, category?: string) => {
+    cleanup();
+    render(<ApprovalCard item={sendApproval({ name, args, category, reason: "requires approval" })} onApprove={vi.fn()} />);
+    return document.querySelector(".approval")!.textContent!;
+  };
+
+  it("shows all of the code Python would run", () => {
+    const code = Array.from({ length: 30 }, (_, i) => `step_${i} = ${i}`).join("\n");
+    expect(card("run_python", { code })).toContain("Run Python code");
+    fireEvent.click(screen.getByText("show all 30 lines"));
+    expect(document.querySelector(".approval")!.textContent).toContain("step_29 = 29");
+  });
+
+  it("shows a document's words and a table's rows, not their JSON", () => {
+    const doc = card("write_document", { path: "/w/report.docx", blocks: [
+      { type: "heading", level: 1, text: "Trust in teams" }, { type: "table", rows: [["Team", "Score"], ["North", 4]] }] });
+    expect(doc).toContain("Write report.docx");
+    expect(doc).toContain("Trust in teams\nTeam, Score\nNorth, 4");
+    const deck = card("write_presentation", { path: "talk.pptx", slides: [
+      { layout: "bullets", title: "Trust", subtitle: null, bullets: ["Meet once, early", "Share"], notes: "Say hello." }] });
+    expect(deck).toContain("Trust\n• Meet once, early\n• Share\nNotes: Say hello.");
+    expect(card("write_workbook", { path: "b.xlsx", rows: [["Item", "Cost"], ["Venue", 4200]] })).toContain("Item, Cost\nVenue, 4200");
+  });
+
+  it("says when an automation would run, and never shows a key it would keep", () => {
+    expect(card("create_scheduled_task", { title: "Digest", instructions: "Find new papers.", cron: "0 9 * * 1" }))
+      .toMatch(/Create the automation “Digest”.*Every Monday at 09:00.*Find new papers\./);
+    const key = card("save_script_key", { name: "OPENAI_API_KEY", value: "not-a-real-key" });
+    expect(key).toContain("Keep a key for your scripts: OPENAI_API_KEY");
+    expect(key).not.toContain("not-a-real-key");
+  });
+
+  it("says so when a step leaves this computer", () => {
+    expect(card("qualitati_proofread", { path: "paper.docx" })).toContain("the file goes to QualiTaTi");
+    expect(card("mcp__canva__create_design", { title: "Poster" }, "mcp")).toMatch(/acts on a connected service.*Title: Poster/);
+    cleanup();
+    render(<InboxItemCard onResolve={vi.fn()} item={{ id: "i", session_id: "s", kind: "approval", title: "Send an email?", state: "pending",
+      data: { tool: "email_send", category: "connector", arguments: { to: "ana@example.com", subject: "Hello", body: "Thursday works." } } } as any} />);
+    expect(screen.getByText("acts on a connected service")).toBeTruthy();
+    expect(screen.getByTestId("email-approval").textContent).toContain("ana@example.com");
   });
 });
 
@@ -372,7 +416,7 @@ describe("InboxItemCard — parked save_skill proposals (SKILLS-SPEC §5.2)", ()
 });
 
 describe("ApprovalCard — revise_document preview", () => {
-  it("lists the proposed tracked changes with their reasons, capped at three", () => {
+  it("lists every proposed tracked change with its reason", () => {
     const edits = [
       { index: 0, text: "Sales rose 12%.", reason: "quantified the claim" },
       { index: 3, text: "We therefore recommend B." },
@@ -390,8 +434,8 @@ describe("ApprovalCard — revise_document preview", () => {
     expect(box.textContent).toContain("Sales rose 12%.");
     expect(box.textContent).toContain("quantified the claim");
     expect(box.textContent).toContain("¶4");
-    expect(box.textContent).toContain("+1 more");
-    expect(box.textContent).toContain("tracked changes");
+    expect(box.textContent).toContain("¶6");
+    expect(box.textContent).toContain("Tracked changes");
   });
 });
 

@@ -275,6 +275,9 @@ class PermissionEngine:
     # ScheduledTask's target-shaped entries. Kept by reference and re-read every check, so a
     # rule minted mid-run ("Allow every time") applies to the run's next call too.
     task_rules: dict[str, set[str]] = field(default_factory=dict)
+    # The agent system whose Run button the user just pressed. The press is the approval for
+    # that system, once; asking again a second later only taught people to click through.
+    run_pressed: str = ""
     # User-local risk override resolver (Phase 2). None → use the base classification.
     risk_overrides: Optional[RiskOverrides] = None
     # Shared, possibly-mutable list of roots (RootDir-like / dicts). When omitted, the single
@@ -374,6 +377,10 @@ class PermissionEngine:
             if target and target in self.task_rules[tool_name]:
                 rule = f"{tool_name} → {target}"
                 return Decision(True, f"allowed by standing rule: {rule}", rule=rule)
+
+        if tool_name == "run_agent_system" and self.run_pressed and arguments.get("system") == self.run_pressed:
+            self.run_pressed = ""
+            return Decision(True, "approved by pressing Run")
 
         # Custom mode auto-approves the configured tools.
         if self.mode is Mode.CUSTOM and tool_name in self.auto_allow_tools:

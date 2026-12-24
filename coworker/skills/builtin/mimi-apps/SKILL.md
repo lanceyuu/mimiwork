@@ -10,8 +10,8 @@ description: >
 # Mimi apps
 
 An app is ONE self-contained `index.html` that MimiWork runs in a sandboxed frame.
-You save it with the `create_app` tool, and replace it with `update_app` when the user
-wants a change. Never write the file anywhere else.
+You save it with the `create_app` tool, and change it with `update_app` when the user
+asks. Never write the file anywhere else.
 
 ## What the frame allows
 
@@ -28,7 +28,10 @@ wants a change. Never write the file anywhere else.
     that survives reopening (last inputs, preferences, a short history). Under 256 KB.
   - `Mimi.app` → `{ id, title }`.
   - `Mimi.onSuggestion(fn)` → `fn(text)` runs when the user clicks one of the app's
-    suggestion chips (see below). Use it to fill the main input and run.
+    suggestion chips (see below). An app with one free-text input puts the text there and
+    runs. Any other app looks the chip up by its exact text and does all that it says, for
+    example `const tries = { "Split $84 for 4, 18% tip": () => fill(84, 4, 18) }` and
+    `Mimi.onSuggestion(text => tries[text]?.())`. Never guess the meaning with a pattern.
   - `await Mimi.saveFile(name, text)` → saves a text file (`.ics`, `.csv`, `.tsv`,
     `.txt`, `.json`, `.md`, `.xml`, `.vcf`, up to 2 MB) into the user's Downloads folder
     and returns its path. Browser downloads (`<a download>`, blob URLs) do nothing in
@@ -48,14 +51,20 @@ wants a change. Never write the file anywhere else.
    10px radii, system font.
 4. Put the whole prompt for `Mimi.ask` in one template string; tell the model to reply
    with the result only.
-5. Call `create_app(title, html, icon, description, intro, suggestions)` — an emoji
-   icon, a short title, an `intro` (one sentence: what to do first, shown when the app
-   opens) and two to four `suggestions` (short things to try, shown as chips; wire
-   `Mimi.onSuggestion` so a click fills the input and runs). Then tell the user it is in
-   the Apps section, in one line. Do not paste the HTML in the chat.
+5. Read the script once more before saving: every function it calls exists, every id it
+   looks up is on the page, and nothing runs before the element it needs. A script error
+   stops the whole app, and the user sees a button that does nothing.
+6. Call `create_app(title, html, icon, description, intro, suggestions)` — an icon name
+   from the tool's list, a short title, an `intro` (one sentence: what to do first, shown
+   when the app opens) and two to four `suggestions` (short things to try, shown as chips;
+   wire `Mimi.onSuggestion` so a click fills the input and runs). Then give the user the
+   `link` it returns, in one line. Do not paste the HTML in the chat.
 
 ## Changing an app
 
 The user's comment arrives as "Change the app <title> (id …): …" with the current
-HTML. Make exactly that change, keep everything else as it was, and call `update_app`
-with the complete new file. One line back to the user about what changed.
+HTML, which is the version to work from. Make exactly that change and keep everything else
+as it was. If you change the chips, change what the page does for each of them too. Call
+`update_app` with `edits` for a few places, or with the complete `html` when
+most of the file changes. When the message is an error the app hit, find its cause and fix
+that, not only the line it names. One line back about what changed, with the `link`.

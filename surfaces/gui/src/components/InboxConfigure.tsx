@@ -52,8 +52,7 @@ export function InboxConfigure() {
       <div className="mt-6" data-testid="unrouted-section">
         <h3 className="text-[14px] font-semibold mb-1">Unrouted</h3>
         <p className="text-[12.5px] text-muted mb-3">
-          Inbound messages and background-turn failures nothing claimed — nothing vanishes
-          silently.
+          Messages that reached no conversation, and background work that failed.
         </p>
         <UnroutedTable />
       </div>
@@ -133,9 +132,9 @@ function InboxRoutingCard({ slack }: { slack?: Connector }) {
     <div className={CARD + " p-4"} data-testid="inbox-mirror-card">
       <div className="font-semibold text-[13.5px] mb-1">Unattended approvals</div>
       <p className="text-[12px] text-muted mb-3">
-        Channel where an Unattended session posts Approve/Deny buttons. Currently mirroring to{" "}
+        Work that runs on its own can also ask in a channel, with Approve and Deny buttons. It now asks in{" "}
         <strong className="text-ink font-medium" title={target || undefined}>
-          {known ? `#${known}` : target || "in-app Inbox only"}
+          {known ? `#${known}` : target || "this Inbox only"}
         </strong>
         .
       </p>
@@ -200,14 +199,14 @@ function DmRouteCard() {
     <div className={CARD + " p-4"}>
       <div className="font-semibold text-[13.5px] mb-1">Direct messages</div>
       <p className="text-[12px] text-muted mb-3">
-        Session that handles DMs to the bot. With none, DMs park under Unrouted below.
+        The conversation that answers messages sent to the bot. With none, they are kept under Unrouted below.
       </p>
       <div className="flex items-center gap-2">
         <span className="text-muted shrink-0">
           <Icon name="chat" size={16} />
         </span>
         <select className={"flex-1 min-w-0 " + SELECT} value={dm} onChange={(e) => choose(e.target.value)}>
-          <option value="">No session — park DMs</option>
+          <option value="">No conversation: keep them below</option>
           {real.map((s) => (
             <option key={s.session_id} value={s.session_id}>
               {s.title || s.session_id}
@@ -259,7 +258,7 @@ function SubscriptionsCard({ browserSlack }: { browserSlack: boolean }) {
           <Icon name="plug" size={15} />
         </span>
         <span className="font-semibold text-[13.5px]">Channel subscriptions</span>
-        <span className="text-[12px] text-muted">— sessions that listen to a channel (inbound)</span>
+        <span className="text-[12px] text-muted">— conversations that listen to a channel</span>
       </div>
 
       {subs && subs.length > 0 ? (
@@ -291,7 +290,7 @@ function SubscriptionsCard({ browserSlack }: { browserSlack: boolean }) {
                   {s.collision && (
                     <span
                       className="ml-1.5 text-[11px] text-warnInk bg-warnSoft/70 border border-warnInk/15 rounded px-1.5 py-0.5"
-                      title="This channel is also your Inbox-routing target — inbound and outbound on one channel conflate broadcast with request/reply."
+                      title="Questions from the Inbox are posted in this channel too, so an answer there can be read as a new message."
                     >
                       <Icon name="alert" size={12} className="inline-block align-[-2px]" /> collides
                     </span>
@@ -360,7 +359,7 @@ function UnroutedTable() {
   if (items && items.length === 0)
     return (
       <div className={CARD + " p-4 text-[13px] text-muted"}>
-        Nothing here — no dropped messages or failed turns.
+        Nothing here. Every message found its conversation.
       </div>
     );
 

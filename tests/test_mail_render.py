@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import email
 from email.message import EmailMessage
+from urllib.parse import quote
 
 from mail_fakes import mail
 
@@ -122,6 +124,21 @@ def test_attachments_are_listed_with_their_size_and_not_shown_as_the_body():
     assert out["attachments"] == [
         {"filename": "report.pdf", "content_type": "application/pdf", "size": 9}
     ]
+
+
+def test_an_attachment_keeps_a_chinese_name_however_it_was_sent():
+    def named(header: bytes) -> str:
+        raw = (
+            b"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: application/pdf\r\n"
+            b"Content-Disposition: attachment; " + header + b"\r\n\r\nx\r\n--b--\r\n"
+        )
+        return render_message(email.message_from_bytes(raw))["attachments"][0]["filename"]
+
+    name = "朱镕 论文.pdf"
+    assert named(b'filename="' + name.encode("gb18030") + b'"') == name
+    assert named(b'filename="' + name.encode() + b'"') == name
+    assert named(b"filename*=gb2312''" + quote(name.encode("gb18030")).encode()) == name
+    assert named(b'filename="=?gb2312?B?' + base64.b64encode(name.encode("gb18030")) + b'?="') == name
 
 
 def test_an_email_that_is_wholly_a_forwarded_email_lists_that_emails_attachments():

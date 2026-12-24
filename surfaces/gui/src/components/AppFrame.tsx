@@ -10,7 +10,9 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { askApp, getAppState, saveAppFile, setAppState } from "../api";
+import { useT } from "../i18n";
 import { openExternal } from "../tauri";
+import { InlineNotice } from "./InlineNotice";
 
 /** One model call the app made, for the creator's log (Coze shows each call in its
  *  preview; "why did it answer that" is otherwise unanswerable). */
@@ -27,10 +29,25 @@ export interface AskEntry {
 // app could not play). What stays shut is this machine: no same-origin, and no plain
 // http: fetch, so the local sidecar (http://127.0.0.1) is out of reach.
 const CSP =
-  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https:; " +
+  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: https:; " +
   "style-src 'unsafe-inline' https:; img-src data: blob: https: http:; " +
   "media-src data: blob: https: http:; font-src data: https:; " +
   "connect-src https: wss:; form-action 'none'";
+
+/** Something went wrong inside the app that the app itself did not show: a script error, or a
+ *  question that failed with nobody listening. Until 2026-12-24 it went nowhere, and all the
+ *  user saw was a button that did nothing. */
+interface AppFault {
+  text: string;
+  /** The line of the app's own code it happened on, for the request to Mimi. */
+  code: string;
+  /** False when the app is fine and what it asked for failed (no credits, no connection). */
+  fixable: boolean;
+}
+
+/** What Mimi is sent to change an app: the request, and the file as it is now. */
+export const changeRequest = (app: { id: string; title: string }, html: string, request: string) =>
+  `Change the app ${app.title} (id ${app.id}): ${request}\n\nHere is its current index.html. Make exactly that change, keep the rest, and save it with update_app:\n\n\`\`\`html\n${html}\n\`\`\``;
 
 const KINDS = new Set(["ask", "state.get", "state.set", "file.save", "link.open"]);
 const MAX_PROMPT = 32 * 1024;
@@ -38,10 +55,14 @@ const MAX_PROMPT = 32 * 1024;
 /** What the app sees. Kept tiny and dependency-free on purpose: it is source text that
  *  ships inside every app's frame. */
 export function bridgeScript(app: { id: string; title: string }): string {
-  return `<script>(function(){var seq=0,pend={},onSug=null;
+  return `<script>(function(){var seq=0,pend={},onSug=null,told={},n=0;
+function tell(text,line,ok){text=String(text||"").replace(/^Uncaught /,"").slice(0,400);if(/^Script error/.test(text)){if(n)return;text="A script failed without saying why.";}if(!text||told[text]||n>4)return;told[text]=1;n++;parent.postMessage({mimi:1,kind:"fault",text:text,line:line||0,ok:!!ok},"*");}
+window.addEventListener("error",function(e){var t=e.target;if(t&&t!==window){if(t.tagName==="SCRIPT"&&t.src)tell("Could not load "+t.src);return;}
+if(!/^ResizeObserver loop/.test(e.message||""))tell(e.message,/^data:/.test(e.filename||"")?e.lineno:0);},true);
+window.addEventListener("unhandledrejection",function(e){var r=e.reason;tell(r&&r.message||r,0,r&&r.mimi);});
 window.addEventListener("message",function(e){var d=e.data;if(!d||d.mimi!==1)return;
 if(d.kind==="suggestion"){if(onSug)try{onSug(String(d.text||""));}catch(err){}return;}
-if(!pend[d.id])return;var p=pend[d.id];delete pend[d.id];if(d.error)p.reject(new Error(d.error));else p.resolve(d.result);});
+if(!pend[d.id])return;var p=pend[d.id];delete pend[d.id];if(d.error){var er=new Error(d.error);er.mimi=1;p.reject(er);}else p.resolve(d.result);});
 function call(kind,payload){return new Promise(function(res,rej){var id=++seq;pend[id]={resolve:res,reject:rej};parent.postMessage({mimi:1,id:id,kind:kind,payload:payload},"*");});}
 window.Mimi={app:${JSON.stringify({ id: app.id, title: app.title })},
 ask:function(prompt,o){o=o||{};return call("ask",{prompt:String(prompt),system:o.system?String(o.system):""}).then(function(t){if(!o.json)return t;return JSON.parse(String(t).replace(/^\\s*\`\`\`(?:json)?\\s*|\\s*\`\`\`\\s*$/g,""));});},
@@ -51,7 +72,23 @@ openLink:function(url){return call("link.open",{url:String(url)});},
 onSuggestion:function(fn){onSug=typeof fn==="function"?fn:null;}};})();</script>`;
 }
 
-export function frameDocument(app: { id: string; title: string }, html: string): string {
+/** WebKit, the engine on a Mac, says only "Script error." about an inline script in a frame like
+ *  this one. The same script as a data: URL keeps its message and its line (measured
+ *  2026-12-24), so that is how an app's own scripts run. The blank lines in front keep the line
+ *  numbers of the file. */
+function traceable(html: string): string {
+  return html.replace(/<script>([\s\S]*?)<\/script>/gi, (all, code: string, at: number) => {
+    try {
+      const padded = "\n".repeat(html.slice(0, at).split("\n").length - 1) + code;
+      return `<script src="data:text/javascript;charset=utf-8,${encodeURIComponent(padded)}"></script>`;
+    } catch {
+      return all; // half an emoji cannot be encoded: this script runs as it was
+    }
+  });
+}
+
+export function frameDocument(app: { id: string; title: string }, source: string): string {
+  const html = traceable(source);
   const head = `<meta http-equiv="Content-Security-Policy" content="${CSP}">` + bridgeScript(app);
   const m = /<head[^>]*>/i.exec(html);
   if (m) return html.slice(0, m.index + m[0].length) + head + html.slice(m.index + m[0].length);
@@ -62,21 +99,28 @@ export function AppFrame({
   app,
   html,
   onAsk,
+  onFix,
   suggestion,
 }: {
   app: { id: string; title: string };
   html: string;
   /** Every model call the app makes, as it completes — feeds the creator's log. */
   onAsk?: (entry: AskEntry) => void;
+  /** Sends Mimi a request to repair the app: what the chat shows, and the whole request. */
+  onFix: (display: string, request: string) => void;
   /** A chip the user clicked: delivered into the page (Mimi.onSuggestion). The nonce
    *  lets the same text be sent twice. */
   suggestion?: { text: string; nonce: number } | null;
 }) {
+  const t = useT();
   const ref = useRef<HTMLIFrameElement | null>(null);
+  const [fault, setFault] = useState<AppFault | null>(null);
   // Changing the iframe document wipes unsaved inputs. Its visible title can
   // change independently of the name it opened with.
   const [initialTitle] = useState(app.title);
   const doc = useMemo(() => frameDocument({ id: app.id, title: initialTitle }, html), [app.id, initialTitle, html]);
+
+  useEffect(() => setFault(null), [doc]);
 
   useEffect(() => {
     if (!suggestion) return;
@@ -88,6 +132,10 @@ export function AppFrame({
       const win = ref.current?.contentWindow;
       if (!win || e.source !== win) return;
       const d = e.data;
+      if (d?.mimi === 1 && d.kind === "fault") {
+        const code = Number.isInteger(d.line) && d.line > 0 ? html.split("\n")[d.line - 1]?.trim().slice(0, 300) : "";
+        return setFault({ text: String(d.text).slice(0, 400), code: code || "", fixable: !d.ok });
+      }
       if (!d || d.mimi !== 1 || typeof d.id !== "number" || !KINDS.has(d.kind)) return;
       const reply = (body: { result?: unknown; error?: string }) =>
         win.postMessage({ mimi: 1, id: d.id, ...body }, "*");
@@ -137,20 +185,29 @@ export function AppFrame({
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [app.id]);
+  }, [app.id, doc]);
+
+  const fix = ({ text, code }: AppFault) => onFix(`Fix ${app.title}: ${text}`, changeRequest(app, html,
+    `it stops with this error: ${text}${code ? `\nThe error is on this line: ${code}` : ""}\nFind the cause and fix it.`));
 
   return (
-    <iframe
-      ref={ref}
-      className="app-frame"
-      title={app.title}
-      sandbox="allow-scripts allow-forms allow-modals allow-downloads"
-      srcDoc={doc}
-      data-testid="app-frame"
-    />
+    <div className="app-running">
+      {fault && <div data-testid="app-fault">
+        <InlineNotice text={`${t(fault.fixable ? "This app ran into a problem:" : "Mimi could not answer this app:")} ${fault.text}`} onDismiss={() => setFault(null)}>
+          {fault.fixable && <button className="btn sm" onClick={() => fix(fault)}>{t("Ask Mimi to fix it")}</button>}
+        </InlineNotice>
+      </div>}
+      <iframe
+        ref={ref}
+        className="app-frame"
+        title={app.title}
+        sandbox="allow-scripts allow-forms allow-modals allow-downloads"
+        srcDoc={doc}
+        data-testid="app-frame"
+      />
+    </div>
   );
 }
-
 
 /** The creator's log of the app's model calls, newest first, folded by default. */
 export function AskLog({ entries }: { entries: AskEntry[] }) {

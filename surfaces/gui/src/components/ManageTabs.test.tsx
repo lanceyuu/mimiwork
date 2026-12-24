@@ -3,7 +3,8 @@
 // sat on the spinner text for good).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { McpTab, ModelsTab } from "./ManageTabs";
+import { ConnectSetup, McpTab, ModelsTab } from "./ManageTabs";
+import type { Connector } from "../api";
 
 afterEach(() => {
   cleanup();
@@ -26,6 +27,56 @@ describe("MCP browser connections", () => {
     fireEvent.click(connect);
     await waitFor(() => expect(requests.some((url) => url.endsWith("/v1/mcp/notion/connect"))).toBe(true));
     expect(screen.getByText(/tools load with your next message/)).toBeTruthy();
+  });
+});
+
+describe("connecting with a form", () => {
+  const email = {
+    name: "email", title: "Email (IMAP)",
+    instructions: ["Gmail: create an app password at myaccount.google.com/apppasswords.", "Sign in as you@gmail.com. Node.js is not needed."],
+    fields: [
+      { key: "address", label: "Email address", required: true, secret: false, placeholder: "you@gmail.com" },
+      { key: "imap_host", label: "IMAP host (advanced)", required: false, secret: false, placeholder: "imap.example.com" },
+    ],
+  } as unknown as Connector;
+
+  it("connects on Enter, and opens the folded settings when the answer is about them", async () => {
+    const sent: unknown[] = [];
+    const answers = [
+      { ok: false, error: "mail.uni.example did not accept this address and password." },
+      { ok: false, error: "Mimi does not know the mail servers for uni.example. Fill in the IMAP and SMTP hosts under Advanced settings." },
+      { ok: true },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)).fields);
+      return { ok: true, json: async () => answers.shift() } as Response;
+    }));
+    const connected = vi.fn();
+    const { container } = render(<ConnectSetup c={email} onConnected={connected} />);
+    const folded = container.querySelector("details")!;
+    expect(folded.open).toBe(false);
+    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "nora@uni.example" } });
+    fireEvent.submit(container.querySelector("form")!);
+    expect((await screen.findByRole("alert")).textContent).toContain("did not accept");
+    expect(folded.open).toBe(false);
+    fireEvent.submit(container.querySelector("form")!);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("does not know the mail servers"));
+    expect(folded.open).toBe(true);
+    // The fold says "advanced" already, so its fields do not.
+    fireEvent.change(screen.getByLabelText("IMAP host"), { target: { value: "mail.uni.example" } });
+    fireEvent.submit(container.querySelector("form")!);
+    await waitFor(() => expect(connected).toHaveBeenCalled());
+    expect(sent[sent.length - 1]).toEqual({ address: "nora@uni.example", imap_host: "mail.uni.example" });
+  });
+
+  it("opens the address a step names, and takes nothing else for one", () => {
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    render(<ConnectSetup c={email} onConnected={vi.fn()} />);
+    const links = screen.getAllByRole("link");
+    expect(links.map((link) => link.textContent)).toEqual(["myaccount.google.com/apppasswords"]);
+    fireEvent.click(links[0]);
+    expect(open.mock.calls[0][0]).toBe("https://myaccount.google.com/apppasswords");
   });
 });
 

@@ -13,7 +13,7 @@ import zipfile
 
 from fastapi.testclient import TestClient
 
-from coworker.providers import AssistantTurn, ModelCapabilities, ProviderClient
+from coworker.providers import AssistantTurn, ModelCapabilities, ProviderClient, ToolCall
 from coworker.server import SessionManager, create_app
 
 
@@ -309,7 +309,7 @@ def test_ws_force_run_frames_the_turn(tmp_path):
             events.append(evt)
             if evt["type"] == "turn_done":
                 break
-    framed = provider.seen[-1][-1]["content"]
+    framed = provider.seen[0][-1]["content"]  # a later call asks for the chat's title
     assert 'load_skill("greet")' in str(framed)
     assert "hello" in str(framed)
     start = next(e for e in events if e["type"] == "turn_start")
@@ -374,3 +374,42 @@ def test_ws_handshake_failure_is_reported_not_silent(tmp_path, monkeypatch):
         evt = ws.receive_json()
     assert evt["type"] == "error"
     assert "engine exploded" in evt["data"]["error"]
+
+
+def test_a_request_from_a_page_shows_the_persons_words_and_names_the_chat_after_them(tmp_path):
+    """The Apps and Agents pages word their request for the model. The person sees, and the
+    chat is named after, the line sent beside it."""
+    client, manager, provider = _client(tmp_path, [AssistantTurn(text="done")])
+    client.post("/v1/skills", json=GREET)
+    with client.websocket_connect("/ws/session/s1?agent=chat") as ws:
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "user_message", "text": "Change app-1. <html>...</html>", "skill": "greet",
+                      "display": "Change Expenses: bigger buttons"})
+        _drain(ws)
+        ws.send_json({"type": "user_message", "text": "x", "display": 7})
+        assert _drain(ws)[0][-1] == "input_rejected"
+    assert "<html>" in str(provider.seen[0][-1]["content"])
+    user = next(m for m in client.get("/v1/sessions/s1/messages").json()["messages"] if m["role"] == "user")
+    assert user["_display"] == "Change Expenses: bigger buttons"
+    assert manager.session_store.display_title("s1") == "Change Expenses: bigger buttons"
+
+
+def test_pressing_run_approves_that_agent_system_once(tmp_path):
+    def run(call_id, system):
+        call = ToolCall(id=call_id, name="run_agent_system", arguments={"system": system, "input": "hi"})
+        return AssistantTurn(tool_calls=[call], finish_reason="tool_calls")
+
+    client, _m, provider = _client(tmp_path, [])
+    made = client.post("/v1/agent-systems", json={
+        "title": "Desk", "nodes": [{"id": "a", "name": "A", "instructions": "Answer."}]}).json()["system"]["id"]
+    provider._turns += [run("c1", made), AssistantTurn(text="the answer"), run("c2", made)]
+    with client.websocket_connect(f"/ws/session/s1?agent=cowork&workspace={tmp_path}") as ws:
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "user_message", "text": "x", "run_system": "sys-00000000"})
+        assert _drain(ws)[0][-1] == "input_rejected"
+        ws.send_json({"type": "user_message", "text": "Run it", "run_system": made})
+        seen = []
+        while "permission_required" not in seen:
+            seen.append(ws.receive_json()["type"])
+    # The first run went ahead without asking. The second one, Mimi's own idea, asks.
+    assert seen.count("tool_started") == 1 and seen.index("tool_started") < seen.index("permission_required")

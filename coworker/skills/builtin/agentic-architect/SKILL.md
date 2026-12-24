@@ -60,7 +60,8 @@ Rules for instructions you write into automations and skills:
 ## Phase 4 — Prove (evaluate, then deploy / iterate / kill)
 
 Never hand over an untested system:
-1. Run it once, now (a manual run of the automation, or execute the skill inline).
+1. Run it once, now (a manual run of the automation, or execute the skill inline). A saved
+   team of agents is the exception: the user looks at it first, and you run it on their yes.
 2. Judge the output against the Phase 2 metric — honestly, in one short verdict.
 3. One iteration if it missed. If a second iteration still misses, say the job isn't
    ready for automation yet and deliver the best manual result instead — a killed

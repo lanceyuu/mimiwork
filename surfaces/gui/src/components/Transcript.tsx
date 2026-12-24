@@ -1,8 +1,8 @@
-import { useT } from "../i18n";
+import { tr, useT } from "../i18n";
 import { useEffect, useState } from "react";
 import type { ApprovalDecision, Item } from "../types";
 import { ApprovalCard, shortArgs } from "./ApprovalCard";
-import { formatElapsed, humanizeAsk, humanizeTool, summarizeSteps, type HumanLine } from "../humanize";
+import { formatElapsed, humanizeAsk, humanizeRunning, humanizeTool, summarizeSteps, type HumanLine } from "../humanize";
 import { Markdown } from "./Markdown";
 import { ConnectorMessageCard } from "./ConnectorMessageCard";
 import { Icon } from "./Icon";
@@ -119,8 +119,8 @@ type TurnRow =
 type StepOrAsk = Exclude<TurnRow, { type: "narr" }>;
 
 function buildRows(items: TurnItem[]): TurnRow[] {
-  // First pass: tool rows in order; then pair each resolved approval with the nearest
-  // same-name tool that doesn't have one yet (approvals may stream before or after their call).
+  // First pass: tool rows in order; then pair each approval with the nearest same-name
+  // tool that doesn't have one yet (approvals may stream before or after their call).
   const rows: TurnRow[] = items
     .filter((it): it is ToolItem | AssistantItem => it.kind !== "approval")
     // Thinking-only assistant items (no text) carry nothing narratable — skip the row.
@@ -130,8 +130,6 @@ function buildRows(items: TurnItem[]): TurnRow[] {
     );
   const approvals = items.filter((it): it is ApprovalItem => it.kind === "approval");
   for (const ap of approvals) {
-    // The pending card is still waiting for a decision.
-    if (!ap.resolved) continue;
     const at = items.indexOf(ap);
     let bestRow: Extract<TurnRow, { type: "step" }> | null = null;
     let bestDist = Infinity;
@@ -149,7 +147,7 @@ function buildRows(items: TurnItem[]): TurnRow[] {
       }
     }
     if (bestRow && ap.resolved !== "deny") bestRow.approval = ap;
-    else {
+    else if (ap.resolved) {
       // No executed call to attach to (or it was declined) — the ask keeps its own row,
       // placed where the approval sat in the stream.
       const after = items.slice(0, at).filter((it) => it.kind !== "approval").length;
@@ -198,10 +196,12 @@ function StepRow({ tool, approval }: { tool: ToolItem; approval?: ApprovalItem }
             // (SKILLS-SPEC §4.1 #4), so a blocked attempt gets honest wording instead.
             tool.name === "load_skill" && tool.preview?.includes('"error"')
               ? { pre: "Tried skill: ", obj: String(tool.args?.name ?? ""), post: " — not available" }
-              : humanizeTool(tool.name, tool.args)
+              : running
+                ? humanizeRunning(tool.name, tool.args, !!approval && !approval.resolved)
+                : humanizeTool(tool.name, tool.args)
           }
         />
-        {approval && approvalChip(approval.resolved)}
+        {approval?.resolved && approvalChip(approval.resolved)}
         {!!tool.standingRule && (
           <span
             className="text-[10.5px] px-1.5 rounded-full bg-tealSoft text-tealInk shrink-0"
@@ -337,13 +337,13 @@ function TurnGroup({
   const nSteps = rows.filter((r) => r.type !== "narr").length;
   const declined = items.filter((it) => it.kind === "approval" && it.resolved === "deny").length;
   const hiddenTotal = tools.reduce((n, t) => n + (t.hidden || 0), 0);
-  const stepsLabel = `${nSteps} step${nSteps === 1 ? "" : "s"}`;
+  const stepsLabel = nSteps === 1 ? tr("1 step") : tr("{n} steps").replace("{n}", String(nSteps));
   const head = running
     ? elapsed
-      ? `Working for ${elapsed}`
+      ? tr("Working for {time}").replace("{time}", elapsed)
       : "Working…"
     : duration
-      ? `Worked for ${formatElapsed(duration * 1000)}`
+      ? tr("Worked for {time}").replace("{time}", formatElapsed(duration * 1000))
       : stepsLabel;
 
   // Consecutive steps fold into one activity line; narration stays a paragraph between them.
@@ -449,6 +449,8 @@ interface Props {
   // Re-run the failed turn (no new user message). Offered only on a retriable notice that
   // is the transcript tail of an idle session — anywhere else the error is history.
   onRetry?: () => void;
+  /** Take up a turn that stopped before its end. */
+  onContinue?: () => void;
   retryNeedsCredits?: boolean;
   onOpenActivity?: (site: "global" | "cn") => void;
   // MEMORY-SPEC §5.1: undo a just-announced write. `previous` (set when the write was
@@ -472,20 +474,20 @@ export function showMeAnchor(items: Item[]): boolean {
   return false;
 }
 
-// The transcript index whose notice gets the Retry button: the tail error notice, looking
+// The transcript index whose notice gets the Retry or Continue button: the tail notice that has one, looking
 // through info notices after it (model switches must not consume the retry — switching
 // models and THEN retrying is the intended recovery path). -1 when the tail is anything else.
 export function retryAnchor(items: Item[]): number {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
     if (it.kind !== "notice") return -1;
-    if (it.retriable) return i;
+    if (it.retriable || it.goOn) return i;
     if (it.tone !== "info") return -1;
   }
   return -1;
 }
 
-export function Transcript({ items, onApprove, runTask, unattended, running, since, streamingText, onRetry, retryNeedsCredits, onOpenActivity, onUndoMemory, onShowMe }: Props) {
+export function Transcript({ items, onApprove, runTask, unattended, running, since, streamingText, onRetry, onContinue, retryNeedsCredits, onOpenActivity, onUndoMemory, onShowMe }: Props) {
   const t = useT();
   // §33 grouping: a turn = the maximal run of assistant/tool/resolved-approval items between
   // breakers (user, connector, notices, plan/dir requests…). Trailing assistant texts are the
@@ -647,7 +649,10 @@ export function Transcript({ items, onApprove, runTask, unattended, running, sin
                     {retryNeedsCredits ? t("Retry with credits if needed") : t("Retry")}
                   </button>
                 )}
-                {item.tone === "warn" && block.i === retryAnchor(items) && (
+                {item.goOn && !running && onContinue && block.i === retryAnchor(items) && (
+                  <button className="btn ml-2" data-testid="notice-continue" onClick={onContinue}>{t("Continue")}</button>
+                )}
+                {item.retriable && block.i === retryAnchor(items) && (
                   <ReportProblem error={item.text} context="conversation" />
                 )}
               </div>

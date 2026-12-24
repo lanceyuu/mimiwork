@@ -58,7 +58,7 @@ test("routing: Configure tab binds the mirror channel; Pending's status line fol
   // holds the ONE editor (the old inline editor was a duplicate of this card).
   await page.getByTestId("inbox-route-configure").click();
   const mirror = page.getByTestId("inbox-mirror-card");
-  await expect(mirror).toContainText("in-app Inbox only");
+  await expect(mirror).toContainText("this Inbox only");
   await mirror.getByPlaceholder("slack:C0123 or channel link").fill("slack:T1DL/C0777");
   await mirror.getByRole("button", { name: "Set", exact: true }).click();
   await expect(mirror).toContainText("slack:T1DL/C0777");
@@ -71,7 +71,7 @@ test("routing: Configure tab binds the mirror channel; Pending's status line fol
   // Clearing (also on Configure) returns Pending to local-only delivery.
   await page.getByTestId("inbox-tab-configure").click();
   await mirror.getByRole("button", { name: "clear" }).click();
-  await expect(mirror).toContainText("in-app Inbox only");
+  await expect(mirror).toContainText("this Inbox only");
   await page.getByTestId("inbox-tab-pending").click();
   await expect(line).toContainText("Delivered here only");
 });

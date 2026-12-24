@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { openExternal } from "../../tauri";
 import { Icon } from "../Icon";
-import { contentHeight, disarmEmail, focusedAddress, isParsed, releaseFocus, stillArmed } from "./disarm";
+import { contentHeight, contentWidth, disarmEmail, focusedAddress, isParsed, releaseFocus, stillArmed } from "./disarm";
 import { clearSelection, markQuotes, pickedText, selectedText, selectionSpot } from "./quote";
 
 const MAX_HEIGHT = 20_000;
@@ -10,6 +10,13 @@ const MAX_HEIGHT = 20_000;
 // ("min-height: 100vh" plus padding) is a little taller every time the frame is made to
 // fit it; after this many rounds the frame stops following and scrolls instead.
 const MAX_GROWTHS = 12;
+// The smallest an email is drawn to fit the pane. Smaller could not be read; what is
+// still too wide then is reached by scrolling sideways.
+const SMALLEST = 0.6;
+// Below this share of its own size an email is given the whole pane first.
+const TIGHT = 0.8;
+// An email that is wider the more room it gets ("width: 120%") is not followed for ever.
+const MAX_SHRINKS = 4;
 // How often a shown email is asked what is selected in it. Short, because the Comment
 // button follows a click by this much.
 const SELECT_MS = 120;
@@ -48,8 +55,9 @@ export function MailFrame({
   quotes?: string[];
   /** Told what the reader has selected in the email whenever it changes; "" for nothing.
    *  `caret` says a plain click has put the reader in a paragraph of this email, selected
-   *  text or not. Give it a function that stays the same between renders. */
-  onSelect?: (text: string, caret: boolean) => void;
+   *  text or not, and `pick` takes that paragraph and gives its text. Give it a function
+   *  that stays the same between renders. */
+  onSelect?: (text: string, caret: boolean, pick: () => string) => void;
   /** Given, a Comment button follows the reader's click or selection in the email, and
    *  this is told the passage when it is pressed. */
   onComment?: (quote: string) => void;
@@ -68,6 +76,16 @@ export function MailFrame({
   const [checked, setChecked] = useState<string | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
   const [height, setHeight] = useState(80);
+  // Newsletters and invoices are often wider than the pane. They are drawn smaller, so the
+  // whole width is seen, the way a phone does it. 1 is the email's own size.
+  const [scale, setScale] = useState(1);
+  const shrinks = useRef(0);
+  // An email much wider than the column beside the comments gets the whole pane, with the
+  // comments beneath it (`.mail-frame-wrap.wide` in styles.css). It keeps it, or the two
+  // widths would call for each other for ever.
+  const [wide, setWide] = useState(false);
+  // The email, and the width of the pane, that the size on screen was worked out for.
+  const sized = useRef<{ safe: string | null; room: number }>({ safe: null, room: 0 });
   const [link, setLink] = useState("");
   // Where the Comment button goes: just under where the reader clicked or stopped selecting.
   const [spot, setSpot] = useState<{ left: number; top: number } | null>(null);
@@ -75,30 +93,65 @@ export function MailFrame({
 
   const look = useCallback(() => {
     if (safe === null) return;
-    const doc = frame.current?.contentDocument;
-    if (!doc || !isParsed(doc)) return;
+    const el = frame.current;
+    const doc = el?.contentDocument;
+    if (!el || !doc || !isParsed(doc)) return;
     // Looked at as soon as it has been read, not when its last image arrives: with Show
     // images on, one slow picture would otherwise keep the whole email hidden.
     if (stillArmed(doc)) return setRefused(safe);
+    const room = el.parentElement?.clientWidth ?? 0;
+    if (sized.current.safe !== safe || sized.current.room !== room) {
+      // Sized afresh, from the email's own scale and from a low frame: in a tall one an
+      // email reports the frame's height, not its own. The effect below looks again after
+      // each change of scale, before anything is painted.
+      if (scale !== 1) return setScale(1);
+      sized.current = { safe, room };
+      shrinks.current = 0;
+      growths.current = 0;
+      tallest.current = 0;
+      el.style.height = "80px";
+    }
+    const needs = contentWidth(doc);
+    if (needs * scale > room + 1 && scale > SMALLEST && shrinks.current < MAX_SHRINKS) {
+      if (room / needs < TIGHT && !wide) return setWide(true);
+      shrinks.current += 1;
+      return setScale(Math.max(SMALLEST, room / needs));
+    }
     setChecked(safe);
     const wanted = Math.min(MAX_HEIGHT, Math.max(80, contentHeight(doc)));
     if (wanted > tallest.current && growths.current < MAX_GROWTHS) {
       growths.current += 1;
       tallest.current = wanted;
+      // Set here as well: when it is the height it had before, React leaves it alone.
+      el.style.height = `${wanted}px`;
       setHeight(wanted);
     }
     setLink(focusedAddress(doc));
-  }, [safe]);
+  }, [safe, scale, wide]);
+  // `scale` and `wide` are what this answers to; `look` changes with them.
+  useLayoutEffect(look, [look]);
 
   useEffect(() => {
     if (safe === null) return;
-    growths.current = 0;
     // Scripts are off inside the frame, so a listener added there never fires. The app
     // asks from outside instead, four times a second. The first look does not wait for
     // the timer: the frame itself says when it has loaded (see `onLoad` below).
     const timer = window.setInterval(look, 250);
     return () => window.clearInterval(timer);
   }, [safe, look]);
+
+  // Pressing a button can clear the selection in the email before the click arrives. The
+  // passage is read when the press begins, and is what gets commented on.
+  const held = useRef("");
+  const pick = useCallback(() => {
+    const doc = frame.current?.contentDocument;
+    try {
+      return doc && isParsed(doc) ? pickedText(doc) : "";
+    } catch {
+      // An email built to break the reading costs its comment, never the app.
+      return "";
+    }
+  }, []);
 
   // Each quote is one line, so the list can be compared, and kept, as text.
   const quoted = quotes.join("\n");
@@ -156,18 +209,18 @@ export function MailFrame({
       const state = `${text}\n${here}`;
       if (state !== picked) {
         picked = state;
-        onSelect?.(text, here);
+        onSelect?.(text, here, pick);
       }
       const el = frame.current;
       // Above the line the reader is on, over what they have already read, not over what
       // comes next. On the email's first line there is no room above, and the button would
       // be cut off at the email's edge, so there it sits on the line, beside the click.
-      const above = !!at && at.top >= BUTTON_HEIGHT;
+      const above = !!at && at.top * scale >= BUTTON_HEIGHT;
       const next =
         here && at && el
           ? {
-              left: Math.round(el.offsetLeft + Math.max(8, Math.min(at.x + (above ? 6 : 14), el.clientWidth - BUTTON_WIDTH))),
-              top: Math.round(el.offsetTop + (above ? at.top - BUTTON_HEIGHT : Math.max(0, (at.top + at.bottom - 30) / 2))),
+              left: Math.round(el.offsetLeft + Math.max(8, Math.min(at.x * scale + (above ? 6 : 14), el.clientWidth * scale - BUTTON_WIDTH))),
+              top: Math.round(el.offsetTop + (above ? at.top * scale - BUTTON_HEIGHT : Math.max(0, ((at.top + at.bottom) * scale - 30) / 2))),
             }
           : null;
       const where = next ? `${next.left},${next.top}` : "";
@@ -180,20 +233,7 @@ export function MailFrame({
       window.clearInterval(timer);
       setSpot(null);
     };
-  }, [ready, quoted, onSelect, chosen]);
-
-  // Pressing a button can clear the selection in the email before the click arrives. The
-  // passage is read when the press begins, and is what gets commented on.
-  const held = useRef("");
-  const pick = () => {
-    const doc = frame.current?.contentDocument;
-    try {
-      return doc && isParsed(doc) ? pickedText(doc) : "";
-    } catch {
-      // An email built to break the reading costs its comment, never the app.
-      return "";
-    }
-  };
+  }, [ready, quoted, onSelect, chosen, scale, pick]);
 
   if (safe === null || refused === safe) {
     return (
@@ -206,7 +246,7 @@ export function MailFrame({
 
   const target = ready && link ? linkTarget(link) : null;
   return (
-    <div className="mail-frame-wrap">
+    <div className={"mail-frame-wrap" + (wide ? " wide" : "")}>
       {target && (
         <div className="mail-link-card" role="status" data-testid="mail-link-card">
           <span className="mail-link-label">{t("This link goes to")}</span>
@@ -269,7 +309,15 @@ export function MailFrame({
         sandbox="allow-same-origin"
         srcDoc={safe}
         // Hidden until it has been looked at from outside, so nothing can be clicked first.
-        style={{ height, visibility: ready ? "visible" : "hidden" }}
+        style={{
+          height,
+          visibility: ready ? "visible" : "hidden",
+          // Laid out as wide as it needs, drawn as wide as the pane. The margin gives back
+          // the height that the drawing no longer takes.
+          ...(scale !== 1 && {
+            width: `${100 / scale}%`, transform: `scale(${scale})`, transformOrigin: "0 0", marginBottom: height * (scale - 1),
+          }),
+        }}
       />
     </div>
   );

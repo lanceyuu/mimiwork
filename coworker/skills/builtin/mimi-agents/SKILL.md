@@ -38,7 +38,7 @@ If a folder is involved, look at it before designing.
 | Tool use | The answer needs outside facts | look-up agent with tools → writer |
 | Planning | One request hides several tasks | lead agent (`orchestrator`) that plans and assigns to helpers |
 | Multi-agent | Parts need different expertise or models | lead agent with specialist helpers on `assign` edges |
-| Human review | A commitment, an exception or money is involved | drafter → `review` node, with a `revise` loop edge back |
+| Human review | A commitment, an exception or money is involved | drafter → `review` node. It needs no edge back: "Request changes" returns the draft to the agent that wrote it |
 
 Combine patterns only when the need demands it. If one well-instructed chat would do,
 say so and do not build a system.
@@ -47,7 +47,10 @@ say so and do not build a system.
 
 - `name`: a plain job title ("Check the facts"), never jargon.
 - `instructions`: address the agent directly; say what it receives, what it must
-  produce, and the check it must pass. A checker must name what it checks against.
+  produce, and the check it must pass. A checker must name what it checks against. The
+  agent that writes the final text returns that text and nothing else: open points go in
+  square brackets where they belong, and no line says that it is a draft, unsent or
+  waiting for approval. The user copies this text as it is.
 - `model`: leave empty to use the chat's model. Put cheap, fast models on sorting and
   look-ups, and stronger ones on writing and checking when the user cares about quality.
 - `effort`: `low` for sorting and look-ups, `high` for checkers and planners, empty otherwise.
@@ -71,7 +74,16 @@ produce the work, and send, publish or pay only after the user has seen it.
 3. Before running a system with coding agents, make sure each coding agent's folder is
    open in this chat. If it is not, ask for it with `request_directory` (writable).
    A folder outside this chat makes that agent fail.
-4. Offer one test run on a real example. `run_agent_system` asks the user first. A
-   review step asks the user in the chat or Inbox and waits for the answer.
+4. Stop here, so the user can look at the team and change it. Offer one test run on a real
+   example of theirs, and call `run_agent_system` only once they say yes or if they asked
+   for a run from the start. A review step asks the user in the chat or Inbox and waits
+   for the answer.
 5. Report the result and, if a step disappointed, propose one concrete change to
    that agent's instructions, model or effort.
+
+## 5. Change a system they already have
+
+Read the design first with `list_agent_systems(system="its id or title")`. Make the change
+the user asked for and nothing else, then save it with `update_agent_system`. When you send
+`nodes`, list every agent that stays; its `id` and the fields you change are enough. Show
+the new diagram and say in one line what is different.

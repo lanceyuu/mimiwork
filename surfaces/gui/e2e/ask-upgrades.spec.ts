@@ -167,7 +167,7 @@ test("closing a question answers it as skipped and removes the card", async ({ p
 
 const REVIEW = {
   ...BASE, id: "agent-review", session_id: "ops-1", kind: "question", header: "Review draft",
-  title: "Review the draft for Guest services.\n\nDear Alex,\n\nThe room is available on Sunday.\n\nThank you.",
+  title: "Review the draft for Guest services.\n\nWhat to check: The date.\n\nDear Alex,\n\nThe room is available on **Sunday**.\n\nThank you.",
   options: [{ label: "Approve" }, { label: "Send back with a comment" }, { label: "Stop the run" }],
 };
 
@@ -176,6 +176,7 @@ test("asking for a revision waits for a comment and never approves the draft", a
   await openInbox(page, "Review the draft for Guest services.");
   const card = page.getByTestId("agent-review");
   await expect(card).toContainText("The room is available on Sunday.");
+  await expect(card.getByTestId("agent-review-check")).toHaveText("What to check The date.");
   await card.getByRole("button", { name: "Request changes" }).click();
   const submit = card.getByRole("button", { name: "Send back" });
   await expect(submit).toBeDisabled();

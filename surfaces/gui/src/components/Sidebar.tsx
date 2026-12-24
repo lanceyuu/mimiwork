@@ -11,6 +11,7 @@ import {
   getAutomations,
   getPersonas,
   getSettings,
+  ACCOUNT_CHANGED,
   INBOX_UNLOCK,
   PERSONAS_CHANGED,
   setNavLayout,
@@ -24,6 +25,7 @@ import { compactAge } from "../time";
 import { isProjectScoped, shortPersonaName } from "../personaScope";
 import { ConnectorIcon } from "../connectors/ConnectorIcon";
 import { Icon, type IconName, chosenIcon } from "./Icon";
+import { MenuBackdrop } from "./MenuBackdrop";
 import { PersonaGlyph, personaGlyph } from "./personaIcon";
 import { MissionControl } from "./MissionControl";
 import { SearchModal } from "./SearchModal";
@@ -157,6 +159,26 @@ interface Props {
 
 // Sessions shown per group before "Show more" comes from Settings (sessions_peek, default 5).
 
+/** The first rows of a list and a line that opens the rest, so no list pushes the next one out
+ *  of the sidebar. The line never stands in for a single row. */
+function Peek({ rows, first }: { rows: ReactNode[]; first: number }) {
+  const t = useT();
+  const [all, setAll] = useState(false);
+  if (rows.length <= first + 1) return <>{rows}</>;
+  return (
+    <>
+      {all ? rows : rows.slice(0, first)}
+      <button
+        className="w-full text-left px-2 py-1.5 text-[12px] text-muted hover:text-ink"
+        aria-expanded={all}
+        onClick={() => setAll((v) => !v)}
+      >
+        {all ? t("Show fewer") : t("Show {n} more").replace("{n}", String(rows.length - first))}
+      </button>
+    </>
+  );
+}
+
 export function Sidebar(props: Props) {
   const t = useT();
   const [searchModalOpen, setSearchModalOpen] = useState(false);
@@ -181,6 +203,7 @@ export function Sidebar(props: Props) {
     refreshQt();
     const onFocus = () => refreshQt();
     window.addEventListener("focus", onFocus);
+    window.addEventListener(ACCOUNT_CHANGED, onFocus);
     const unlock = () => {
       localStorage.setItem("ocw:inbox-unlocked", "1");
       setInboxUnlocked(true);
@@ -188,6 +211,7 @@ export function Sidebar(props: Props) {
     window.addEventListener(INBOX_UNLOCK, unlock);
     return () => {
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener(ACCOUNT_CHANGED, onFocus);
       window.removeEventListener(INBOX_UNLOCK, unlock);
     };
   }, []);
@@ -263,7 +287,6 @@ export function Sidebar(props: Props) {
   };
   useEffect(() => {
     if (!rowMenu) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeRowMenu();
     // Scrolling an ANCESTOR of the anchor row detaches the fixed menu from it — dismiss.
     // Filter by containment: unrelated scrollers (the transcript auto-follow during a
     // streaming turn fires constantly) must not close the menu.
@@ -271,12 +294,8 @@ export function Sidebar(props: Props) {
       const t = e.target;
       if (t === document || (t instanceof Node && t.contains(rowMenu.anchor))) closeRowMenu();
     };
-    window.addEventListener("keydown", onKey);
     window.addEventListener("scroll", onScroll, true);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", onScroll, true);
-    };
+    return () => window.removeEventListener("scroll", onScroll, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowMenu]);
   const [showArchived, setShowArchived] = useState(false);
@@ -319,10 +338,6 @@ export function Sidebar(props: Props) {
     setLayout(next);
     setNavLayout(next).catch(() => {});
   };
-  // Chronological RECENT list: cap at RECENT_PEEK with a Show more/less toggle so the sidebar
-  // doesn't grow unbounded.
-  const RECENT_PEEK = 4;
-  const [recentExpanded, setRecentExpanded] = useState(false);
   // The RECENT-header group/filter popover (§20). Filter = show only these personas (empty = all).
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const [filterPersonas, setFilterPersonas] = useState<Set<string>>(new Set());
@@ -501,7 +516,7 @@ export function Sidebar(props: Props) {
         </button>
         {menuOpen && (
           <>
-            <div className="fixed inset-0 z-40" onClick={closeRowMenu} />
+            <MenuBackdrop layer="z-40" onClose={closeRowMenu} />
             <div
               className="fixed z-50 w-40 rounded-xl border border-line bg-panel shadow-xl py-1"
               style={{ top: rowMenu!.top, left: rowMenu!.left }}
@@ -714,7 +729,7 @@ export function Sidebar(props: Props) {
           </button>
         </div>
         <div className="space-y-0.5">
-          {apps.map((a) => (
+          <Peek first={5} rows={apps.map((a) => (
             <button
               key={a.id}
               className="w-full flex items-center gap-2 px-1.5 py-1 rounded-lg text-left hover:bg-paper"
@@ -727,7 +742,7 @@ export function Sidebar(props: Props) {
               </span>
               <div className="text-[13px] text-ink truncate flex-1">{a.title}</div>
             </button>
-          ))}
+          ))} />
         </div>
       </div>
     ) : null;
@@ -748,7 +763,7 @@ export function Sidebar(props: Props) {
           </button>
         </div>
         <div className="space-y-0.5">
-          {agentSystems.map((s) => (
+          <Peek first={5} rows={agentSystems.map((s) => (
             <button
               key={s.id}
               className="w-full flex items-center gap-2 px-1.5 py-1 rounded-lg text-left hover:bg-paper"
@@ -759,7 +774,7 @@ export function Sidebar(props: Props) {
               <Icon name="branch" size={13} className="w-5 shrink-0 text-faint" />
               <div className="text-[13px] text-ink truncate flex-1">{s.title}</div>
             </button>
-          ))}
+          ))} />
         </div>
       </div>
     ) : null;
@@ -771,7 +786,10 @@ export function Sidebar(props: Props) {
           Scheduled
         </div>
         <div className="space-y-0.5">
-          {automations.map((a) => (
+          {/* A list too long to show keeps the ones with new results in sight. */}
+          <Peek first={5} rows={(automations.length > 6
+            ? [...automations].sort((a, b) => Number(!!b.unseen_runs) - Number(!!a.unseen_runs))
+            : automations).map((a) => (
             <button
               key={a.id}
               className="w-full flex items-center gap-2 px-1.5 py-1 rounded-lg text-left hover:bg-paper"
@@ -788,7 +806,7 @@ export function Sidebar(props: Props) {
                 title={`${a.unseen_runs || 0} new run${(a.unseen_runs || 0) > 1 ? "s" : ""}${a.unseen_failed ? " — the latest failed" : ""}`}
               />
             </button>
-          ))}
+          ))} />
         </div>
       </div>
     ) : null;
@@ -797,7 +815,6 @@ export function Sidebar(props: Props) {
   // folders here (pinned first, most recent next; archived hidden). Click opens the Project
   // page; "+" is the existing folder picker. The per-persona Codex-style accordion below
   // still groups Code/Ops sessions by folder — this band is the cross-persona entry point.
-  const [projectsShowAll, setProjectsShowAll] = useState(false);
   // Which groups are open. Expanded state is per-session-of-the-app, not persisted: the
   // list is short and a group you opened to find something should not stay open forever.
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
@@ -843,8 +860,6 @@ export function Sidebar(props: Props) {
   const projectsBand = () => {
     const live = props.projects.filter((p) => !p.archived);
     const archived = props.projects.filter((p) => p.archived);
-    const PEEK = 6;
-    const shown = projectsShowAll ? live : live.slice(0, PEEK);
     const sessionsIn = (id: string) =>
       props.sessions
         .filter((s) => s.project_id === id && !s.archived && !s.session_id.startsWith("__"))
@@ -873,7 +888,7 @@ export function Sidebar(props: Props) {
           </div>
         ) : (
           <div className="space-y-0.5">
-            {shown.map((p) => {
+            <Peek first={6} rows={live.map((p) => {
               const open = expandedProjects.has(p.id);
               const rows = open ? sessionsIn(p.id) : [];
               return (
@@ -947,15 +962,7 @@ export function Sidebar(props: Props) {
                   )}
                 </div>
               );
-            })}
-            {live.length > PEEK && (
-              <button
-                className="px-2 py-1 text-[12px] text-faint hover:text-ink"
-                onClick={() => setProjectsShowAll((v) => !v)}
-              >
-                {projectsShowAll ? t("Show less") : `${t("Show")} ${live.length - PEEK} ${t("more")}`}
-              </button>
-            )}
+            })} />
           </div>
         )}
         {archived.length > 0 && (
@@ -1018,7 +1025,7 @@ export function Sidebar(props: Props) {
       </button>
       {groupMenuOpen && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setGroupMenuOpen(false)} />
+          <MenuBackdrop layer="z-40" onClose={() => setGroupMenuOpen(false)} />
           <div
             className="absolute right-0 top-7 z-50 w-56 rounded-xl border border-line bg-panel shadow-xl p-1.5"
             role="menu"
@@ -1444,22 +1451,7 @@ export function Sidebar(props: Props) {
                   {normalizedQuery ? "No matching conversations." : "No conversations yet."}
                 </div>
               ) : (
-                <>
-                  {(recentExpanded
-                    ? recentSessions
-                    : recentSessions.slice(0, RECENT_PEEK)
-                  ).map((s) => cardRow(s))}
-                  {recentSessions.length > RECENT_PEEK && (
-                    <button
-                      className="w-full text-left px-2 py-1.5 text-[12px] text-muted hover:text-ink"
-                      onClick={() => setRecentExpanded((v) => !v)}
-                    >
-                      {recentExpanded
-                        ? "Show less"
-                        : `Show ${recentSessions.length - RECENT_PEEK} more`}
-                    </button>
-                  )}
-                </>
+                <Peek first={4} rows={recentSessions.map((s) => cardRow(s))} />
               )}
             </div>
             )}
@@ -1478,7 +1470,7 @@ export function Sidebar(props: Props) {
         <div className="relative">
           {appMenuOpen && (
             <>
-              <div className="fixed inset-0 z-30" onClick={() => setAppMenuOpen(false)} />
+              <MenuBackdrop onClose={() => setAppMenuOpen(false)} />
               <div
                 className="absolute z-40 bottom-full left-0 right-0 mb-1 rounded-xl border border-line bg-panel shadow-2xl py-1"
                 data-testid="account-menu"
@@ -1743,7 +1735,7 @@ function NewSessionSplit({
       </div>
       {open && (
         <>
-          <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
+          <MenuBackdrop layer="z-20" onClose={() => setOpen(false)} />
           <div className="newsplit-menu absolute left-3 right-3 mt-1 z-30 bg-panel border border-line rounded-xl2 shadow-xl p-1">
             <div className="px-2 py-1 text-[10.5px] text-faint font-semibold">
               Start a session as

@@ -4,7 +4,7 @@ import { AutomationFlow } from "./AutomationFlow";
 import { FlowNodePanel } from "./FlowNodePanel";
 import { useT } from "../i18n";
 import { LibrarySearch, matchesSearch } from "./LibrarySearch";
-import { RunSettings, ScheduleFields, fromCron, modeLabel, toCron } from "./RunSettings";
+import { RunSettings, ScheduleFields, fromCron, modeLabel, toCron, useModelName } from "./RunSettings";
 export { RunSettings, modeLabel };
 import {
   createAutomation,
@@ -569,6 +569,7 @@ function TaskDetail({
   ) => void;
   onRunNow: (taskId: string, title?: string) => void | Promise<void>;
 }) {
+  const modelName = useModelName();
   const [task, setTask] = useState<Automation | null>(null);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
   const [shared, setShared] = useState<{ text: string; tone: "error" | "info" } | null>(null);
@@ -790,7 +791,7 @@ function TaskDetail({
             {task.schedule_raw?.timezone && task.schedule_raw.timezone !== "local" ? ", " + task.schedule_raw.timezone : ""}
             <span data-testid="task-run-settings">
               {" · "}
-              {task.model || "default model"} · {modeLabel(task.mode)}
+              {modelName(task.model) || "default model"} · {modeLabel(task.mode)}
             </span>
           </div>
         )}

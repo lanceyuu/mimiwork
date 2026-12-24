@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   getAudit,
   getSettings,
@@ -7,57 +7,97 @@ import {
   type QualitatiCreditRow,
   type QualitatiCredits,
 } from "../api";
-import { PanelHead } from "./IntegrationsView";
-import { EdgeRadar } from "./EdgeRadar";
-import { FiveABars } from "./FiveABars";
+import { humanizeAsk, humanizeTool, type HumanLine } from "../humanize";
 import { useT } from "../i18n";
 import type { EdgeProfile, FiveAProfile } from "../timesaved";
+import type { SessionInfo } from "../types";
+import { TitleText } from "./ApprovalCard";
+import { EdgeRadar } from "./EdgeRadar";
+import { FiveABars } from "./FiveABars";
+import { Icon } from "./Icon";
+import { PanelHead } from "./IntegrationsView";
 
-// Activity — connector/browser tool history, restructured onto the IntegrationsView page shell
-// (centered panel + PanelHead + cards), replacing the legacy `page-view` layout. Read-only:
-// filterable, with sanitized arguments.
+// Activity: what Mimi did, one plain line for each action, with the tool's name and its
+// arguments behind a click. Read-only.
 const CARD = "rounded-xl2 border border-line bg-panel";
 const INPUT = "px-3 py-1.5 rounded-lg border border-line bg-paper text-[13px] text-ink outline-none focus:border-accent";
-const BTN_ACCENT = "text-[12.5px] px-3 py-1.5 rounded-lg bg-ink text-paper shrink-0";
 
-export function AuditView({ site = "global" }: { site?: "global" | "cn" }) {
+/** The log keeps every step of an action (proposed, asked, allowed, started, finished), newest
+ *  first. Here one action is one group. */
+// ponytail: two identical calls made at the same moment fold into one; a call id in the log would tell them apart.
+export function foldActions(events: AuditEvent[]): AuditEvent[][] {
+  const open = new Map<string, AuditEvent[]>();
+  const actions: AuditEvent[][] = [];
+  for (const ev of events) {
+    const key = JSON.stringify([ev.session_id, ev.tool, ev.args]);
+    let steps = open.get(key);
+    if (!steps) {
+      steps = [];
+      open.set(key, steps);
+      actions.push(steps);
+    }
+    steps.push(ev);
+    if (ev.stage === "proposed") open.delete(key);
+  }
+  return actions;
+}
+
+/** How an action ended. "" for the usual case: it ran and nobody had to be asked. */
+export function outcomeOf(steps: AuditEvent[]): "" | "You allowed it" | "Not allowed" | "Not answered" | "Stopped" | "Failed" {
+  const had = (status: string) => steps.some((s) => s.status === status);
+  if (had("denied")) return "Not allowed";
+  if (/requested$|^plan_proposed$/.test(steps[0].stage)) return "Not answered";
+  if (had("interrupted") || had("indeterminate")) return "Stopped";
+  if (steps.some((s) => s.stage === "finished" && s.status !== "ok")) return "Failed";
+  return had("approved") ? "You allowed it" : "";
+}
+
+const lineOf = (steps: AuditEvent[]): HumanLine =>
+  (/^Not /.test(outcomeOf(steps)) ? humanizeAsk : humanizeTool)(steps[0].tool, steps[0].args);
+
+/** The log is stamped in UTC and does not say so. */
+const localTime = (stamp: string) => {
+  const at = new Date(stamp.replace(" ", "T") + "Z");
+  return Number.isNaN(at.getTime()) ? stamp : at.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+};
+
+export function AuditView({ site = "global", sessions = [], onOpenSession }: {
+  site?: "global" | "cn";
+  sessions?: SessionInfo[];
+  onOpenSession?: (session: SessionInfo) => void;
+}) {
   const t = useT();
   const [edge, setEdge] = useState<EdgeProfile | null>(null);
   const [fiveA, setFiveA] = useState<FiveAProfile | null>(null);
-  const [events, setEvents] = useState<AuditEvent[]>([]);
-  const [sessionFilter, setSessionFilter] = useState("");
-  const [connectorFilter, setConnectorFilter] = useState("");
-  const [toolFilter, setToolFilter] = useState("");
+  const [events, setEvents] = useState<AuditEvent[] | null>(null);
+  const [query, setQuery] = useState("");
   const [credits, setCredits] = useState<QualitatiCredits | null>(null);
-  // An empty list means three different things; saying "nothing yet" after a typo in a
-  // filter, or after the server failed to answer, reads as "nothing was ever logged".
-  const [empty, setEmpty] = useState<"none" | "filtered" | "failed">("none");
+  // An empty list means three different things; saying "nothing yet" after a typo in the
+  // search, or after the server failed to answer, reads as "nothing was ever done".
+  const [failed, setFailed] = useState(false);
 
-  const load = (filter: { session_id?: string; connector?: string; tool?: string }) =>
-    getAudit({ limit: 150, ...filter })
+  const load = () =>
+    getAudit({ limit: 500 })
       .then((rows) => {
         setEvents(rows);
-        setEmpty(Object.values(filter).some(Boolean) ? "filtered" : "none");
+        setFailed(false);
       })
       .catch(() => {
         setEvents([]);
-        setEmpty("failed");
+        setFailed(true);
       });
-  const refresh = () =>
-    load({
-      session_id: sessionFilter.trim() || undefined,
-      connector: connectorFilter.trim() || undefined,
-      tool: toolFilter.trim() || undefined,
-    });
-  const clearFilters = () => {
-    setSessionFilter("");
-    setConnectorFilter("");
-    setToolFilter("");
-    load({});
-  };
+  const chat = (steps: AuditEvent[]) => sessions.find((x) => x.session_id === steps[0].session_id);
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const actions = useMemo(() => foldActions(events ?? []), [events]);
+  const shown = actions.filter((steps) => {
+    const line = lineOf(steps);
+    const text = [line.pre, line.obj, line.post, t(outcomeOf(steps)), steps[0].tool, steps[0].connector, chat(steps)?.title,
+      formatAuditArgs(steps[0].args)].join(" ").toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
 
   useEffect(() => {
-    load({});
+    void load();
     // Credits load alongside the tool log; signed out, the panel simply isn't there.
     let active = true;
     qualitatiCredits(50, site)
@@ -90,8 +130,8 @@ export function AuditView({ site = "global" }: { site?: "global" | "cn" }) {
               // Cost is only on this page for a QualiTaTi account; promising it to a
               // bring-your-own-key user sends them looking for a number that is not there.
               credits?.ok
-                ? "What ran, and what it cost. Tool arguments are sanitized before storage."
-                : "What ran. Tool arguments are sanitized before storage."
+                ? "What Mimi did, and what it cost. Passwords and message texts are left out."
+                : "What Mimi did. Passwords and message texts are left out."
             }
           />
 
@@ -126,34 +166,31 @@ export function AuditView({ site = "global" }: { site?: "global" | "cn" }) {
 
           {credits?.ok && <CreditsPanel credits={credits} />}
 
-          <div className="flex items-center gap-2 flex-wrap mb-4">
-            <input className={INPUT} placeholder="session id" value={sessionFilter} onChange={(e) => setSessionFilter(e.target.value)} />
-            <input className={INPUT} placeholder="connector" value={connectorFilter} onChange={(e) => setConnectorFilter(e.target.value)} />
-            <input className={INPUT} placeholder="tool" value={toolFilter} onChange={(e) => setToolFilter(e.target.value)} />
-            <button className={BTN_ACCENT} onClick={refresh}>
-              Filter
-            </button>
-          </div>
+          {actions.length > 0 && (
+            <input className={INPUT + " w-full mb-3"} type="search" placeholder={t("Search what Mimi did")}
+              aria-label={t("Search what Mimi did")} data-testid="activity-search" value={query} onChange={(e) => setQuery(e.target.value)} />
+          )}
 
-          {events.length === 0 ? (
+          {events === null ? null : shown.length === 0 ? (
             <div className={CARD + " p-4 text-[13px] text-muted"} data-testid="activity-empty">
-              {empty === "filtered" ? (
+              {failed ? (
                 <>
-                  Nothing matches these filters.{" "}
-                  <button className="text-accent hover:underline" onClick={clearFilters}>
-                    Clear filters
-                  </button>
+                  {t("Activity could not be loaded.")}{" "}
+                  <button className="text-accent hover:underline" onClick={() => void load()}>{t("Try again")}</button>
                 </>
-              ) : empty === "failed" ? (
-                "Activity could not be loaded. Press Filter to try again."
+              ) : actions.length ? (
+                <>
+                  {t("Nothing here matches your search.")}{" "}
+                  <button className="text-accent hover:underline" onClick={() => setQuery("")}>{t("Clear search")}</button>
+                </>
               ) : (
-                "No audit events yet."
+                t("Nothing yet. What Mimi does for you is listed here.")
               )}
             </div>
           ) : (
-            <div className="space-y-2">
-              {events.map((ev) => (
-                <AuditRow ev={ev} key={ev.id} />
+            <div className={CARD}>
+              {shown.map((steps) => (
+                <ActionRow steps={steps} key={steps[0].id} chat={chat(steps)} onOpenSession={onOpenSession} />
               ))}
             </div>
           )}
@@ -244,31 +281,38 @@ function CreditRow({ row }: { row: QualitatiCreditRow }) {
   );
 }
 
-function AuditRow({ ev }: { ev: AuditEvent }) {
+function ActionRow({ steps, chat, onOpenSession }: {
+  steps: AuditEvent[]; chat?: SessionInfo; onOpenSession?: (session: SessionInfo) => void;
+}) {
+  const t = useT();
+  const [ev] = steps;
+  const outcome = outcomeOf(steps);
+  const preview = steps.find((s) => s.result_preview)?.result_preview;
+  const reasons = [...new Set(steps.map((s) => s.reason).filter(Boolean))].join(" · ");
   return (
-    <div className={CARD + " p-3.5"}>
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="font-mono text-[12.5px] font-medium text-ink">{ev.tool}</span>
-        <span className="text-[11.5px] text-faint">
-          {ev.connector || "tool"} · {ev.stage || ev.status || "event"} · {ev.timestamp}
-        </span>
+    <details className="group border-t border-line first:border-t-0" data-testid="activity-row">
+      <summary className="list-none [&::-webkit-details-marker]:hidden px-4 py-2.5 flex items-baseline gap-3 cursor-pointer text-[13px]">
+        <Icon name="chevronRight" size={12} className="shrink-0 self-center text-faint group-open:rotate-90" />
+        <span className="min-w-0 flex-1 truncate text-ink"><TitleText line={lineOf(steps)} /></span>
+        {outcome && <span className="shrink-0 text-[12px] text-muted">{t(outcome)}</span>}
+        <time className="shrink-0 text-[12px] text-faint tabular-nums">{localTime(ev.timestamp)}</time>
+      </summary>
+      <div className="pl-10 pr-4 pb-3 space-y-1 text-[11.5px] text-muted break-words">
+        {chat && onOpenSession && (
+          <button className="block max-w-full truncate text-[12.5px] text-accent hover:underline" data-no-translate onClick={() => onOpenSession(chat)}>
+            {chat.title || chat.session_id}
+          </button>
+        )}
+        <div className="font-mono" data-no-translate>{[ev.connector, ev.tool, formatAuditArgs(ev.args)].filter(Boolean).join("  ")}</div>
+        {ev.resource && <div data-no-translate>{ev.resource}</div>}
+        {(reasons || preview) && <div className="text-faint" data-no-translate>{[reasons, preview].filter(Boolean).join(" · ")}</div>}
       </div>
-      <div className="text-[11.5px] text-muted mt-0.5">
-        session {ev.session_id || "-"} {ev.approval ? `· ${ev.approval}` : ""} {ev.status ? `· ${ev.status}` : ""}
-      </div>
-      {ev.resource && <div className="text-[11.5px] text-faint mt-0.5">resource: {ev.resource}</div>}
-      {ev.args && Object.keys(ev.args).length > 0 && (
-        <div className="font-mono text-[11.5px] text-muted mt-1.5 break-words">{formatAuditArgs(ev.args)}</div>
-      )}
-      {(ev.reason || ev.result_preview) && (
-        <div className="text-[11.5px] text-faint mt-1">{ev.reason || ev.result_preview}</div>
-      )}
-    </div>
+    </details>
   );
 }
 
-function formatAuditArgs(args: Record<string, any>) {
-  return Object.entries(args)
+function formatAuditArgs(args: Record<string, any> | null) {
+  return Object.entries(args ?? {})
     .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
     .join("  ");
 }

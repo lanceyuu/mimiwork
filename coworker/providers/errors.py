@@ -148,15 +148,19 @@ def friendly_gateway_error(exc: Exception, *, paid_exhausted: bool = False) -> O
 
 def friendly_model_error(model: str, exc: Exception) -> Optional[str]:
     """One actionable sentence for "your account can't use this model" failures, or None."""
+    from .matrix import model_labels
+
     text = str(exc).lower()
+    status = _status(exc)
+    name = model_labels().get(model, model).split(" · ")[0]  # as the model menu calls it
     no_access = (
-        f"Your account doesn't have access to {model} — new models can roll out "
+        f"Your account doesn't have access to {name} — new models can roll out "
         "gradually or require a plan upgrade. Pick a different model, or check "
         "the provider's console for availability."
     )
-    if any(marker in text for marker in _NO_QUOTA):
+    if any(marker in text for marker in _NO_QUOTA) or status == 402:
         return (
-            f"Your account is out of quota for {model} — add credits or raise the limit "
+            f"Your account is out of quota for {name} — add credits or raise the limit "
             "in the provider's billing console, or pick a different model."
         )
     if any(marker in text for marker in _NO_ACCESS):
@@ -198,6 +202,17 @@ _STATUS_IN_TEXT = re.compile(
 )
 
 
+def _status(exc: Exception) -> Optional[int]:
+    """The HTTP status behind a provider failure, from the exception or its text."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return status
+    found = _STATUS_IN_TEXT.search(str(exc))
+    return int(found.group(1)) if found else None
+
+
 def is_transient(exc: Exception) -> bool:
     """True when a provider failure looks momentary (429/5xx/timeouts/network)."""
     text = str(exc).lower()
@@ -220,13 +235,25 @@ def is_transient(exc: Exception) -> bool:
     return any(k in name for k in ("timeout", "connecterror", "connectionerror", "ratelimit", "apiconnection"))
 
 
-def friendly_transient_error(exc: Exception) -> Optional[str]:
-    """Plain-language terminal message for a temporary failure after retries are spent."""
+def friendly_transient_error(exc: Exception, retried: bool = False) -> Optional[str]:
+    """Plain words for a temporary failure. Only a chat tries again by itself (`retried`); an
+    app's question, a draft in Mail and the Test button make one call."""
     if not is_transient(exc):
         return None
+    tried = "MimiWork retried automatically, but the service is still not responding. " if retried else ""
+    return f"The model service is temporarily unavailable. {tried}Your work is safe. Try again in a moment."
+
+
+def friendly_error(
+    exc: Exception, model: str = "", *, paid_exhausted: bool = False, retried: bool = False
+) -> Optional[str]:
+    """What went wrong with a model call and what to do about it, or None when this file does
+    not know the failure."""
     return (
-        "The model service is temporarily unavailable. MimiWork retried automatically, "
-        "but the service is still not responding. Your work is safe — try again in a moment."
+        friendly_gateway_error(exc, paid_exhausted=paid_exhausted)
+        or friendly_model_error(model, exc)
+        or friendly_credential_error(exc)
+        or friendly_transient_error(exc, retried)
     )
 
 

@@ -37,7 +37,7 @@ def test_no_access_errors_are_translated():
         "'The model `gpt-5.6-sol` does not exist or you do not have access to it.'}}"
     )
     msg = friendly_model_error("gpt-5.6-sol", exc)
-    assert msg and "doesn't have access to gpt-5.6-sol" in msg
+    assert msg and "doesn't have access to GPT-5.6 Sol" in msg
 
     # Anthropic's 404 body is type not_found_error + "model: <id>"
     exc = RuntimeError(
@@ -45,7 +45,7 @@ def test_no_access_errors_are_translated():
         "'message': 'model: claude-fable-5'}}"
     )
     msg = friendly_model_error("anthropic:claude-fable-5", exc)
-    assert msg and "doesn't have access to anthropic:claude-fable-5" in msg
+    assert msg and "doesn't have access to Claude Fable 5" in msg
 
 
 def test_quota_errors_are_translated():
@@ -54,7 +54,7 @@ def test_quota_errors_are_translated():
         "'You exceeded your current quota, please check your plan and billing details.'}}"
     )
     msg = friendly_model_error("gpt-5.6-sol", exc)
-    assert msg and "out of quota for gpt-5.6-sol" in msg
+    assert msg and "out of quota for GPT-5.6 Sol" in msg
 
     exc = RuntimeError(
         "Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', "
@@ -111,6 +111,12 @@ def test_an_empty_balance_points_at_the_top_up_page():
     assert is_transient(exc) is False
     msg = friendly_gateway_error(exc)
     assert msg and "qualitati.com/recharge" in msg and "Mimi Puppy" in msg
+
+
+def test_a_provider_that_wants_paying_says_so_in_plain_words():
+    exc = RuntimeError("Error code: 402 - {'error': {'message': 'Insufficient Balance', 'type': 'unknown_error'}}")
+    msg = friendly_model_error("deepseek:deepseek-chat", exc)
+    assert msg and "out of quota" in msg and "add credits" in msg
 
 
 def test_a_busy_gateway_is_still_a_retry():

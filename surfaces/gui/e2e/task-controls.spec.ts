@@ -17,6 +17,24 @@ test("a silent task shows a live status and can be stopped with Escape", async (
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeVisible();
 });
 
+test("Escape closes an open menu and leaves the running task alone", async ({ page }) => {
+  await page.goto("/");
+  await page.getByTitle("Weekly plan 1").first().click();
+  const box = page.getByPlaceholder(/Ask Mimi|steer it mid-run/);
+  await box.fill("wait silently");
+  await box.press("Enter");
+  const stop = page.getByRole("button", { name: "Stop task" });
+  await expect(stop).toBeVisible();
+  for (const [opener, menu] of [['[title^="Mode:"]', "mode-menu"], ['[data-testid="account-row"]', "account-menu"]]) {
+    await page.locator(opener).last().click();
+    await expect(page.getByTestId(menu)).toBeVisible();
+    await box.focus(); // where Escape would stop the task
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId(menu)).toHaveCount(0);
+  }
+  await expect(stop).toBeVisible();
+});
+
 test("Steer is visible alongside Stop task while typing a newer instruction", async ({ page }) => {
   await page.goto("/");
   await page.getByTitle("Weekly plan 1").first().click();
@@ -83,6 +101,20 @@ test("Force stop uses a separate connection and reports a failed delivery before
   await expect(page.getByText("Interrupted.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeVisible();
   expect(attempts).toBe(2);
+});
+
+test("a chat opened while Mimi writes shows the reply from its first word and goes on from there", async ({ page }) => {
+  let send: (type: string, data?: object) => void = () => {};
+  await page.routeWebSocket(/\/ws\/session\//, (ws) => {
+    send = (type, data = {}) => ws.send(JSON.stringify({ type, data }));
+    send("ready", { running: true, running_since: Date.now() / 1000 });
+    send("session_status", { running: true, reply: { text: "Trust changes in three ways. " + "It takes time. ".repeat(20), reasoning: "" } });
+    send("assistant_delta", { text: "Then it holds." });
+  });
+  await page.goto("/");
+  await page.getByTitle("Weekly plan 1").first().click();
+  await expect(page.getByText(/^Trust changes in three ways\. It takes time\..* Then it holds\./)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop task" })).toBeVisible();
 });
 
 test("messages typed while Mimi was busy show once when their queued turn starts", async ({ page }) => {

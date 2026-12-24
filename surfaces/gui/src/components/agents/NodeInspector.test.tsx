@@ -88,6 +88,15 @@ describe("NodeInspector", () => {
     expect(screen.getByText("What should the person check?")).toBeTruthy();
   });
 
+  it("a review's connections say when they are used, in the words of its buttons", () => {
+    const edge: AgentEdge = { from: "a", to: "b", kind: "flow", label: "", max_rounds: null };
+    const p = setup(node({ kind: "review" }), [edge, { ...edge, from: "b", to: "a" }]);
+    expect(screen.getByText("When you ask for changes, the draft goes back to the agent that wrote it.")).toBeTruthy();
+    expect(screen.queryByLabelText("Loop limit for the connection to Checker")).toBeNull();
+    fireEvent.change(screen.getByLabelText("When the work goes to Checker"), { target: { value: "changes" } });
+    expect(p.onEdgeChange).toHaveBeenCalledWith(edge, { max_rounds: 3, label: "revise" });
+  });
+
   it("a connection can be made to loop back with a round limit, or removed", () => {
     const edge: AgentEdge = { from: "a", to: "b", kind: "flow", label: "", max_rounds: null };
     const p = setup(node(), [edge]);

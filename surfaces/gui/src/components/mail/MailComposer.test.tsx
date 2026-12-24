@@ -87,6 +87,82 @@ describe("MailComposer", () => {
     expect(screen.queryByTestId("mail-restore")).toBeNull();
   });
 
+  it("takes files that are chosen, dropped or pasted, and shows them again before sending", () => {
+    const onAttach = vi.fn();
+    const onDetach = vi.fn();
+    const files = [{ id: "f1", name: "plan.pdf", mime: "application/pdf", size: 48213 }];
+    render(<MailComposer draft={{ ...REPLY, files }} busy="" onEdit={vi.fn()} onSend={vi.fn()} onDiscard={vi.fn()}
+      onAttach={onAttach} onDetach={onDetach} />);
+    const file = new File(["x"], "photo.png", { type: "image/png" });
+    fireEvent.change(screen.getByTestId("mail-attach-input"), { target: { files: [file] } });
+    fireEvent.drop(screen.getByTestId("mail-composer"), { dataTransfer: { files: [file], types: ["Files"] } });
+    const body = screen.getByTestId("mail-draft-body");
+    fireEvent.paste(body, { clipboardData: { files: [file], getData: () => "" } });
+    expect(onAttach.mock.calls).toEqual([[[file]], [[file]], [[file]]]);
+    // Words copied from a document bring a picture of themselves along; the words are meant.
+    fireEvent.paste(body, { clipboardData: { files: [file], getData: () => "the words" } });
+    expect(onAttach).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId("mail-draft-files").textContent).toContain("plan.pdf47 KB");
+    fireEvent.click(screen.getByRole("button", { name: "Remove: plan.pdf" }));
+    expect(onDetach).toHaveBeenCalledWith("f1");
+    fireEvent.keyDown(body, { key: "Enter", metaKey: true });
+    expect(screen.getByTestId("mail-review-files").textContent).toContain("plan.pdf");
+  });
+
+  it("waits with sending while a file is on its way", () => {
+    render(<MailComposer draft={REPLY} busy="" attaching onEdit={vi.fn()} onSend={vi.fn()} onDiscard={vi.fn()} onAttach={vi.fn()} />);
+    expect(screen.getByTestId("mail-send")).toHaveProperty("disabled", true);
+    expect(screen.getByTestId("mail-draft-body")).toHaveProperty("disabled", false);
+  });
+
+  it.each(["I have attached the plan.", "Vedlagt er planen.", "Vous trouverez le plan ci-joint.", "计划见附件。"])(
+    "points out a promised file that is missing: %s", (body) => {
+      show({ ...REPLY, body });
+      fireEvent.click(screen.getByTestId("mail-send"));
+      expect(screen.getByTestId("mail-review").textContent).toContain("mentions a file, and none is attached");
+    });
+
+  it("offers to write an empty reply from the email, and an empty new message once told what it is for", () => {
+    const { onRewrite } = show({ ...REPLY, body: "" });
+    expect(screen.getByTestId("mail-rewrite").textContent).toBe("Write it for me");
+    fireEvent.click(screen.getByTestId("mail-rewrite"));
+    expect(onRewrite).toHaveBeenCalledWith("");
+    cleanup();
+    const fresh = { ...REPLY, reply: false, thread_key: "", answers: "", to: "", subject: "", body: "" };
+    const second = show(fresh);
+    expect(screen.getByTestId("mail-rewrite")).toHaveProperty("disabled", true);
+    fireEvent.change(screen.getByTestId("mail-rewrite-guidance"), { target: { value: "ask Ana about the venue" } });
+    fireEvent.click(screen.getByTestId("mail-rewrite"));
+    expect(second.onRewrite).toHaveBeenCalledWith("ask Ana about the venue");
+  });
+
+  it("shows the message being forwarded, and sends a new message with brackets only after pointing them out", () => {
+    show({ ...REPLY, reply: false, forward: true, thread_key: "", quote: "---------- Forwarded message ----------\nFrom: Ben", body: "See [link]." });
+    expect(screen.getByTestId("mail-passed-on").textContent).toContain("From: Ben");
+    expect(screen.getByTestId("mail-gaps")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("mail-send"));
+    expect(screen.getByTestId("mail-review").textContent).toContain("Fill in the details in brackets");
+  });
+
+  it("points out other words in brackets in a reply, and lets it go", () => {
+    show({ ...REPLY, body: "We will be [number of people] on Friday." });
+    expect(screen.getByTestId("mail-gaps")).toBeTruthy();
+    expect(screen.getByTestId("mail-send")).toHaveProperty("disabled", false);
+    cleanup();
+    show({ ...REPLY, body: "As shown before [1], and [here](https://example.com)." });
+    expect(screen.queryByTestId("mail-gaps")).toBeNull();
+  });
+
+  it("lets go of a draft with nothing of the user's in it without asking", () => {
+    const { onDiscard } = show({ ...REPLY, body: " " });
+    fireEvent.click(screen.getByTestId("mail-discard"));
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+    cleanup();
+    const second = show({ ...REPLY, body: "", files: [{ id: "f1", name: "plan.pdf", mime: "", size: 1 }] });
+    fireEvent.click(screen.getByTestId("mail-discard"));
+    expect(second.onDiscard).not.toHaveBeenCalled();
+  });
+
   it("discards only after being asked", () => {
     const { onDiscard } = show();
     fireEvent.click(screen.getByTestId("mail-discard"));

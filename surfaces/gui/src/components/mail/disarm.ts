@@ -37,6 +37,7 @@ const focusOf = own<Element | null>(Document.prototype, "activeElement");
 const tagOf = own<string>(Element.prototype, "localName");
 const markupOf = own<string>(Element.prototype, "outerHTML");
 const heightOf = own<number>(Element.prototype, "scrollHeight");
+const widthOf = own<number>(Element.prototype, "scrollWidth");
 const urlOf = own<string>(Document.prototype, "URL");
 const stateOf = own<string>(Document.prototype, "readyState");
 const all = (doc: Document, selector: string): Element[] =>
@@ -106,6 +107,13 @@ export function focusedAddress(doc: Document): string {
 export function contentHeight(doc: Document): number {
   const root = rootOf(doc);
   return root ? heightOf(root) : 0;
+}
+
+/** How wide the email needs to be: more than its frame when it holds something, a wide
+ *  table say, that cannot be made narrower. */
+export function contentWidth(doc: Document): number {
+  const root = rootOf(doc);
+  return root ? widthOf(root) : 0;
 }
 
 /** True once the frame holds the email itself, read to the end. Its remote images may

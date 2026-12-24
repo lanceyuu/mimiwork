@@ -130,6 +130,7 @@ class FakeMailServer:
 class FakeMailConnection:
     def __init__(self, server: FakeMailServer):
         self.server = server
+        self.capabilities = tuple(server.capabilities.split())
         self.selected = ""
         self._untagged: dict[str, list] = {}
 
@@ -144,6 +145,10 @@ class FakeMailConnection:
         if password != self.server.password:
             raise imaplib.IMAP4.error("[AUTHENTICATIONFAILED] Invalid credentials")
         return "OK", [b"Logged in"]
+
+    def xatom(self, name, *args):
+        self.server.log.append((name, *args))
+        return "OK", [b""]
 
     def capability(self):
         return "OK", [self.server.capabilities.encode()]
@@ -199,6 +204,12 @@ class FakeMailConnection:
                 change = box[uid][1].add if args[1].startswith("+") else box[uid][1].discard
                 change("\\Seen")
             return "OK", [None]
+        if command == "COPY":
+            target = args[1].strip('"')
+            for uid in self._uids(box, args[0]):
+                message, flags = box[uid]
+                self.server.folders[target][self.server.add(target, message)][1] = set(flags)
+            return "OK", [None]
         if command == "MOVE":
             if "MOVE" not in self.server.capabilities.split():
                 raise imaplib.IMAP4.error("BAD unknown command MOVE")
@@ -232,6 +243,8 @@ class FakeMailConnection:
         if m := re.fullmatch(r"SINCE (\d{2})-(\w{3})-(\d{4})", text):
             since = datetime(int(m.group(3)), MONTHS.index(m.group(2)) + 1, int(m.group(1))).date()
             return [u for u in uids if parsedate_to_datetime(box[u][0]["Date"]).date() >= since]
+        if m := re.fullmatch(r'HEADER MESSAGE-ID "(.*)"', text):
+            return [u for u in uids if m.group(1) in str(box[u][0]["Message-ID"] or "")]
         if m := re.fullmatch(r'TEXT "(.*)"', text):
             needle = m.group(1).lower()
             return [u for u in uids if needle in box[u][0].as_string().lower()]

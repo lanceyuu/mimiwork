@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures";
-import { MAIL_THREADS } from "./mail-data";
+import { MAIL_MESSAGES, MAIL_THREADS } from "./mail-data";
 import type { Page } from "@playwright/test";
 
 // Mail as a reader: the inbox as conversations, an email shown as it was sent, an
@@ -54,11 +54,115 @@ test("the inbox lists conversations, and one opens, saves its attachment and is 
 
   await page.getByTestId("mail-attachment-save").click();
   await expect(page.getByTestId("mail-attachments")).toContainText("Saved to /Users/me/Downloads/plan.pdf");
+  const shown = page.waitForRequest("**/v1/mail/attachments/reveal");
+  await page.getByTestId("mail-attachment-reveal").click();
+  expect((await shown).postDataJSON()).toEqual({ path: "/Users/me/Downloads/plan.pdf" });
 
+  // Archiving opens the next conversation, and can be undone.
   await page.getByTestId("mail-archive").click();
   await expect(rows).toHaveCount(2);
-  await expect(page.getByTestId("mail-reader")).toHaveCount(0);
-  await expect(rows.first()).toContainText("Your invoice for October");
+  await expect(page.getByTestId("mail-subject")).toHaveText("Your invoice for October");
+  await expect(page.getByTestId("mail-notice")).toContainText("Archived.");
+  await page.screenshot({ path: testInfo.outputPath("mail-archived.png") });
+  await page.getByTestId("mail-undo").click();
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByTestId("mail-subject")).toHaveText("Plan for Friday");
+});
+
+test("a morning's mail is worked through from the keyboard", async ({ page }) => {
+  await openMail(page);
+  const subject = page.getByTestId("mail-subject");
+  await page.keyboard.press("j");
+  await expect(subject).toHaveText("Plan for Friday");
+  await page.keyboard.press("j");
+  await expect(subject).toHaveText("Your invoice for October");
+  await page.keyboard.press("#");
+  await expect(subject).toHaveText("You have won");
+  await expect(page.getByTestId("mail-undo")).toBeVisible();
+  await page.keyboard.press("z");
+  await expect(subject).toHaveText("Your invoice for October");
+  await page.keyboard.press("r");
+  // The cursor is in the reply, and from there a letter is only a letter.
+  await expect(page.getByTestId("mail-draft-body")).toBeFocused();
+  await page.keyboard.type("Received, je vous remercie.");
+  await expect(page.getByTestId("mail-draft-body")).toHaveValue("Received, je vous remercie.");
+  await expect(page.getByTestId("mail-row")).toHaveCount(3);
+});
+
+test("a message is passed on with its file, to someone offered while typing", async ({ page }, testInfo) => {
+  await openMail(page);
+  await page.getByTestId("mail-row").first().click();
+  await page.getByTestId("mail-forward").click();
+  await expect(page.getByTestId("mail-draft-subject")).toHaveValue("Fwd: Re: Plan for Friday");
+  await expect(page.getByTestId("mail-draft-files")).toContainText("plan.pdf");
+  await expect(page.getByTestId("mail-draft-to")).toBeFocused();
+  await page.keyboard.type("cart");
+  await expect(page.getByTestId("mail-people")).toContainText("Ben Carter");
+  await page.screenshot({ path: testInfo.outputPath("mail-forward.png") });
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("mail-draft-to")).toHaveValue("Ben Carter <ben@example.com>, ");
+
+  // One more file, dropped on the message, and one chosen and taken out again.
+  const drop = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(["agenda"], "agenda.txt", { type: "text/plain" }));
+    return data;
+  });
+  await page.getByTestId("mail-composer").dispatchEvent("drop", { dataTransfer: drop });
+  await expect(page.getByTestId("mail-draft-files")).toContainText("agenda.txt");
+  await page.getByTestId("mail-attach-input").setInputFiles({ name: "wrong.txt", mimeType: "text/plain", buffer: Buffer.from("x") });
+  await page.getByRole("button", { name: "Remove: wrong.txt" }).click();
+  await expect(page.getByTestId("mail-draft-files")).not.toContainText("wrong.txt");
+
+  await page.getByTestId("mail-draft-body").fill("Can you bring this on Friday?");
+  await page.getByTestId("mail-draft-body").press("ControlOrMeta+Enter");
+  const review = page.getByTestId("mail-review");
+  for (const text of ["ben@example.com", "plan.pdf", "agenda.txt", "Can you bring this"]) await expect(review).toContainText(text);
+  await review.locator("summary").click();
+  await expect(review.getByText(/Shall we meet/)).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("mail-forward-review.png") });
+  await page.getByTestId("confirm-accept").click();
+  await expect(page.getByTestId("mail-sent-body")).toHaveText("Can you bring this on Friday?");
+});
+
+test("a wide email is drawn to fit, in the whole pane, and a link far down says where it goes", async ({ page }, testInfo) => {
+  const cells = Array.from({ length: 9 }, (_, i) => `<td>Column number ${i + 1}</td>`).join("");
+  const html = `<table style="white-space:nowrap"><tr>${cells}</tr></table>${"<p>One more line.</p>".repeat(90)}<a id="deep" href="https://example.com/deep">Read more</a>`;
+  await page.route("**/v1/mail/message?**", (route) =>
+    route.fulfill({ json: { ok: true, ...MAIL_MESSAGES["INBOX/3"], html, draft: "" } }));
+  await openMail(page);
+  await page.getByTestId("mail-row").nth(1).click();
+  await expect(page.getByTestId("mail-frame")).toBeVisible();
+  const at = () => page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('[data-testid="mail-frame"]')!;
+    const box = frame.getBoundingClientRect();
+    const doc = frame.contentDocument!.documentElement;
+    return {
+      width: box.width, height: box.height, room: frame.parentElement!.clientWidth,
+      cut: doc.scrollWidth - doc.clientWidth, hidden: doc.scrollHeight - doc.clientHeight,
+      gap: frame.parentElement!.getBoundingClientRect().bottom - box.bottom,
+      comments: document.querySelector(".mail-side")!.getBoundingClientRect().top - box.bottom,
+    };
+  });
+  await expect.poll(async () => (await at()).height).toBeGreaterThan(1000);
+  const drawn = await at();
+  expect(drawn.cut).toBeLessThanOrEqual(1);
+  expect(Math.abs(drawn.width - drawn.room)).toBeLessThanOrEqual(1);
+  expect(drawn.hidden).toBeLessThanOrEqual(1);
+  // Nothing is left empty beneath it, and the comments come after it.
+  expect(Math.abs(drawn.gap)).toBeLessThanOrEqual(1);
+  expect(drawn.comments).toBeGreaterThan(0);
+  await page.screenshot({ path: testInfo.outputPath("mail-wide.png") });
+
+  const frame = page.frameLocator('[data-testid="mail-frame"]');
+  await frame.locator("#deep").scrollIntoViewIfNeeded();
+  await frame.locator("#deep").click();
+  await expect(page.getByTestId("mail-link-address")).toHaveText("https://example.com/deep");
+  await expect(page.getByTestId("mail-link-card")).toBeInViewport({ ratio: 1 });
+  // And above it, nothing covers what can be done with the conversation once it is closed.
+  await page.getByTestId("mail-link-card").getByRole("button", { name: "Close" }).click();
+  await expect(page.getByTestId("mail-archive")).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: testInfo.outputPath("mail-wide-end.png") });
 });
 
 test("a clicked link is not followed: the app shows where it goes and offers to open it", async ({ page }, testInfo) => {
@@ -198,25 +302,45 @@ test("a question asked with nothing open tells Mimi to look in the mailbox, and 
   expect(sent[0].attachments).toBeUndefined();
 });
 
-test("with no mailbox connected, Mail says what to connect and where", async ({ page }, testInfo) => {
+test("with no mailbox connected, Mail connects one where you are", async ({ page }, testInfo) => {
+  let connected = false;
   await page.route("**/v1/mail/status", (route) =>
-    route.fulfill({
+    connected ? route.fallback() : route.fulfill({
       json: {
         ok: true, connected: false, address: "", syncing: false, revision: 0,
         last_sync: 0, last_error: "", can_archive: false, can_bin: false,
       },
     }),
   );
+  const given: unknown[] = [];
+  await page.route("**/v1/connectors/email/connect", (route) => {
+    given.push(route.request().postDataJSON().fields);
+    connected = given.length > 1;
+    return route.fulfill({ json: connected ? { ok: true } : { ok: false, error: "Mimi does not know the mail servers for uni.example. Fill in the IMAP and SMTP hosts under Advanced settings." } });
+  });
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   await page.getByTestId("nav-mail").click();
   const welcome = page.getByTestId("mail-not-connected");
-  await expect(welcome).toContainText("Connectors, Email");
   await expect(welcome).toContainText("app password");
   await page.screenshot({ path: testInfo.outputPath("mail-not-connected.png") });
 
-  await page.getByTestId("mail-open-connectors").click();
-  await expect(page.getByTestId("mail-page")).toHaveCount(0);
+  await page.getByTestId("mail-connect").click();
+  const form = page.getByTestId("add-connection-modal");
+  await expect(form.getByRole("link", { name: "myaccount.google.com/apppasswords" })).toBeVisible();
+  await form.getByLabel("Email address").fill("nora@uni.example");
+  await form.getByLabel("App password").fill("test-only");
+  await expect(form.getByLabel("IMAP host")).toBeHidden();
+  await form.getByLabel("App password").press("Enter");
+  // The answer is about the servers, so the fold that holds them is open now.
+  await expect(form.getByRole("alert")).toContainText("does not know the mail servers");
+  await expect(form.getByRole("alert")).toBeInViewport();
+  await form.getByLabel("IMAP host").fill("mail.uni.example");
+  await page.screenshot({ path: testInfo.outputPath("mail-connect-servers.png") });
+  await form.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect(page.getByTestId("mail-row")).toHaveCount(3);
+  expect(given[1]).toEqual({ address: "nora@uni.example", app_password: "test-only", imap_host: "mail.uni.example" });
 });
 
 test("a long inbox scrolls in its own pane, and the window itself has nowhere to scroll to", async ({ page }, testInfo) => {
@@ -395,6 +519,22 @@ test("All accounts keeps the sender and unsaved edits with their own draft acros
   await page.getByTestId("mail-choose-account").getByRole("button", { name: work }).click();
   await expect(page.getByTestId("mail-open-account")).toHaveText(work);
   expect(saved.at(-1)).toBe(work);
+});
+
+test("All accounts sends one archive for two quick presses and keeps its Undo", async ({ page }) => {
+  const { rows } = await openAllAccounts(page);
+  let sent = 0;
+  await page.route(/\/v1\/mail\/threads\/[^/]+\/archive/, async (route) => {
+    sent += 1;
+    await new Promise((done) => setTimeout(done, 300));
+    return route.fulfill({ json: { ok: true, undo: true } });
+  });
+  await rows.filter({ hasText: "Your invoice for October" }).first().click();
+  await expect(page.getByTestId("mail-archive")).toBeVisible();
+  await page.keyboard.press("e");
+  await page.keyboard.press("e");
+  await expect(page.getByTestId("mail-undo")).toBeVisible();
+  expect(sent).toBe(1);
 });
 
 test("All accounts scopes writing preferences and resets Drive choices when the sender changes", async ({ page }) => {

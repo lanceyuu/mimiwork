@@ -7,7 +7,7 @@ import threading
 import time
 
 from coworker.agent_systems import from_dict, patterns
-from coworker.agent_systems.runner import MAX_STEPS, Runner, answer_to_decision
+from coworker.agent_systems.runner import MAX_STEPS, Runner, answer_to_decision, run_summary
 from coworker.providers.effort import effort_settings
 
 
@@ -22,6 +22,7 @@ class Script:
         self.replies = {k: list(v) for k, v in (replies or {}).items()}
         self.decisions = list(decisions or [])
         self.calls: list[tuple[str, str]] = []
+        self.asked: list[str] = []
         self.lock = threading.Lock()
 
     def agent(self, node, prompt, workers):
@@ -36,8 +37,9 @@ class Script:
     def coding(self, node, prompt):
         return self.agent(node, prompt, [])
 
-    def person(self, node, draft):
+    def person(self, node, draft, key):
         self.calls.append((node["id"], draft))
+        self.asked.append(key)
         return self.decisions.pop(0)
 
     def runner(self, system, saves=None):
@@ -158,6 +160,86 @@ def test_a_review_waits_for_the_person_then_revises_with_their_comment_and_finis
     assert run["status"] == "done" and run["result"] == "final output"
 
 
+def _team(nodes, edges):
+    return from_dict({"nodes": [{"id": i, "name": i, "kind": k, "instructions": "x"} for i, k in nodes],
+                      "edges": [{"from": a, "to": b, **more} for a, b, more in edges]})
+
+
+def test_asking_for_changes_reaches_the_writer_even_when_no_way_back_is_drawn():
+    """Pressing "Request changes" used to stop the whole run, and nothing said so beforehand."""
+    system = _team([("draft", "agent"), ("me", "review"), ("send", "agent")],
+                   [("draft", "me", {}), ("me", "send", {})])
+    s = Script({"draft": ["20 euros", "30 euros"]}, decisions=[("revise", "Say 30 euros."), ("approve", "")])
+    run = s.runner(system).run("What does it cost?")
+    assert s.ran() == ["draft", "me", "draft", "me", "send"]
+    assert "Say 30 euros." in s.calls[2][1] and "20 euros" in s.calls[2][1]
+    assert "What does it cost?" in s.calls[2][1]
+    assert run["status"] == "done"
+
+
+def test_a_way_back_with_another_name_still_sends_back():
+    system = _team([("draft", "agent"), ("me", "review")],
+                   [("draft", "me", {}), ("me", "draft", {"label": "try again", "max_rounds": 2})])
+    s = Script(decisions=[("revise", "Shorter."), ("approve", "")])
+    assert s.runner(system).run("x")["status"] == "done"
+    assert s.ran() == ["draft", "me", "draft", "me"]
+
+
+def test_the_chat_learns_what_the_person_said_at_the_review():
+    # A live run (2026-12-24) told the user to take out the opening hours they had just asked for.
+    s = Script(decisions=[("revise", "Breakfast is from 7 to 10."), ("approve", "")])
+    told = run_summary(s.runner(_team([("draft", "agent"), ("me", "review")], [("draft", "me", {})])).run("x"))
+    assert 'asked for this: "Breakfast is from 7 to 10.", and then approved it.' in told["already_decided"]
+    assert "confirmed" in s.calls[2][1] and "Breakfast is from 7 to 10." in s.calls[2][1]  # the writer is told too
+    assert "already_decided" not in run_summary(Script().runner(_team([("draft", "agent")], [])).run("x"))
+    s = Script(decisions=[("revise", "Shorter."), ("stop", "")])
+    stopped = run_summary(s.runner(_team([("draft", "agent"), ("me", "review")], [("draft", "me", {})])).run("x"))
+    assert stopped["status"] == "stopped" and "already_decided" not in stopped
+
+
+def test_a_person_may_ask_for_changes_more_often_than_the_drawn_limit():
+    s = Script(decisions=[("revise", f"Change {i}") for i in range(5)] + [("approve", "")])
+    run = s.runner(_pattern("human_review")).run("Refund please.")
+    assert s.ran().count("draft") == 6 and run["status"] == "done"
+
+
+def test_changes_go_back_to_the_branch_that_wrote_the_draft_and_not_to_the_others():
+    system = _team([("sort", "router"), ("complaint", "agent"), ("booking", "agent"), ("lead", "review")],
+                   [("sort", "complaint", {"label": "complaint"}), ("sort", "booking", {"label": "booking"}),
+                    ("complaint", "lead", {}), ("booking", "lead", {})])
+    s = Script({"sort": ["booking"]}, decisions=[("revise", "Add the time."), ("approve", "")])
+    s.runner(system).run("Can I book?")
+    assert s.ran() == ["sort", "booking", "lead", "booking", "lead"]
+
+
+def test_changes_asked_after_a_checker_go_to_the_writer_it_checked():
+    system = _team([("draft", "agent"), ("check", "agent"), ("me", "review")],
+                   [("draft", "check", {}), ("check", "draft", {"max_rounds": 2}), ("check", "me", {})])
+    s = Script({"check": ["PASS", "PASS"]}, decisions=[("revise", "Warmer."), ("approve", "")])
+    s.runner(system).run("x")
+    assert s.ran() == ["draft", "check", "me", "draft", "check", "me"]
+
+
+def test_changes_go_to_an_editor_drawn_only_for_them():
+    system = _team([("draft", "agent"), ("me", "review"), ("editor", "agent")],
+                   [("draft", "me", {}), ("me", "editor", {"max_rounds": 3}), ("editor", "me", {})])
+    s = Script(decisions=[("revise", "Fix the dates."), ("approve", "")])
+    s.runner(system).run("x")
+    assert s.ran() == ["draft", "me", "editor", "me"]
+
+
+def test_the_review_shows_what_the_designer_asked_the_person_to_check(monkeypatch):
+    from coworker.agent_systems import tools
+
+    asked = []
+    monkeypatch.setattr(tools, "_on_loop", lambda loop, asker, args, key: asked.append(args) or {"answer": "Approve"})
+    tools._person_asker(object(), object())(
+        {"name": "Owner", "instructions": "Check the amount.\n\nNever promise a refund."}, "We refund 80 euros.", "key")
+    assert asked[0]["question"].split("\n\n") == [
+        "Review the draft for Owner.", "What to check: Check the amount. Never promise a refund.",
+        "We refund 80 euros."]
+
+
 def test_a_reviewer_can_stop_the_run():
     s = Script(decisions=[("stop", "")])
     run = s.runner(_pattern("human_review")).run("Refund please.")
@@ -218,11 +300,11 @@ def test_a_long_review_names_the_preview_limit_and_does_not_recommend_acceptance
     from coworker.agent_systems import tools
 
     questions = []
-    monkeypatch.setattr(tools, "_on_loop", lambda loop, asker, args: questions.append(args) or {"answer": "Approve"})
+    monkeypatch.setattr(tools, "_on_loop", lambda loop, asker, args, key: questions.append(args) or {"answer": "Approve"})
     review = tools._person_asker(object(), object())
-    assert review({"name": "Policy check"}, "  ")[0] == "stop"
+    assert review({"name": "Policy check"}, "  ", "key")[0] == "stop"
     assert not questions
-    assert review({"name": "Policy check"}, "x" * 8001) == ("approve", "")
+    assert review({"name": "Policy check"}, "x" * 8001, "key") == ("approve", "")
     assert questions[0]["header"] == "Review draft"
     assert "Run history" in questions[0]["question"]
     assert not any(o.get("recommended") for o in questions[0]["options"])

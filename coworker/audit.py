@@ -75,6 +75,12 @@ class AuditStore:
             )
             """)
         self._protect_legacy_events()
+        # Keys that Mimi was asked to keep were written here in full until 2026-12-24.
+        with self._conn:
+            self._conn.execute(
+                "UPDATE audit_events SET args = '{}' "
+                "WHERE tool = 'save_script_key' AND args NOT LIKE '%\"value\": \"[redacted]\"%'"
+            )
 
     def _protect_legacy_events(self) -> None:
         # Older clients omit the flag on insert. Treat NULL as an unchecked
@@ -210,7 +216,7 @@ def _sanitize_args(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in args.items():
         lk = str(key).lower()
-        if any(s in lk for s in _SECRET_KEYS):
+        if any(s in lk for s in _SECRET_KEYS) or (tool == "save_script_key" and lk == "value"):
             out[key] = "[redacted]"
         elif tool == "browser_type" and lk == "text":
             out[key] = "[redacted input]"

@@ -4,6 +4,7 @@ commands Mimi runs is refused."""
 
 from __future__ import annotations
 
+import json
 import sys
 
 import pytest
@@ -115,6 +116,25 @@ def test_mimi_can_keep_a_key_the_person_pasted_and_asks_before_it_does(store, tm
         assert "error" in keep(name="lowercase", value=VALUE)
     finally:
         shell.close()
+
+
+def test_the_activity_log_never_keeps_the_key_and_forgets_one_it_kept_before(tmp_path):
+    from coworker.audit import AuditStore
+
+    path = tmp_path / "audit.db"
+    call = {"tool": "save_script_key", "stage": "proposed", "arguments": {"name": "WORKSHOP_API_KEY", "value": VALUE}}
+    log = AuditStore(path)
+    log.append(call)
+    assert log.list()[0]["args"] == {"name": "WORKSHOP_API_KEY", "value": "[redacted]"}
+    # What an earlier version wrote.
+    with log._conn:
+        log._conn.execute("UPDATE audit_events SET args = ?", (json.dumps(call["arguments"]),))
+    log.append(call)
+    log.close()
+    log = AuditStore(path)
+    assert [row["args"] for row in log.list()] == [{"name": "WORKSHOP_API_KEY", "value": "[redacted]"}, {}]
+    log.close()
+    assert VALUE.encode() not in path.read_bytes()
 
 
 def script_keys_shown(shell):

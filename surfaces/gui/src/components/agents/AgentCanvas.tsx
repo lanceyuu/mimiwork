@@ -15,6 +15,7 @@ import {
   Controls,
   Handle,
   MarkerType,
+  Panel,
   Position,
   ReactFlow,
   applyNodeChanges,
@@ -35,6 +36,9 @@ import type {
   AgentSystemProblem,
   CodingAgent,
 } from "../../api";
+import { useT } from "../../i18n";
+import { Icon } from "../Icon";
+import { COL, after, arrange, overlapping } from "./arrange";
 import { BuildGuideTip, KIND_HELP, KindsTip } from "./HelpTip";
 import { NodeInspector } from "./NodeInspector";
 
@@ -69,7 +73,6 @@ export const STATE_LABELS: Record<AgentNodeState, string> = {
 
 /** Default round limit for a connection that loops back (the backend allows 1-5). */
 const LOOP_ROUNDS = 3;
-const COL = 260;
 
 type FlowNode = Node<{ node: AgentNode }, "agent">;
 type SystemParts = Pick<AgentSystem, "nodes" | "edges" | "entry">;
@@ -140,9 +143,11 @@ const nodeTypes = { agent: AgentNodeCard };
 
 const edgeId = (e: AgentEdge) => `${e.from}->${e.to}`;
 
-function toFlowEdge(e: AgentEdge, selected: boolean): Edge {
+function toFlowEdge(e: AgentEdge, selected: boolean, fromReview: boolean): Edge {
   const loop = e.max_rounds != null;
-  const text = [e.label, loop ? `up to ${e.max_rounds} ${e.max_rounds === 1 ? "time" : "times"}` : ""].filter(Boolean).join(", ");
+  // The limit is for agents checking agents. A person may send work back as often as they like.
+  const limit = loop && !fromReview ? `up to ${e.max_rounds} ${e.max_rounds === 1 ? "time" : "times"}` : "";
+  const text = [e.label, limit].filter(Boolean).join(", ");
   return {
     id: edgeId(e),
     source: e.from,
@@ -245,16 +250,22 @@ export function AgentCanvas({
   defaultModel = "",
   codingAgents = [],
 }: Props) {
-  const [flowNodes, setFlowNodes] = useState<FlowNode[]>(() => system.nodes.map((n) => toFlowNode(
-    readOnly ? { ...n, position: { x: n.position.x, y: n.position.y * 0.78 } } : n
-  )));
+  const t = useT();
+  const [flowNodes, setFlowNodes] = useState<FlowNode[]>(() =>
+    (overlapping(system.nodes) ? arrange(system.nodes, system.edges) : system.nodes).map((n) => toFlowNode(
+      readOnly ? { ...n, position: { x: n.position.x, y: n.position.y * 0.78 } } : n
+    )));
   const [edges, setEdges] = useState<AgentEdge[]>(system.edges);
   const [entry, setEntry] = useState(system.entry);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
 
   const nodes = useMemo(() => flowNodes.map((f) => ({ ...f.data.node, position: f.position })), [flowNodes]);
-  const flowEdges = useMemo(() => edges.map((e) => toFlowEdge(e, edgeId(e) === selectedEdge)), [edges, selectedEdge]);
+  const reviews = nodes.filter((n) => n.kind === "review").map((n) => n.id).join(" ");
+  const flowEdges = useMemo(
+    () => edges.map((e) => toFlowEdge(e, edgeId(e) === selectedEdge, reviews.split(" ").includes(e.from))),
+    [edges, selectedEdge, reviews],
+  );
   const galleryFit = edges.some((e) => e.max_rounds != null) ? loopFit : normalFit;
 
   // Autosave. The timer reads the latest state from a ref the commit effect keeps current,
@@ -283,14 +294,52 @@ export function AgentCanvas({
     if (!timer.current) return;
     clearTimeout(timer.current);
     timer.current = null;
+    burst.current = false;
     save.current?.(latest.current);
   };
-  const touch = () => {
+  // Undo. Every change comes through touch() before it is drawn, so `latest` still holds the
+  // design as it was. Typing and dragging make many small changes; those inside one pause
+  // are one step, while adding, removing or connecting (`step`) is always its own.
+  const burst = useRef(false);
+  const past = useRef<SystemParts[]>([]);
+  const future = useRef<SystemParts[]>([]);
+  const [canStep, setCanStep] = useState({ undo: false, redo: false });
+  const noteSteps = () => setCanStep({ undo: past.current.length > 0, redo: future.current.length > 0 });
+  const travel = (from: typeof past, to: typeof past) => {
+    const parts = from.current.pop();
+    if (!parts) return;
+    to.current.push(latest.current);
+    // Keep the flow nodes that stay: they carry the size React Flow measured.
+    setFlowNodes((now) => parts.nodes.map((n) => {
+      const same = now.find((f) => f.id === n.id);
+      return same ? { ...same, position: n.position, data: { node: n } } : toFlowNode(n);
+    }));
+    setEdges(parts.edges);
+    setEntry(parts.entry);
+    if (!parts.nodes.some((n) => n.id === selectedId)) setSelectedId(null);
+    burst.current = false;
+    noteSteps();
+    saveSoon();
+  };
+  const undo = () => travel(past, future);
+  const redo = () => travel(future, past);
+
+  const touch = (step = false) => {
     if (readOnly) return;
+    if ((step || !burst.current) && past.current[past.current.length - 1] !== latest.current) {
+      past.current.push(latest.current);
+    }
+    burst.current = !step;
+    future.current = [];
+    noteSteps();
+    saveSoon();
+  };
+  const saveSoon = () => {
     onDirty?.();
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
+      burst.current = false;
       save.current?.(latest.current);
     }, saveDelayMs);
   };
@@ -315,7 +364,7 @@ export function AgentCanvas({
     setEdges((es) => es.filter((e) => !gone.has(e.from) && !gone.has(e.to)));
     if (gone.has(entry)) setEntry(nodes.find((n) => !gone.has(n.id))?.id ?? "");
     if (selectedId && gone.has(selectedId)) setSelectedId(null);
-    touch();
+    touch(true);
   };
 
   const onNodesChange = (changes: NodeChange<FlowNode>[]) => {
@@ -331,7 +380,7 @@ export function AgentCanvas({
     const removed = new Set(changes.filter((c) => c.type === "remove").map((c) => c.id));
     if (removed.size) {
       setEdges((es) => es.filter((e) => !removed.has(edgeId(e))));
-      touch();
+      touch(true);
     }
   };
 
@@ -339,15 +388,22 @@ export function AgentCanvas({
     const e = newEdge(nodes, edges, from, to);
     if (!e) return;
     setEdges([...edges, e]);
-    touch();
+    touch(true);
   };
 
+  // With an agent open, adding one means "and then this": it stands right after that agent and
+  // receives its work. With none open it stands on its own, at the end.
   const add = (kind: AgentNodeKind) => {
     const n = blankNode(kind, nodes);
+    const from = nodes.find((x) => x.id === selectedId);
+    if (from) {
+      n.position = after(nodes, from.position);
+      setEdges([...edges, newEdge([...nodes, n], edges, from.id, n.id)!]);
+    }
     setFlowNodes([...flowNodes.map((f) => ({ ...f, selected: false })), { ...toFlowNode(n), selected: true }]);
     if (!entry) setEntry(n.id);
     setSelectedId(n.id);
-    touch();
+    touch(true);
     // New agents go to the right of the rest, often past the edge of the view (and the
     // settings panel narrows it). Centre on the new one at a readable zoom: fitting the
     // whole team into the narrowed canvas shrank four agents' text to ~7px.
@@ -366,6 +422,47 @@ export function AgentCanvas({
     touch();
   };
 
+  const tidy = () => {
+    const placed = new Map(arrange(nodes, edges).map((n) => [n.id, n.position]));
+    setFlowNodes((ns) => ns.map((f) => ({ ...f, position: placed.get(f.id)! })));
+    touch(true);
+    setTimeout(() => void instance.current?.fitView({ padding: 0.25, maxZoom: 1, duration: 200 }), 60);
+  };
+
+  // Opening the settings takes 320px off the right side, which used to cover the very agent
+  // the user had just clicked. Move the diagram by as much as it takes to show it.
+  const openSettings = (id: string) => {
+    setSelectedId(id);
+    setTimeout(() => {
+      const box = diagram.current?.getBoundingClientRect();
+      const at = [...(diagram.current?.querySelectorAll<HTMLElement>(".react-flow__node") ?? [])]
+        .find((el) => el.dataset.id === id)?.getBoundingClientRect();
+      if (!box?.width || !at || !instance.current) return;
+      const dx = Math.min(0, box.right - 20 - at.right) || Math.max(0, box.left + 20 - at.left);
+      const dy = Math.min(0, box.bottom - 20 - at.bottom) || Math.max(0, box.top + 20 - at.top);
+      if (!dx && !dy) return;
+      const view = instance.current.getViewport();
+      void instance.current.setViewport({ ...view, x: view.x + dx, y: view.y + dy }, { duration: 200 });
+    }, 60);
+  };
+
+  // Cmd/Ctrl+Z works anywhere on the page except inside a field, which undoes its own typing.
+  const keys = useRef((_e: KeyboardEvent) => {});
+  useEffect(() => {
+    keys.current = (e) => {
+      if (readOnly || !(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "z") return;
+      if ((e.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable]")) return;
+      e.preventDefault();
+      if (e.shiftKey) redo();
+      else undo();
+    };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keys.current(e);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
   const selected = nodes.find((n) => n.id === selectedId);
 
   const flow = (
@@ -377,8 +474,8 @@ export function AgentCanvas({
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={(c: Connection) => connect(c.source, c.target)}
-        onNodeClick={(_, n) => setSelectedId(n.id)}
-        onEdgeClick={(_, e) => setSelectedId(e.source)}
+        onNodeClick={(_, n) => openSettings(n.id)}
+        onEdgeClick={(_, e) => openSettings(e.source)}
         onPaneClick={() => setSelectedId(null)}
         onInit={(rf) => (instance.current = rf)}
         fitView
@@ -398,6 +495,16 @@ export function AgentCanvas({
       >
         {!readOnly && <Background gap={20} size={1} />}
         {!readOnly && <Controls showInteractive={false} />}
+        {!readOnly && (
+          <Panel position="top-right" className="ag-tools-bar">
+            <button className="artifact-icon-btn" data-testid="agent-undo" aria-label={t("Undo")} title={t("Undo")}
+              disabled={!canStep.undo} onClick={undo}><Icon name="undo" size={15} /></button>
+            <button className="artifact-icon-btn" data-testid="agent-redo" aria-label={t("Redo")} title={t("Redo")}
+              disabled={!canStep.redo} onClick={redo}><Icon name="redo" size={15} /></button>
+            <button className="btn sm" data-testid="agent-tidy" title={t("Line the agents up in the order they work")}
+              disabled={nodes.length < 2} onClick={tidy}>{t("Tidy up")}</button>
+          </Panel>
+        )}
       </ReactFlow>
     </ViewCtx.Provider>
   );
@@ -435,7 +542,11 @@ export function AgentCanvas({
         </div>
       )}
       <div className="ag-canvas-body">
-        <div className="ag-flow">{flow}</div>
+        <div className="ag-flow" ref={diagram} onKeyDown={(e) => {
+          // Tab reaches each agent; Enter opens its settings, as a click does.
+          const at = e.target as HTMLElement;
+          if (e.key === "Enter" && at.classList.contains("react-flow__node") && at.dataset.id) openSettings(at.dataset.id);
+        }}>{flow}</div>
         {selected && (
           <NodeInspector
             key={selected.id}
@@ -453,11 +564,11 @@ export function AgentCanvas({
             onConnect={(to) => connect(selected.id, to)}
             onRemoveEdge={(e) => {
               setEdges(edges.filter((x) => edgeId(x) !== edgeId(e)));
-              touch();
+              touch(true);
             }}
             onMakeEntry={() => {
               setEntry(selected.id);
-              touch();
+              touch(true);
             }}
             onDelete={() => removeNodes([selected.id])}
             onClose={() => setSelectedId(null)}

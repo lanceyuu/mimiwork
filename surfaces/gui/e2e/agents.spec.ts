@@ -82,7 +82,8 @@ test("a pattern becomes an editable system that saves, runs in a chat and shows 
   await page.getByTestId("agent-run-input").fill("Can I check in after midnight?");
   await page.screenshot({ path: testInfo.outputPath("agents-run-box.png") });
   await page.getByTestId("agent-run-go").click();
-  await expect(page.getByText(/\/mimi-agents Run the agent system "Sequence"/)).toBeVisible();
+  // The chat shows the person's words, not the instruction written for the model.
+  await expect(page.getByText(/^Run Sequence\s+Can I check in after midnight\?$/)).toBeVisible();
 
   // Back on the system: the run's status and each agent's state.
   await page.getByTestId("nav-agents").click();
@@ -99,8 +100,36 @@ test("describing a need opens a conversation under the mimi-agents skill", async
   await page.getByTestId("agents-wish").fill("sort guest emails and let me approve refunds");
   await page.getByTestId("agents-describe-go").click();
   await expect(
-    page.getByText("/mimi-agents Design an agent system for me: sort guest emails and let me approve refunds"),
+    page.getByText("Design a team of agents: sort guest emails and let me approve refunds"),
   ).toBeVisible();
+});
+
+test("a blank team grows into a chain without dragging a line, and undo takes a step back", async ({ page }, testInfo) => {
+  await page.goto("/");
+  await page.getByTestId("nav-agents").click();
+  await page.getByTestId("agents-blank").click();
+  await page.getByTestId("agent-node-n1").click();
+  await page.getByTestId("agent-add-agent").click();
+  await page.getByTestId("agent-add-review").click();
+  await expect(page.locator(".react-flow__edge")).toHaveCount(2);
+  // The agent you are working on stays in view beside its settings.
+  const view = page.locator(".ag-flow");
+  const inside = async (id: string) => {
+    const [a, b] = [await page.getByTestId(id).boundingBox(), await view.boundingBox()];
+    return a!.x >= b!.x && a!.x + a!.width <= b!.x + b!.width;
+  };
+  await expect.poll(() => inside("agent-node-n3")).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("agents-blank-chain.png") });
+  await page.getByTestId("agent-undo").click();
+  await expect(page.locator(".ag-node")).toHaveCount(2);
+  await page.getByTestId("agent-redo").click();
+  await expect(page.locator(".react-flow__edge")).toHaveCount(2);
+  await page.getByTestId("agent-node-n2").click();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("agent-system-improve").click();
+  await page.getByTestId("agent-change-text").fill("Add a price check.");
+  await page.getByTestId("agent-change-go").click();
+  await expect(page.getByText("Change New team: Add a price check.")).toBeVisible();
 });
 
 test("a system can be duplicated and deleted from its page", async ({ page }) => {
@@ -217,10 +246,10 @@ test("the pattern gallery stays readable and expands without creating a team", a
   await enlarged.screenshot({path: testInfo.outputPath("expanded.png")});
   await page.keyboard.press("Escape");
   await expect(enlarged).not.toBeVisible();
-  for (const id of ["reflection", "human_review"]) {
+  for (const [id, label] of [["reflection", "revise, up to 3 times"], ["human_review", "revise"]]) {
     const diagram = page.getByTestId(`agent-pattern-${id}`);
     const loop = diagram.locator(".ag-edge-loop .react-flow__edge-text");
-    await expect(loop).toHaveText("revise, up to 3 times");
+    await expect(loop).toHaveText(label);
     await expect.poll(() => diagram.evaluate((el) => {
       const label = el.querySelector(".ag-edge-loop .react-flow__edge-text")!.getBoundingClientRect();
       const nodes = [...el.querySelectorAll(".ag-node")];

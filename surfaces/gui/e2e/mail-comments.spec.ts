@@ -72,9 +72,9 @@ test("two passages are commented on, Mimi writes one reply from them, and it is 
   });
   await openMail(page);
   await openPlan(page);
-  // Nothing is selected yet, and there is nothing to write a reply from.
+  // Nothing is selected yet. A reply could be written from the email alone.
   await expect(page.getByTestId("mail-comment-add")).toBeDisabled();
-  await expect(page.getByTestId("mail-write-reply")).toBeDisabled();
+  await expect(page.getByTestId("mail-write-reply")).toBeEnabled();
   await expect(page.getByTestId("mail-write-hint")).toBeVisible();
 
   await comment(page, "meet", "Yes, ten works.");
@@ -194,6 +194,16 @@ test("the Comment button in the email takes just the selected words when some ar
   await expect.poll(() => marked(page)).toEqual(["meet"]);
 });
 
+test("an email sent without a Message-ID can be commented on like any other", async ({ page }) => {
+  await page.route(/\/v1\/mail\/message\?/, (route) =>
+    route.fulfill({ json: { ok: true, ...MAIL_MESSAGES["INBOX/2"], message_id: "", draft: "" } }));
+  await openMail(page);
+  await openPlan(page);
+  await selectWord(page, "meet");
+  await page.getByTestId("mail-comment-here").click();
+  await expect(page.getByTestId("mail-comment-quote")).toHaveText("meet");
+});
+
 test("a click on a link shows where it goes, and offers no comment", async ({ page }) => {
   await openMail(page);
   await openPlan(page);
@@ -243,8 +253,12 @@ test("a new message is kept under Drafts until it is sent", async ({ page }, tes
   await page.getByTestId("mail-new").click();
   await expect(page.getByTestId("mail-composer")).toBeVisible();
   await expect(page.getByTestId("mail-send")).toBeDisabled();
-  // A new message has no comments to be rewritten from.
-  await expect(page.getByTestId("mail-rewrite")).toHaveCount(0);
+  // Mimi writes it from a line on what it should say, with a subject.
+  await expect(page.getByTestId("mail-rewrite")).toBeDisabled();
+  await page.getByTestId("mail-rewrite-guidance").fill("Is the room free?");
+  await page.getByTestId("mail-rewrite").click();
+  await expect(page.getByTestId("mail-draft-body")).toHaveValue("Hi,\n\nIs the room free?\n\nMe");
+  await expect(page.getByTestId("mail-draft-subject")).toHaveValue("The venue");
   await page.getByTestId("mail-draft-to").fill("ben@example.com");
   await page.getByTestId("mail-draft-subject").fill("Lunch on Thursday");
   await page.getByTestId("mail-draft-body").fill("Are you free at noon?");
@@ -295,9 +309,9 @@ test("in a narrow window the comments sit beneath the email", async ({ page }, t
   const beside = (await page.getByTestId("mail-comments").boundingBox())!;
   expect(beside.x).toBeGreaterThan((await page.getByTestId("mail-reader").boundingBox())!.x + 300);
   await page.setViewportSize({ width: 1040, height: 900 });
-  const reader = (await page.getByTestId("mail-reader").boundingBox())!;
+  const email = (await page.getByTestId("mail-message").last().boundingBox())!;
   const comments = (await page.getByTestId("mail-comments").boundingBox())!;
-  expect(comments.y).toBeGreaterThanOrEqual(reader.y + reader.height);
+  expect(comments.y).toBeGreaterThanOrEqual(email.y + email.height);
   await page.screenshot({ path: testInfo.outputPath("mail-narrow.png") });
 });
 
@@ -470,7 +484,7 @@ test("review shows the recipients and quote, cancels cleanly and sends only the 
   await expect(review).toContainText("Revised answer.");
   await page.getByTestId("confirm-accept").click();
   await expect(page.getByTestId("mail-notice")).toHaveText("Sent.");
-  expect(submitted).toEqual([{ to: "Ana Lopez <ana@example.com>", cc: "", subject: "Re: Plan for Friday", body: "Revised answer." }]);
+  expect(submitted).toEqual([{ to: "Ana Lopez <ana@example.com>", cc: "", subject: "Re: Plan for Friday", body: "Revised answer.", files: [] }]);
 });
 
 test("a reply rewritten from the user's text survives a failed save and manual retry", async ({ page }) => {
@@ -617,7 +631,7 @@ test("only checked Slack excerpts guide the reply and Drive previews stay out of
   await panel.getByRole("button", { name: /Agenda.pdf/ }).click();
   await expect(panel).toContainText("The meeting is on Friday.");
   await expect(panel).toContainText("Drive previews stay here.");
-  await expect(page.getByTestId("mail-write-reply")).toBeDisabled();
+  await expect(page.getByTestId("mail-write-hint")).toBeVisible();
   await panel.getByPlaceholder("Find a channel").fill("workshop");
   await panel.getByRole("button", { name: "Find", exact: true }).click();
   await panel.getByLabel("Slack channel").selectOption("C123");
@@ -637,7 +651,8 @@ test("only checked Slack excerpts guide the reply and Drive previews stay out of
   await page.getByText("Attach Agenda.pdf").click();
   await expect(page.getByTestId("mail-save-state")).toHaveText("Saved");
   await page.getByTestId("mail-send").click();
-  await expect(review).toContainText("Agenda.pdf from work@example.com");
+  await expect(review).toContainText("Agenda.pdf");
+  await expect(review).toContainText("work@example.com");
   await expect(review).not.toContainText("Room 3 is available");
   await page.screenshot({ path: testInfo.outputPath("mail-attachment-review.png") });
 });

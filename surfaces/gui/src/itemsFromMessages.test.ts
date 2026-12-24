@@ -33,6 +33,18 @@ describe("itemsFromMessages _display sidecar", () => {
   });
 });
 
+describe("itemsFromMessages unfinished calls", () => {
+  const call = { role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "run_agent_system", arguments: "{}" } }] };
+  const status = (...rest: unknown[]) =>
+    (itemsFromMessages([{ role: "user", content: "go" }, call, ...rest] as any).find((i) => i.kind === "tool") as any).status;
+
+  it("a last call with no result is under way; one the chat has moved on from is not", () => {
+    expect(status()).toBe("…");
+    expect(status({ role: "tool", tool_call_id: "t1", content: "{}" })).toBe("ok");
+    expect(status({ role: "notice", kind: "interrupted", text: "This was not finished." })).toBe("ok");
+  });
+});
+
 describe("itemsFromMessages timestamps", () => {
   it("carries the server ts through to user/assistant items; pre-stamp history gets none", () => {
     const items = itemsFromMessages([
@@ -62,7 +74,7 @@ describe("itemsFromMessages notices", () => {
     expect(items).toEqual([
       { kind: "user", text: "hi" },
       { kind: "assistant", text: "partial ans" },
-      { kind: "notice", tone: "warn", text: "Interrupted." },
+      { kind: "notice", tone: "warn", text: "Interrupted.", goOn: true },
       { kind: "user", text: "again" },
       { kind: "notice", tone: "warn", text: "Error: model down", retriable: true },
     ]);

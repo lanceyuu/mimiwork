@@ -6,7 +6,7 @@ untouched by all of it."""
 import asyncio
 import json
 
-from test_durable_resume import ScriptedProvider, _run_until_pending, _text, _tool
+from test_durable_resume import ScriptedProvider, _answer, _run_until_pending, _text, _tool
 
 from coworker.inbox import InboxItem, InboxStore
 from coworker.interactions import buttons_for, decode
@@ -203,9 +203,7 @@ def test_grouped_ask_round_trip_through_manager(tmp_path):
         item = await _run_until_pending(mgr, sid, engine)
         assert item.kind == "question" and item.tool_call_id == "call_g"
         assert item.title == "Chart style?" and len(item.questions) == 2
-        await mgr.resolve_inbox(
-            item.id, json.dumps({"Chart": "Bar", "Distribution": "Stacked"})
-        )
+        await _answer(mgr, item, json.dumps({"Chart": "Bar", "Distribution": "Stacked"}))
 
     asyncio.run(scenario())
     # The tool result the model saw carries the parsed answers map.

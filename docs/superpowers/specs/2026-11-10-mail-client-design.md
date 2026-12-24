@@ -106,7 +106,8 @@ In:
 - Search, run on the mail server.
 - Attachments: list them, save one to Downloads.
 
-Not in the first release:
+Not in the first release (added since: several mailboxes, Bin, keyboard triage, and on
+2026-12-24 undo for Archive and Bin, forwarding, sending attachments and address suggestions):
 
 - Gmail-connector and Outlook-connector mailboxes; direct Google and Microsoft sign-in.
 - More than one mailbox; a merged inbox.
@@ -511,6 +512,8 @@ mail that has been archived.
   its thread.
 - **Archive and Bin are not offered on a search result.** They act on inbox threads; a
   result may already be archived or sit in a folder Mail does not manage.
+  *Changed 2026-12-24:* a result that is still in the inbox now opens as its conversation,
+  with everything that can be done to it. Any other result is still shown alone.
 - A search that fails shows the reason in place of the results; the list beneath is
   untouched.
 

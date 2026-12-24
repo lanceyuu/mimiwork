@@ -10,7 +10,7 @@
 import { useState } from "react";
 import type { Automation } from "../api";
 import { flowNodes } from "./AutomationFlow";
-import { MODES, ScheduleFields, fromCron, toCron } from "./RunSettings";
+import { MODES, ScheduleFields, fromCron, toCron, useModelName } from "./RunSettings";
 import { ReportProblem } from "./ReportProblem";
 import { Icon } from "./Icon";
 
@@ -37,6 +37,7 @@ export function FlowNodePanel({
   onRevoke: (entry: string) => Promise<void>;
   onDiscuss?: (prompt: string) => void;
 }) {
+  const modelName = useModelName();
   const f = flowNodes(task);
   const all = [f.trigger, f.agent, ...f.steps, ...f.subs, f.success, f.failure];
   const n = all.find((x) => x.id === nodeId);
@@ -156,10 +157,10 @@ export function FlowNodePanel({
           <label className="tmpl-field">
             <span>Model</span>
             <select className="tmpl-input tmpl-select" data-testid="flow-model" value={task.model || ""} disabled={busy} onChange={(e) => patch({ model: e.target.value })}>
-              <option value="">Default{defaultModel ? ` (${defaultModel})` : ""}</option>
+              <option value="">Default{defaultModel ? ` (${modelName(defaultModel)})` : ""}</option>
               {models.map((m) => (
                 <option value={m} key={m}>
-                  {m}
+                  {modelName(m)}
                 </option>
               ))}
             </select>

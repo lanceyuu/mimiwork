@@ -51,6 +51,20 @@ def test_ids_that_are_not_ours_never_become_paths(tmp_path):
     assert store.delete("nope") is False
 
 
+def test_a_small_change_edits_the_file_and_never_guesses_where(tmp_path):
+    store = AppStore(tmp_path / "apps")
+    create, update, _listing = app_tools(store)
+    made = create(title="Cards [v1]", html=HTML)
+    assert made["link"] == f"[Cards (v1)](app:{made['id']})"
+    assert update(id=made["id"], edits=[{"find": "<h1>Hi</h1>", "replace": "<h1>Hello</h1>"}])["ok"]
+    assert store.html(made["id"]) == HTML.replace("Hi", "Hello") and store.get(made["id"]).has_previous
+    for bad in ({"find": "h1", "replace": "h2"}, {"find": "Goodbye", "replace": ""}, {"find": ""}, "Hi"):
+        assert "Nothing was changed" in update(id=made["id"], edits=[bad])["error"]
+    assert "error" in update(id="app-00000000", edits=[{"find": "a", "replace": "b"}])
+    assert store.html(made["id"]) == HTML.replace("Hi", "Hello")
+    assert update(id=made["id"], title="Cards")["title"] == "Cards"  # nothing about the page itself
+
+
 def test_state_is_a_small_object_or_nothing(tmp_path):
     store = AppStore(tmp_path / "apps")
     app = store.create(title="T", html=HTML)
@@ -91,6 +105,16 @@ def test_ask_uses_the_apps_own_model_and_counts_the_call(tmp_path, monkeypatch):
     assert not m.app_ask(app.id, "x" * 40_000)["ok"]
 
 
+def test_an_app_hears_why_a_question_failed_in_plain_words(tmp_path, monkeypatch):
+    class Broke(CapturingProvider):
+        def complete(self, **_kw):
+            raise RuntimeError("Error code: 402 - {'detail': {'code': 'INSUFFICIENT_CREDITS'}}")
+
+    m = _manager(tmp_path, monkeypatch, Broke())
+    app = m.app_store.create(title="T", html=HTML)
+    assert "balance is empty" in m.app_ask(app.id, "Hello")["error"]
+
+
 def test_a_copy_keeps_its_model_but_does_not_inherit_usage_or_saved_values(tmp_path, monkeypatch):
     provider = CapturingProvider([AssistantTurn(text=" ", finish_reason="stop")])
     m = _manager(tmp_path, monkeypatch, provider)
@@ -112,6 +136,11 @@ def test_import_export_is_one_share_file(tmp_path, monkeypatch):
     manifest, html = unpack(text)
     assert manifest["title"] == "Shared" and manifest["mimiwork_app"] == 1 and html == HTML
     assert unpack(HTML) == ({}, HTML)
+    # Import hands the server the file as it is; it carries its own name, icon and description.
+    back = m.import_app({"title": "Shared.mimiapp", "html": text})["app"]
+    assert (back["title"], back["icon"], back["description"]) == ("Shared", "🔁", "d")
+    assert m.get_app(back["id"])["html"] == HTML
+    assert m.import_app({"title": "word-count", "html": HTML})["app"]["title"] == "word-count"
     assert not m.import_app({"title": "x", "html": ""})["ok"]
 
 

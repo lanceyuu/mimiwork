@@ -32,9 +32,9 @@ export function MailSentCopy({ copy, from, note, onClose }: {
         <dt>{t("To")}</dt><dd data-no-translate dir="auto">{copy.to}</dd>
         {copy.cc.trim() && <><dt>{t("Cc")}</dt><dd data-no-translate dir="auto">{copy.cc}</dd></>}
       </dl>
-      {copy.attachment && <div className="mail-sent-file" data-no-translate>
-        <Icon name="file" size={14} /> {copy.attachment}
-      </div>}
+      {copy.files.map((name, index) => <div key={index} className="mail-sent-file" data-no-translate>
+        <Icon name="file" size={14} /> {name}
+      </div>)}
       <div className="mail-review-text" data-no-translate dir="auto" data-testid="mail-sent-body">
         {copy.body.trim() ? copy.body : t("Empty message")}
       </div>

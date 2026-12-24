@@ -1,6 +1,6 @@
 /** The Apps section: build from a sentence, open one, ask Mimi to change it. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 afterEach(cleanup);
 
@@ -33,7 +33,9 @@ describe("AppsView", () => {
     render(<AppsView onBuild={onBuild} />);
     fireEvent.change(await screen.findByTestId("apps-wish"), { target: { value: "a word counter" } });
     fireEvent.click(screen.getByTestId("apps-build-go"));
-    expect(onBuild).toHaveBeenCalledWith("Build me an app: a word counter", { model: undefined, mode: "interactive" });
+    expect(onBuild).toHaveBeenCalledWith("Build me an app: a word counter", {
+      model: undefined, mode: "interactive", display: "Build me an app: a word counter",
+    });
   });
 
   it("a chosen model is pinned on the app and drives the build conversation", async () => {
@@ -45,7 +47,7 @@ describe("AppsView", () => {
     fireEvent.click(screen.getByTestId("apps-build-go"));
     const [prompt, opts] = onBuild.mock.calls[0];
     expect(prompt).toContain('pass model="a:b"');
-    expect(opts).toEqual({ model: "a:b", mode: "auto" });
+    expect(opts).toEqual({ model: "a:b", mode: "auto", display: "Build me an app: a word counter" });
   });
 
   it("an opened app explains itself, offers chips, keeps a log, and can undo only once there is a past", async () => {
@@ -71,7 +73,36 @@ describe("AppsView", () => {
     const [prompt, opts] = onBuild.mock.calls[0];
     expect(prompt).toContain("Change the app Translator (id app-0000aaaa): add a copy button");
     expect(prompt).toContain("<body>hi</body>"); // the current file rides along
-    expect(opts.builderSession).toBe("sess-9");
+    expect(opts).toEqual({ builderSession: "sess-9", display: "Change Translator: add a copy button" });
+  });
+
+  it("an app that breaks says so, and Mimi gets the error and the line it is on", async () => {
+    const onBuild = vi.fn();
+    render(<AppsView onBuild={onBuild} />);
+    fireEvent.click(await screen.findByTestId("app-card-app-0000aaaa"));
+    const frame = (await screen.findByTestId("app-frame")) as HTMLIFrameElement;
+    const say = (data: object) => act(() => void window.dispatchEvent(
+      new MessageEvent("message", { data: { mimi: 1, kind: "fault", ...data }, source: frame.contentWindow })));
+    say({ text: "Mimi could not answer", line: 0, ok: true });
+    expect(screen.getByTestId("app-fault").textContent).toContain("Mimi could not answer");
+    expect(screen.queryByText("Ask Mimi to fix it")).toBeNull(); // the app itself is fine
+    say({ text: "total is not defined", line: 1 });
+    fireEvent.click(screen.getByText("Ask Mimi to fix it"));
+    const [prompt, opts] = onBuild.mock.calls[0];
+    expect(opts.display).toBe("Fix Translator: total is not defined");
+    expect(prompt).toMatch(/error: total is not defined\nThe error is on this line: .*<body>hi<\/body>/);
+  });
+
+  it("imports the file another person exported, and refuses one that is no app", async () => {
+    const { importApp } = await import("../api");
+    vi.mocked(importApp).mockResolvedValueOnce({ ok: true, app: APP } as never);
+    render(<AppsView onBuild={vi.fn()} />);
+    const pick = (await screen.findByTestId("apps-import-file")) as HTMLInputElement;
+    fireEvent.change(pick, { target: { files: [new File(["a,b"], "sales.csv", { type: "text/csv" })] } });
+    expect((await screen.findByTestId("inline-notice")).textContent).toContain("sales.csv is not an app");
+    fireEvent.change(pick, { target: { files: [new File(["<html></html>"], "Word count.mimiapp.html", { type: "text/html" })] } });
+    await screen.findByTestId("app-frame");
+    expect(importApp).toHaveBeenCalledWith({ title: "Word count", html: "<html></html>" });
   });
 });
 

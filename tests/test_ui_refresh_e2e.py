@@ -227,7 +227,7 @@ async def test_ui_refresh_cross_cutting_e2e(fake_slack, tmp_path, monkeypatch):
 
         # (Step 3a) the card is a real Block Kit approval, posted to the origin channel.
         assert card["channel"] == CHANNEL
-        assert "write_file" in (card["text"] or "")
+        assert "Write a file" in (card["text"] or "")
         button = _approve_button(card)
         assert button is not None and button["value"]
         item_id, resolution = decode(button["value"])

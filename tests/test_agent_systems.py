@@ -85,6 +85,32 @@ def test_a_circle_without_a_round_limit_is_refused_but_a_limited_loop_is_fine():
     assert any("1 to 5" in m for m in _messages(too_many))
 
 
+def test_a_round_limit_counts_only_on_a_connection_that_goes_back():
+    # Mimi wrote 0 on every straight connection, and the team refused to run (live run, 2026-12-24).
+    nodes = [{"id": "a", "instructions": "A."}, {"id": "b", "instructions": "B."}, {"id": "me", "kind": "review"}]
+
+    def limits(*edges, nodes=nodes):
+        system = from_dict({"nodes": nodes, "edges": [{"from": f, "to": t, "max_rounds": n} for f, t, n in edges]})
+        return validate(system), [e["max_rounds"] for e in system.edges]
+
+    for wrong in (0, 1, 3, -1):
+        assert limits(("a", "b", wrong), ("b", "me", wrong)) == ([], [None, None])
+    # A limit on both ways: the way there is where the work first arrives, the way back is the loop.
+    assert limits(("a", "b", 3), ("b", "a", 3), ("b", "me", 0)) == ([], [None, 3, None])
+    # Writer and checker both get the request; only the way back to the writer is a loop.
+    both = [{"id": i, "instructions": "x"} for i in ("in", "check", "find", "write")]
+    assert limits(("in", "check", 0), ("in", "find", 0), ("find", "write", 0), ("write", "check", 0),
+                  ("check", "write", 2), nodes=both) == ([], [None] * 4 + [2])
+    # The only way on after an approval stays open, with a limit on every connection too.
+    assert limits(("a", "me", 1), ("me", "b", 1)) == ([], [None, None])
+    # A reviewer may hand changes to someone who does not come back to them.
+    more = [*nodes, {"id": "c", "instructions": "C."}]
+    assert limits(("a", "me", 0), ("me", "b", 3), ("me", "c", 0), nodes=more) == ([], [None, 3, None])
+    named = from_dict({"nodes": nodes, "edges": [
+        {"from": "a", "to": "me"}, {"from": "me", "to": "b", "label": "Revise", "max_rounds": 3}]})
+    assert named.edges[1]["max_rounds"] == 3
+
+
 def test_a_router_must_offer_distinctly_labelled_choices():
     nodes = [{"id": "r", "kind": "router", "instructions": "Sort."},
              {"id": "x", "instructions": "X."}, {"id": "y", "instructions": "Y."}]
@@ -118,6 +144,12 @@ def test_a_coding_agent_needs_a_known_cli_and_a_folder_and_tools_must_exist():
         by_node.setdefault(p["node"], []).append(p["message"])
     assert any("coding agent" in m for m in by_node["c"]) and any("folder" in m for m in by_node["c"])
     assert any("teleport" in m for m in by_node["m"]) and any("effort" in m for m in by_node["m"])
+
+
+def test_a_person_can_send_work_back_without_a_limit_on_the_diagram():
+    text = to_mermaid(from_dict({"nodes": [{"id": "a"}, {"id": "r", "kind": "review"}], "edges": [
+        {"from": "a", "to": "r"}, {"from": "r", "to": "a", "label": "revise", "max_rounds": 3}]}))
+    assert 'r -->|"revise"| a' in text
 
 
 def test_the_mermaid_diagram_shows_loops_and_assignments_differently():
@@ -173,6 +205,20 @@ def test_mimi_saves_a_design_and_gets_back_a_diagram_and_its_problems(tmp_path):
     assert store.get(out["id"]).builder_session == "s1"
     refused = tools["run_agent_system"](out["id"], "x")
     assert refused["error"] == "This system cannot run yet."
+
+
+def test_mimi_reads_a_whole_design_and_a_change_keeps_what_it_leaves_out(tmp_path):
+    store, tools = _tools(tmp_path, CapturingProvider())
+    made = store.create({"title": "Desk", "nodes": [
+        {"id": "a", "name": "Read", "instructions": "Say what the guest wants.", "tools": ["files"],
+         "position": {"x": 300, "y": 40}}]})
+    read = tools["list_agent_systems"]("desk")
+    assert read["id"] == made.id and read["nodes"] == [
+        {"id": "a", "kind": "agent", "name": "Read", "instructions": "Say what the guest wants.", "tools": ["files"]}]
+    assert "error" in tools["list_agent_systems"]("Kitchen")
+    tools["update_agent_system"](made.id, {"nodes": [{"id": "a", "name": "Reader"}, {"id": "b"}]})
+    a, b = store.get(made.id).nodes
+    assert a == {**made.nodes[0], "name": "Reader"} and b["position"] == {"x": 0, "y": 0}
 
 
 def test_mimi_is_handed_the_link_that_opens_a_system_in_agents(tmp_path):

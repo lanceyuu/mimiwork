@@ -114,6 +114,20 @@ export async function setWorkspaceTrusted(
   return res.json();
 }
 
+/** What a page adds to a request it words for the model: the line the person sees in the chat,
+ *  and the agent system whose Run button they pressed (the press is the approval). */
+export interface PageRequest {
+  display?: string;
+  runSystem?: string;
+}
+
+/** Conversations with a message containing these words, each with the passage that matched. */
+export async function searchSessions(q: string): Promise<{ session_id: string; snippet: string }[]> {
+  const res = await fetch(`${httpBase()}/v1/sessions/search?q=${encodeURIComponent(q)}`);
+  const data = await res.json().catch(() => ({}));
+  return Array.isArray(data?.hits) ? data.hits : [];
+}
+
 export async function getSessions(workspace?: string): Promise<SessionInfo[]> {
   const q = workspace ? `?workspace=${encodeURIComponent(workspace)}` : "";
   const res = await fetch(`${httpBase()}/v1/sessions${q}`);
@@ -2345,6 +2359,7 @@ export interface ActivityRow {
   workspace?: string; // sessions
   agent?: string; // sessions
   session_id?: string; // approvals
+  chat?: string; // approvals: the title of the conversation it waits in
 }
 export async function getActivity(): Promise<Activity> {
   const res = await fetch(`${httpBase()}/v1/activity`);
@@ -2846,7 +2861,7 @@ export class Session {
    * exactly what the user sees — immune to set_model races across reconnects (a new cowork
    * session always reconnects once to adopt its scratch dir, which could drop a queued
    * set_model and leave the engine on a stale/resumed model; found 2026-07-04). */
-  userMessage(text: string, attachments?: unknown[], model?: string, skill?: string, autoCredits = false, offer?: AllowanceRequest, steerOnly = false) {
+  userMessage(text: string, attachments?: unknown[], model?: string, skill?: string, autoCredits = false, offer?: AllowanceRequest, steerOnly = false, page: PageRequest = {}) {
     this.send({
       type: "user_message",
       text,
@@ -2863,6 +2878,8 @@ export class Session {
       // Force-run (SKILLS-SPEC §4.1): the composer's /skill pick rides as its own field;
       // the server validates it against the session's effective menu and frames the turn.
       ...(skill ? { skill } : {}),
+      ...(page.display ? { display: page.display } : {}),
+      ...(page.runSystem ? { run_system: page.runSystem } : {}),
     });
   }
 
@@ -2980,6 +2997,8 @@ export type QualitatiStatus = {
   } | null;
 };
 
+/** Signed in, signed out or reconnected: everything that shows or needs the account looks again. */
+export const ACCOUNT_CHANGED = "coworker:account-changed";
 export async function qualitatiStatus(site: QualitatiSite = "global"): Promise<QualitatiStatus> {
   const res = await fetch(`${httpBase()}/v1/qualitati/status?site=${site}`);
   return res.json();
@@ -3447,6 +3466,8 @@ export interface AgentSystemRun {
   notes?: string[];
   outputs?: Record<string, string>;
   started_at?: number;
+  /** The chat it ran in, while that chat still exists. */
+  session_id?: string;
   [key: string]: unknown;
 }
 
@@ -3581,6 +3602,8 @@ export interface MailThreadRow {
   category: MailCategory;
   /** One line on what the conversation is about, written by Mimi; "" when there is none. */
   summary: string;
+  /** How the newest message begins; "" until its text has been downloaded. */
+  preview?: string;
   /** Under Sent: who the message went to, by name where the mail gives one. */
   to?: string;
   /** A message to another person with no newer reply in the synced conversation. */
@@ -3589,6 +3612,10 @@ export interface MailThreadRow {
 
 export interface MailEnvelope {
   folder: string;
+  /** A search result only: the folder as a person knows it, "Inbox" for "INBOX". */
+  folder_name?: string;
+  /** A search result only: its conversation, when that is in the inbox, or "". */
+  thread_key?: string;
   uid: number;
   message_id: string;
   from: string;
@@ -3635,6 +3662,9 @@ export interface MailReply {
   error?: string;
 }
 
+/** A file from the computer, or from the message being forwarded, kept with a draft. */
+export type MailFile = { id: string; name: string; mime: string; size: number };
+
 /** A passage of an email the user wants answered, and what the reply should say about it. */
 export interface MailComment {
   /** The Message-ID of the message the passage is in. */
@@ -3659,6 +3689,9 @@ export type SourceList = MailReply & {
 
 export interface MailDraft {
   drive_file?: DriveFile | null;
+  files?: MailFile[];
+  /** It passes another message on, which is in `quote`, and answers no conversation. */
+  forward?: boolean;
   /** Private local state. Never include it in outgoing mail. */
   question?: MailQuestion;
   id: string;
@@ -3785,12 +3818,23 @@ export function mailFor(account: string) {
     return mailPost(mailUrl("/message/read"), { folder, uid });
   }
 
-  function archiveMailThread(key: string): Promise<MailReply> {
+  /** `undo` says whether `undoMailMove` can bring the conversation back. */
+  function archiveMailThread(key: string): Promise<MailReply & { undo?: boolean }> {
     return mailPost(mailThreadUrl(key, "/archive"));
   }
 
-  function binMailThread(key: string): Promise<MailReply> {
+  function binMailThread(key: string): Promise<MailReply & { undo?: boolean }> {
     return mailPost(mailThreadUrl(key, "/bin"));
+  }
+
+  /** Put a conversation archived or binned a moment ago back in the inbox. */
+  function undoMailMove(key: string): Promise<MailReply> {
+    return mailPost(mailThreadUrl(key, "/undo"));
+  }
+
+  /** People to suggest for To and Cc, those written to most first. */
+  async function getMailPeople(): Promise<string[]> {
+    return (await (await fetch(mailUrl("/people"))).json()).people ?? [];
   }
 
   async function searchMail(q: string): Promise<MailReply & { results?: MailEnvelope[] }> {
@@ -3805,6 +3849,11 @@ export function mailFor(account: string) {
     index: number,
   ): Promise<MailReply & { path?: string }> {
     return mailPost(mailUrl("/attachments/save"), { folder, uid, index });
+  }
+
+  /** Show a saved attachment in Finder or its equivalent. */
+  function revealMailAttachment(path: string): Promise<MailReply> {
+    return mailPost(mailUrl("/attachments/reveal"), { path });
   }
 
   const mailDraftUrl = (id: string, action = "") => mailUrl(`/drafts/${encodeURIComponent(id)}${action}`);
@@ -3822,12 +3871,22 @@ export function mailFor(account: string) {
     return (await (await fetch(mailUrl("/drafts"))).json()).drafts ?? [];
   }
 
-  /** Start a draft: a reply to the message named, or with nothing named a new message. A
-   *  conversation has one reply draft, so asking again gives the same one back. */
+  /** Start a draft: a reply to the message named, or with `forward` a new message that
+   *  passes it on, or with nothing named an empty one. A conversation has one reply draft,
+   *  so asking again gives the same one back. */
   function createMailDraft(
-    reply?: { folder: string; uid: number; reply_all?: boolean },
+    from?: { folder: string; uid: number; reply_all?: boolean; forward?: boolean },
   ): Promise<MailDraftReply> {
-    return mailPost(mailUrl("/drafts"), reply ?? {});
+    return mailPost(mailUrl("/drafts"), from ?? {});
+  }
+
+  /** Keep a file with a draft. Answers the files it now has. */
+  function attachMailFile(id: string, name: string, data_url: string): Promise<MailReply & { files?: MailFile[] }> {
+    return mailPost(mailDraftUrl(id, "/files"), { name, data_url });
+  }
+
+  function detachMailFile(id: string, file: string): Promise<MailReply & { files?: MailFile[] }> {
+    return mailPost(mailDraftUrl(id, `/files/${encodeURIComponent(file)}`), {}, "DELETE");
   }
 
   async function getMailDraft(id: string): Promise<MailDraftReply> {
@@ -3842,9 +3901,10 @@ export function mailFor(account: string) {
     return mailPost(mailDraftUrl(id), {}, "DELETE");
   }
 
-  /** Ask Mimi for the text of a reply, from the conversation's comments. Sends nothing. */
+  /** Ask Mimi for the text of a reply, from the conversation's comments, or of a new
+   *  message, from the guidance, with a subject for it. Sends nothing. */
   function writeMailReply(id: string, guidance = "", options: MailWritingOptions = {}):
-    Promise<MailReply & { text?: string; question?: MailQuestion }> {
+    Promise<MailReply & { text?: string; subject?: string; question?: MailQuestion }> {
     return mailPost(mailUrl("/reply"), { id, guidance, ...options });
   }
 
@@ -3861,7 +3921,7 @@ export function mailFor(account: string) {
   }
 
   /** Send the draft. `note` says so when it went but no copy could be filed in Sent. */
-  function sendMailDraft(id: string, reviewed: Omit<Required<MailDraftFields>, "drive_file"> & { drive_file?: DriveFile }): Promise<MailReply & { note?: string }> {
+  function sendMailDraft(id: string, reviewed: Omit<Required<MailDraftFields>, "drive_file"> & { drive_file?: DriveFile; files?: MailFile[] }): Promise<MailReply & { note?: string }> {
     return mailPost(mailDraftUrl(id, "/send"), reviewed);
   }
 
@@ -3882,7 +3942,8 @@ export function mailFor(account: string) {
     getMailStatus, syncMail, getMailThreads, getMailBin,
     restoreMailMessage, getMailThread, getMailMessage, markMailThread,
     markMailMessageRead, archiveMailThread, binMailThread, searchMail,
-    saveMailAttachment, getMailComments, putMailComments, getMailDrafts,
+    undoMailMove, getMailPeople, saveMailAttachment, revealMailAttachment, attachMailFile, detachMailFile,
+    getMailComments, putMailComments, getMailDrafts,
     createMailDraft, getMailDraft, updateMailDraft, deleteMailDraft,
     writeMailReply, sendMailDraft, mailSources, getMailSettings, putMailSettings, getMailStyles, putMailStyle, suggestMailStyle,
   };
@@ -3892,7 +3953,8 @@ export const {
   getMailStatus, syncMail, getMailThreads, getMailBin,
   restoreMailMessage, getMailThread, getMailMessage, markMailThread,
   markMailMessageRead, archiveMailThread, binMailThread, searchMail,
-  saveMailAttachment, getMailComments, putMailComments, getMailDrafts,
+  undoMailMove, getMailPeople, saveMailAttachment, revealMailAttachment, attachMailFile, detachMailFile,
+  getMailComments, putMailComments, getMailDrafts,
   createMailDraft, getMailDraft, updateMailDraft, deleteMailDraft,
   writeMailReply, sendMailDraft, mailSources, getMailSettings, putMailSettings, getMailStyles, putMailStyle, suggestMailStyle,
 } = mailFor("");

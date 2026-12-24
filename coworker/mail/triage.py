@@ -178,9 +178,14 @@ def auto_reply_veto(newest: dict[str, Any], text: str = "") -> Optional[str]:
         or (_PROMOTION.search(words) and (not personal or _SALES_ACTION.search(words)))
     ):
         return NEWSLETTERS
-    if (auto and auto != "no") or _AUTOMATED_SENDER.search(sender) or _NO_REPLY.search(body):
+    if (auto and auto != "no") or automated(sender) or _NO_REPLY.search(body):
         return FYI
     return None
+
+
+def automated(address: str) -> bool:
+    """Whether nobody reads what is written to this address, as with no-reply@."""
+    return bool(_AUTOMATED_SENDER.search(address.lower().partition("@")[0].partition("+")[0]))
 
 
 def address_of(sender: str) -> str:

@@ -13,11 +13,13 @@ import type { Attachment } from "../../types";
 import { Icon } from "../Icon";
 import { ALL_ACCOUNTS, MailAccountPicker } from "./MailAccountPicker";
 import { UnifiedMailbox } from "./UnifiedMailbox";
+import { ConnectMailbox } from "./ConnectMailbox";
 import { MailAsk } from "./MailAsk";
 import { MailDraftPane } from "./MailComposer";
 import { formatMailDate, MailList, type MailRow } from "./MailList";
 import { MailSentCopy } from "./MailSentCopy";
-import type { SentCopy } from "./mailWork";
+import { useMailKeys } from "./mailKeys";
+import { fileNames, isUntouched, type SentCopy } from "./mailWork";
 import { MailReader, type Opened } from "./MailReader";
 import { MailSortingOffer, MailSortingSettings } from "./MailSorting";
 
@@ -41,7 +43,7 @@ const openedId = (opened: Opened | null): string =>
   !opened
     ? ""
     : opened.kind === "thread"
-      ? opened.key
+      ? opened.row ?? opened.key
       : opened.kind === "draft"
         ? draftRow(opened.id)
         : `${opened.folder}/${opened.uid}`;
@@ -74,7 +76,7 @@ export function MailView(props: MailViewProps) {
 function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwitch: (address: string) => void }) {
   const { account, client: {
     archiveMailThread, binMailThread, createMailDraft, getMailBin, getMailDrafts, getMailStatus,
-    getMailThreads, markMailThread, putMailSettings, restoreMailMessage, searchMail, syncMail,
+    getMailThreads, markMailThread, putMailSettings, restoreMailMessage, searchMail, syncMail, undoMailMove,
   } } = useMailbox();
   const t = useT();
   const [status, setStatus] = useState<MailStatus | null>(null);
@@ -96,8 +98,10 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
   // What is in the bin; null until its tab has been opened and the list has come back.
   const [binRows, setBinRows] = useState<MailEnvelope[] | null>(null);
   // One line above the reader: that a message went, or why something could not be done
-  // when the place that would have said so is no longer on screen.
-  const [notice, setNotice] = useState<{ text: string; bad: boolean; copy?: SentCopy } | null>(null);
+  // when the place that would have said so is no longer on screen. `undo` is the
+  // conversation just archived or binned, once the server has said it can come back.
+  const [notice, setNotice] = useState<{ text: string; bad: boolean; copy?: SentCopy; undo?: string } | null>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
   const draftsRun = useRef(0);
   const revision = useRef(-1);
   const lastSync = useRef(0);
@@ -230,11 +234,21 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
   };
 
   // The list changes first so it answers at once. If the server refuses, the reload
-  // brings the row back and it carries the reason.
-  const change = async (key: string, call: () => Promise<MailReply>, leavesList: boolean) => {
-    setOpened(null);
-    if (leavesList) setThreads((rows) => rows.filter((row) => row.key !== key));
-    const reply = await call().catch((): MailReply => ({ ok: false, error: OFFLINE }));
+  // brings the row back and it carries the reason. `gone` says what became of a
+  // conversation that leaves the inbox; the next one then opens, so that a full inbox can
+  // be worked through without going back to the list each time.
+  const change = async (key: string, call: () => Promise<MailReply & { undo?: boolean }>, gone = "") => {
+    const at = gone ? rows.findIndex((row) => row.id === openedId(opened)) : -1;
+    const next = at < 0 ? undefined : rows[at + 1] ?? rows[at - 1];
+    if (next) open(next.id);
+    else setOpened(null);
+    setNotice(gone ? { text: t(gone), bad: false } : null);
+    if (gone) {
+      setThreads((now) => now.filter((row) => row.key !== key));
+      setResults((now) => now && now.filter((row) => row.thread_key !== key));
+    }
+    const reply = await call().catch((): MailReply & { undo?: boolean } => ({ ok: false, error: OFFLINE }));
+    if (gone) setNotice(reply.ok ? { text: t(gone), bad: false, undo: reply.undo ? key : undefined } : null);
     setRowErrors((errors) => {
       const next = { ...errors };
       if (reply.ok) delete next[key];
@@ -243,6 +257,15 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
     });
     // If this reload cannot reach the sidecar either, the next tick must still fetch the
     // list, or a row taken out a moment ago would stay missing.
+    revision.current = -1;
+    await refresh(true);
+  };
+
+  const undo = async (key: string) => {
+    setNotice(null);
+    const reply = await undoMailMove(key).catch((): MailReply => ({ ok: false, error: OFFLINE }));
+    setNotice({ text: t(reply.ok ? "Moved back to the inbox." : reply.error || OFFLINE), bad: !reply.ok });
+    if (reply.ok) setOpened({ kind: "thread", key });
     revision.current = -1;
     await refresh(true);
   };
@@ -286,45 +309,16 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
     if (!reply.ok) setSearchError(t(reply.error || OFFLINE));
   };
 
-  if (!status) return (
-    <main className="app-page mail-page p-4" data-testid="mail-page">
-      {offline ? (
-        <div className="mail-error" role="alert">
-          {t(OFFLINE)} <button className="link" onClick={reload}>{t("Retry")}</button>
-        </div>
-      ) : <div role="status" className="mail-note">{t("Loading…")}</div>}
-    </main>
-  );
-
   // The sorted tabs exist only while sorting is on. If it is turned off while one of them
   // is showing, the list falls back to the whole inbox.
-  const tabs: Tab[] = status.sorting ? ["all", ...SORTED, "sent", "drafts", "bin"] : ["all", "sent", "drafts", "bin"];
+  const tabs: Tab[] = status?.sorting ? ["all", ...SORTED, "sent", "drafts", "bin"] : ["all", "sent", "drafts", "bin"];
   const tab: Tab = tabs.includes(picked) ? picked : "all";
-
-  const answerOffer = async (on: boolean) => {
-    const reply = await putMailSettings({ sorting: on }).catch(() => null);
-    if (!reply?.ok) setNotice({ text: t(reply?.error || OFFLINE), bad: true });
-    await refresh(true);
-    if (reply?.ok && on) startSync();
-  };
-
-  if (!status.connected) {
-    return (
-      <main className="app-page mail-page" data-testid="mail-page">
-        <div className="mail-welcome" data-testid="mail-not-connected">
-          <h2>{t("Mail")}</h2>
-          <p>{t("Mail reads the mailbox you connect under Connectors, Email.")}</p>
-          <p>{t("For a personal Gmail inbox here, use an app password. The separate Gmail connector lets agents work with your email.")}</p>
-          <button className="btn-primary" data-testid="mail-open-connectors" onClick={onOpenConnectors}>
-            {t("Open Connectors")}
-          </button>
-        </div>
-      </main>
-    );
-  }
 
   // A search result and a message in the bin are each one message, shown by itself.
   const single = results ?? (tab === "bin" ? (binRows ?? []) : null);
+  // A message started and left untouched is not worth a row. New message, or opening its
+  // conversation again, brings it back.
+  const kept = drafts.filter((d) => !isUntouched(d) || draftRow(d.id) === openedId(opened));
   const rows: MailRow[] = single
     ? single.map((r) => ({
         id: `${r.folder}/${r.uid}`,
@@ -334,13 +328,13 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
         // Nothing in the bin is waiting to be read.
         unread: results ? r.unread : false,
         has_attachments: r.has_attachments,
-        folder: results ? r.folder : undefined,
+        folder: results ? r.folder_name || r.folder : undefined,
       }))
     : tab === "drafts"
-      ? drafts.map((d) => ({
+      ? kept.map((d) => ({
           id: draftRow(d.id),
           sender: d.to || t("No recipient yet"),
-          draftFile: d.drive_file?.name,
+          draftFile: fileNames(d).join(", "),
           draftQuestion: d.question?.prompt,
           subject: d.subject,
           date: d.updated_at,
@@ -348,7 +342,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
         }))
       : tab === "sent"
         ? // Shown by who it went to: every one of these is from the user.
-          (status.has_sent === false ? [] : (sentRows ?? [])).map((row) => ({ ...row, id: row.key, sender: `${t("To")}: ${row.to || "—"}` }))
+          (status?.has_sent === false ? [] : (sentRows ?? [])).map((row) => ({ ...row, id: row.key, sender: `${t("To")}: ${row.to || "—"}` }))
         : threads
             .filter((row) => tab === "all" || row.category === tab)
             .map((row) => ({ ...row, id: row.key, error: rowErrors[row.key] }));
@@ -360,7 +354,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
       // A reply is shown with the conversation it answers while that is still in the
       // inbox; otherwise, and for a new message, the draft is shown by itself.
       const inInbox = draft.thread_key && threads.some((row) => row.key === draft.thread_key);
-      return setOpened(inInbox ? { kind: "thread", key: draft.thread_key } : { kind: "draft", id: draft.id });
+      return setOpened(inInbox ? { kind: "thread", key: draft.thread_key, row: id } : { kind: "draft", id: draft.id });
     }
     // Opening a row is the user having seen why its last change failed.
     setRowErrors((errors) => {
@@ -370,8 +364,62 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
       return next;
     });
     const result = single?.find((r) => `${r.folder}/${r.uid}` === id);
-    setOpened(result ? { kind: "message", folder: result.folder, uid: result.uid } : { kind: "thread", key: id });
+    setOpened(
+      !result
+        ? { kind: "thread", key: id }
+        : results && result.thread_key
+          ? // Still in the inbox: opened as the conversation, with all that can be done to it.
+            { kind: "thread", key: result.thread_key, row: id }
+          : { kind: "message", folder: result.folder, uid: result.uid },
+    );
   };
+
+  // Whether a conversation was opened with a click or a key, the next one is beside it.
+  const step = (by: number) => {
+    const at = rows.findIndex((row) => row.id === openedId(opened));
+    const next = rows[at < 0 ? 0 : at + by];
+    if (next) open(next.id);
+  };
+  useMailKeys({
+    j: () => step(1),
+    k: () => step(-1),
+    ArrowDown: () => step(1),
+    ArrowUp: () => step(-1),
+    c: () => void newMessage(),
+    "/": () => searchBox.current?.focus(),
+    z: !!notice?.undo && (() => void undo(notice.undo!)),
+  });
+
+  if (!status) return (
+    <main className="app-page mail-page p-4" data-testid="mail-page">
+      {offline ? (
+        <div className="mail-error" role="alert">
+          {t(OFFLINE)} <button className="link" onClick={reload}>{t("Retry")}</button>
+        </div>
+      ) : <div role="status" className="mail-note">{t("Loading…")}</div>}
+    </main>
+  );
+
+  const answerOffer = async (on: boolean) => {
+    const reply = await putMailSettings({ sorting: on }).catch(() => null);
+    if (!reply?.ok) setNotice({ text: t(reply?.error || OFFLINE), bad: true });
+    await refresh(true);
+    if (reply?.ok && on) startSync();
+  };
+
+  const connected = () => void refresh(true).then((now) => now?.connected && startSync());
+  if (!status.connected) {
+    return (
+      <main className="app-page mail-page" data-testid="mail-page">
+        <div className="mail-welcome" data-testid="mail-not-connected">
+          <h2>{t("Mail")}</h2>
+          <p>{t("Read, answer and sort your email here. Gmail, iCloud, Fastmail, Yahoo, GMX, QQ, 163 and any other mailbox with an app password can be connected.")}</p>
+          <p>{t("For a personal Gmail inbox here, use an app password. The separate Gmail connector lets agents work with your email.")}</p>
+          <ConnectMailbox label="Connect your mailbox" className="btn-primary" onConnected={connected} onOpenConnectors={onOpenConnectors} />
+        </div>
+      </main>
+    );
+  }
 
   const syncLine = status.syncing
     ? t("Syncing…")
@@ -404,7 +452,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
       <div className="app-head">
         <div className="app-head-text">
           <span className="app-title">{t("Mail")}</span>
-          <span className="app-desc" data-testid="mail-sync-line">
+          <span className="app-desc" data-testid="mail-sync-line" title={offline ? t(OFFLINE) : syncLine}>
             {status.accounts?.length ? (
               <MailAccountPicker accounts={status.accounts} account={account} onSwitch={onSwitch} onManage={onOpenConnectors} />
             ) : status.address}
@@ -413,6 +461,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
         </div>
         <form className="mail-search" role="search" onSubmit={search}>
           <input
+            ref={searchBox}
             className="tmpl-input"
             type="search"
             data-testid="mail-search"
@@ -445,7 +494,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
       {status.last_error && (
         <div className="mail-error mail-banner" role="alert" data-testid="mail-error">
           {status.last_error}{" "}
-          <button className="mail-inline-link" onClick={onOpenConnectors}>{t("Open Connectors")}</button>
+          <ConnectMailbox label="Sign in again" className="mail-inline-link" onConnected={connected} onOpenConnectors={onOpenConnectors} />
         </div>
       )}
       <div className="mail-body">
@@ -473,7 +522,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
                   }}
                 >
                   {t(TAB_NAMES[name])}
-                  {name === "drafts" && drafts.length > 0 ? <span className="mail-tab-count">{drafts.length}</span> : null}
+                  {name === "drafts" && kept.length > 0 ? <span className="mail-tab-count">{kept.length}</span> : null}
                 </button>
               ))}
             </div>
@@ -513,6 +562,11 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
               data-testid="mail-notice"
             >
               {notice.text}
+              {notice.undo && (
+                <button className="mail-inline-link" data-testid="mail-undo" title={`${t("Undo")} (Z)`} onClick={() => void undo(notice.undo!)}>
+                  {t("Undo")}
+                </button>
+              )}
             </div>
           )}
           {opened?.kind === "draft" ? (
@@ -537,11 +591,12 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
                   ? () => void restore(opened.folder, opened.uid)
                   : undefined
               }
-              onArchive={(key) => change(key, () => archiveMailThread(key), true)}
-              onBin={(key) => change(key, () => binMailThread(key), true)}
-              onUnread={(key) => change(key, () => markMailThread(key, false), false)}
+              onArchive={(key) => void change(key, () => archiveMailThread(key), "Archived.")}
+              onBin={(key) => void change(key, () => binMailThread(key), "Moved to the bin.")}
+              onUnread={(key) => void change(key, () => markMailThread(key, false))}
               onChanged={reload}
               onDrafts={loadDrafts}
+              onForward={(id) => setOpened({ kind: "draft", id })}
               onSent={sent}
               onSendFailed={sendFailed}
             />

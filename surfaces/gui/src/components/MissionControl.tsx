@@ -46,6 +46,8 @@ export function MissionControl(props: {
   }, []);
 
   if (rows.length === 0) return null;
+  // A chat that waits for an answer is one row, the question, not also a row that says it works.
+  const waiting = new Set(rows.map((r) => r.session_id).filter(Boolean));
 
   const stopSession = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
@@ -59,7 +61,7 @@ export function MissionControl(props: {
         Now
       </div>
       <div className="space-y-0.5">
-        {rows.map((r) => (
+        {rows.filter((r) => r.kind !== "session" || !waiting.has(r.id)).map((r) => (
           <div
             key={`${r.kind}:${r.id}`}
             className={
@@ -94,7 +96,10 @@ export function MissionControl(props: {
                 size={13}
                 className="shrink-0"
               />
-              <span className="flex-1 truncate">{r.title}</span>
+              <span className="flex-1 min-w-0">
+                <span className="block truncate" data-no-translate={r.kind !== "approval" || undefined}>{r.title}</span>
+                {r.chat && <span className="block truncate text-[11px] opacity-75" data-no-translate>{r.chat}</span>}
+              </span>
               {r.kind !== "approval" && (
                 <span className="text-[11px] text-faint shrink-0">{elapsed(r.started_at)}</span>
               )}

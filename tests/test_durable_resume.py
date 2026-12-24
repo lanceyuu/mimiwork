@@ -44,6 +44,12 @@ async def _run_until_pending(mgr, sid, engine):
     return pend[0]
 
 
+async def _answer(mgr, item, resolution):
+    """Answer a prompt and let the turn it belongs to finish: it runs on after the answer."""
+    assert await mgr.resolve_inbox(item.id, resolution)
+    await asyncio.gather(*mgr._drain_tasks)
+
+
 def _final_assistant_texts(mgr, sid):
     rec = mgr.session_store.load(sid)
     return [
@@ -76,7 +82,7 @@ def test_durable_resume_question(tmp_path):
         engine = mgr.get_engine(sid, agent="cowork", workspace=str(tmp_path))
         item = await _run_until_pending(mgr, sid, engine)
         assert item.kind == "question" and item.tool_call_id == "call_q"
-        await mgr.resolve_inbox(item.id, "us-west-2")  # restart-style resume
+        await _answer(mgr, item, "us-west-2")  # restart-style resume
 
     asyncio.run(scenario())
     assert any("us-west-2" in (t or "") for t in _final_assistant_texts(mgr, sid))
@@ -102,9 +108,7 @@ def test_durable_resume_approval_executes_tool(tmp_path):
         item = await _run_until_pending(mgr, sid, engine)
         assert item.kind == "approval" and item.tool_call_id == "call_w"
         assert not target.exists()  # not executed before approval
-        await mgr.resolve_inbox(
-            item.id, "allow"
-        )  # restart-style resume → re-execute the tool
+        await _answer(mgr, item, "allow")  # restart-style resume → re-execute the tool
 
     asyncio.run(scenario())
     assert (
@@ -138,7 +142,7 @@ def test_legacy_pending_approval_without_journal_is_seeded_as_prepared(tmp_path)
             "DELETE FROM tool_runs WHERE session_id = ?", (sid,)
         )
         mgr.session_store._conn.commit()
-        await mgr.resolve_inbox(item.id, "allow")
+        await _answer(mgr, item, "allow")
 
     asyncio.run(scenario())
 

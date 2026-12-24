@@ -37,6 +37,15 @@ describe("MailList", () => {
     expect(onOpen).toHaveBeenCalledWith("k1");
   });
 
+  it("shows how a message begins until there is a summary of it", () => {
+    render(<MailList rows={[{ ...ROWS[0], preview: "Shall we meet on Friday at ten?" }]} selected="" onOpen={() => {}} empty="" />);
+    expect(screen.getByTestId("mail-row-preview").textContent).toBe("Shall we meet on Friday at ten?");
+    cleanup();
+    render(<MailList rows={[{ ...ROWS[0], preview: "Shall we meet", summary: "Asks to meet." }]} selected="" onOpen={() => {}} empty="" />);
+    expect(screen.queryByTestId("mail-row-preview")).toBeNull();
+    expect(screen.getByTestId("mail-row-summary").textContent).toBe("Asks to meet.");
+  });
+
   it("says so when there is nothing to list", () => {
     render(<MailList rows={[]} selected="" onOpen={() => {}} empty="No mail here yet." />);
     expect(screen.getByTestId("mail-list-empty").textContent).toBe("No mail here yet.");

@@ -7,6 +7,7 @@ import {
   type MailComment,
   type MailDraft,
   type MailDraftFields,
+  type MailFile,
   type MailReply,
   type MailAudience,
   type MailWritingOptions,
@@ -15,7 +16,9 @@ import {
 export const OFFLINE = "Could not reach MimiWork. Try again.";
 const SAVE_AFTER_MS = 600;
 // What a call that never reached the sidecar is taken to have answered.
-const offline = (): MailReply & { draft?: undefined; text?: undefined; note?: undefined; question?: undefined } => ({
+const offline = (): MailReply & {
+  draft?: undefined; text?: undefined; subject?: undefined; note?: undefined; question?: undefined; files?: undefined;
+} => ({
   ok: false,
   error: OFFLINE,
 });
@@ -143,6 +146,15 @@ export function useMailComments(key: string) {
   };
 }
 
+/** Nothing in this draft is the user's own yet, so nothing is lost when it goes. */
+export const isUntouched = (d: MailDraft): boolean =>
+  !d.body.trim() && !d.drive_file && !d.question && (d.forward || !d.files?.length)
+  && (d.reply || !(d.to + d.cc + (d.forward ? "" : d.subject)).trim());
+
+/** The names of the files that go with this draft. */
+export const fileNames = ({ files = [], drive_file }: Pick<MailDraft, "files" | "drive_file">): string[] =>
+  [...files, ...(drive_file ? [drive_file] : [])].map((file) => file.name);
+
 export type MailBusy = "" | "starting" | "writing" | "sending";
 /** The message a reply answers. */
 export interface MailAnswer {
@@ -154,10 +166,19 @@ export interface MailAnswer {
 // Keep only reviewed fields in the current reader. Do not retain private notes,
 // source snippets, attachment identifiers or a second on-disk mail archive.
 export type SentCopy = Pick<MailDraft, "to" | "cc" | "subject" | "body" | "quote"> & {
-  attachment?: string;
+  /** The names of the files that went with it. */
+  files: string[];
   at: number;
 };
 export type OnSent = (note: string, copy?: SentCopy) => void;
+
+const asDataUrl = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 
 /** The draft being written: a reply to a conversation, or a new message. `id` is the
  *  draft to open, or "" when there is none yet. `saveNotes` saves the conversation's
@@ -172,7 +193,8 @@ export function useMailDraft(
   onSendFailed: (reason: string) => void,
 ) {
   const { client: {
-    createMailDraft, deleteMailDraft, getMailDraft, sendMailDraft, updateMailDraft, writeMailReply,
+    attachMailFile, createMailDraft, deleteMailDraft, detachMailFile, getMailDraft, sendMailDraft,
+    updateMailDraft, writeMailReply,
   } } = useMailbox();
   const [sources, setSources] = useState<MailSources>({});
   const [draft, setDraft] = useState<MailDraft | null>(null);
@@ -184,6 +206,8 @@ export function useMailDraft(
   const [modelFailed, setModelFailed] = useState(false);
   // What the editor held before Mimi last wrote over it, so it can be put back.
   const [before, setBefore] = useState<string | null>(null);
+  // Files are on their way to the draft. It can be written on meanwhile, but not sent.
+  const [attaching, setAttaching] = useState(false);
   const here = useRef(true);
   // A new reply can be created and written in a single action. Carry its id
   // with the edit so retries target the draft that was actually written.
@@ -230,20 +254,57 @@ export function useMailDraft(
     saver.queue({ id: draft.id, fields: { to: next.to, cc: next.cc, subject: next.subject, body: next.body, ...(next.drive_file !== undefined ? { drive_file: next.drive_file } : {}) } });
   };
 
-  /** Start the reply to a message. Gives back the draft, or null with `error` set. */
-  const start = async (answer: MailAnswer, replyAll = false): Promise<MailDraft | null> => {
+  const filed = (id: string, files?: MailFile[]) =>
+    files && setDraft((now) => (now?.id === id ? { ...now, files } : now));
+
+  /** Keep files from the computer with the draft, one after another. */
+  const attach = async (files: File[]) => {
+    if (!draft || !files.length) return;
+    setAttaching(true);
+    setError("");
+    for (const file of files) {
+      const data = await asDataUrl(file).catch(() => "");
+      const reply = await attachMailFile(draft.id, file.name, data).catch(offline);
+      if (!reply.ok) {
+        fail(reply.error);
+        break;
+      }
+      filed(draft.id, reply.files);
+    }
+    setAttaching(false);
+  };
+
+  const detach = async (file: string) => {
+    if (!draft) return;
+    const reply = await detachMailFile(draft.id, file).catch(offline);
+    if (!reply.ok) return fail(reply.error);
+    // The file that did not fit may have been the reason for the one on screen.
+    setError("");
+    filed(draft.id, reply.files);
+  };
+
+  const create = async (from: Parameters<typeof createMailDraft>[0]): Promise<MailDraft | null> => {
     setBusy("starting");
     setError("");
-    const reply = await createMailDraft({ folder: answer.folder, uid: answer.uid, reply_all: replyAll }).catch(offline);
+    const reply = await createMailDraft(from).catch(offline);
     if (!reply.ok || !reply.draft) {
       fail(reply.error);
       return null;
     }
     setBusy("");
-    setDraft(reply.draft);
-    if (reply.draft.question?.audience) setAudience(reply.draft.question.audience);
     return reply.draft;
   };
+
+  /** Start the reply to a message. Gives back the draft, or null with `error` set. */
+  const start = async (answer: MailAnswer, replyAll = false): Promise<MailDraft | null> => {
+    const made = await create({ folder: answer.folder, uid: answer.uid, reply_all: replyAll });
+    if (made) setDraft(made);
+    if (made?.question?.audience) setAudience(made.question.audience);
+    return made;
+  };
+
+  /** Start a message that passes this one on. It is a draft of its own, not the one here. */
+  const forward = ({ folder, uid }: { folder: string; uid: number }) => create({ folder, uid, forward: true });
 
   const dismissQuestion = async () => {
     if (!draft || !pending || busy) return;
@@ -256,11 +317,12 @@ export function useMailDraft(
     setBusy("");
   };
 
-  /** Have Mimi write the reply from the comments. With no draft yet, or with one left
-   *  empty on an earlier message of the conversation, the reply is started for `answer`. */
+  /** Have Mimi write the reply from the comments, or a new message from the guidance. With
+   *  no draft yet, or with one left empty on an earlier message of the conversation, the
+   *  reply is started for `answer`. */
   const write = async (answer: MailAnswer, guidance = "", decision?: { question: string; answer: string }) => {
     if (pending && !decision) return;
-    const stale = !!draft && !pending && !draft.drive_file && !draft.body.trim()
+    const stale = !!draft && !pending && !draft.drive_file && !draft.files?.length && !draft.body.trim()
       && !!answer.message_id && draft.answers_id !== answer.message_id;
     const started = !draft || stale;
     const target = started ? await start(answer) : draft;
@@ -301,17 +363,19 @@ export function useMailDraft(
       return fail(reply.error, true);
     }
     const body = reply.text;
+    // A new message comes with a subject. One the user has chosen stays.
+    const fields: MailDraftFields = reply.subject && !target.subject.trim() ? { body, subject: reply.subject } : { body };
     if (pending) {
       // Only a successful save of the new text can unlock sending. A failed
       // request leaves the question available for another attempt.
       const saved = await updateMailDraft(target.id, { body, resolve_question: pending.id }).catch(offline);
       if (!saved.ok) return fail(saved.error);
     } else {
-      saver.queue({ id: target.id, fields: { body } });
+      saver.queue({ id: target.id, fields });
       await saver.flush();
     }
     setBefore(target.body.trim() ? target.body : null);
-    setDraft((now) => (now ? { ...now, body, question: undefined } : now));
+    setDraft((now) => (now ? { ...now, ...fields, question: undefined } : now));
     setBusy("");
   };
 
@@ -330,8 +394,8 @@ export function useMailDraft(
     // clears them, and one still waiting to be saved would come back afterwards.
     const saved = await Promise.all([saveNotes(), saver.flush()]);
     if (!saved.every(Boolean)) return fail(OFFLINE);
-    const { to, cc, subject, body } = draft;
-    const reply = await sendMailDraft(draft.id, { to, cc, subject, body, ...(draft.drive_file ? { drive_file: draft.drive_file } : {}) }).catch(offline);
+    const { to, cc, subject, body, files = [], drive_file } = draft;
+    const reply = await sendMailDraft(draft.id, { to, cc, subject, body, files, ...(drive_file ? { drive_file } : {}) }).catch(offline);
     if (!reply.ok) {
       if (!here.current) onSendFailed(reply.error || OFFLINE);
       return fail(reply.error);
@@ -341,7 +405,8 @@ export function useMailDraft(
     if (!here.current) return onSent(reply.note || "");
     setDraft(null);
     onSent(reply.note || "", {
-      to, cc, subject, body, quote: draft.quote, attachment: draft.drive_file?.name, at: Date.now(),
+      to, cc, subject, body, quote: draft.quote, at: Date.now(),
+      files: fileNames(draft),
     });
   };
 
@@ -372,8 +437,12 @@ export function useMailDraft(
     audience, setAudience,
     question: pending?.had_sources && sources.slack?.length ? { ...pending, had_sources: false } : pending,
     dismissQuestion,
+    attaching,
+    attach,
+    detach,
     edit,
     start,
+    forward,
     write,
     restore,
     send,

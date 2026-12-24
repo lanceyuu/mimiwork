@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Icon } from "./Icon";
+import { MenuBackdrop } from "./MenuBackdrop";
 
 // A form-styled custom select (the native <select> can't carry status dots or sub-lines and
 // looks like a raw OS control next to the rest of the UI). Rows: label, an optional quiet
@@ -24,12 +25,6 @@ export function SelectMenu({
   ariaLabel: string;
 }) {
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
   const current = options.find((o) => o.value === value);
 
   return (
@@ -49,7 +44,7 @@ export function SelectMenu({
 
       {open && (
         <>
-          <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
+          <MenuBackdrop onClose={() => setOpen(false)} />
           <div
             role="listbox"
             aria-label={ariaLabel}

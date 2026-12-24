@@ -35,6 +35,9 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
       if (hidden > 0) hiddenCounts[m.tool_call_id] = hidden;
     }
   }
+  // A call at the very end with no result is still under way, or waiting for an answer. The
+  // live events that follow find its row by this status.
+  const tail = [...(messages || [])].reverse().find((m) => m.role !== "tool");
   for (const m of messages || []) {
     if (m.role === "user") {
       // Connector message → structured card; the framed `content` stays for the model, but display
@@ -82,7 +85,7 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
           id: tc.id,
           name: tc.function?.name,
           args,
-          status: "ok",
+          status: m === tail && preview === undefined ? "…" : "ok",
           preview,
           ...(hidden ? { hidden } : {}),
         });
@@ -96,8 +99,10 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
       // reload exactly like the live view rendered them. An error notice is retriable —
       // the Transcript only offers the button when it's the transcript tail.
       items.push(
-        m.kind === "interrupted" || m.kind === "source_warning"
-          ? { kind: "notice", tone: "warn", text: m.text || "Interrupted." }
+        m.kind === "interrupted"
+          ? { kind: "notice", tone: "warn", text: m.text || "Interrupted.", goOn: true }
+          : m.kind === "source_warning"
+          ? { kind: "notice", tone: "warn", text: m.text }
           : m.kind === "model_switch" || m.kind === "auto_model"
             ? { kind: "notice", tone: "info", text: m.text || "Model switched" }
             : m.kind === "compacted"

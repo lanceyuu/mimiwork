@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from .models import AgentSystem, clean_edge, clean_node
+from .models import AgentSystem, clean_edges, clean_node
 
 _ID = re.compile(r"sys-[0-9a-f]{8}")
 
@@ -34,7 +34,7 @@ def from_dict(data: dict[str, Any], *, system_id: str = "") -> AgentSystem:
         description=str(data.get("description") or "").strip()[:500],
         pattern=str(data.get("pattern") or "").strip()[:30],
         nodes=clean,
-        edges=[clean_edge(e, i) for i, e in enumerate(edges)],
+        edges=clean_edges(edges, clean, entry),
         entry=entry,
         builder_session=str(data.get("builder_session") or ""),
     )
@@ -44,6 +44,7 @@ class AgentSystemStore:
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        self._runs_here: set[str] = set()  # saved since the app was opened
 
     def _dir(self, system_id: str) -> Path:
         # Ids are ours; anything else is not a path we will build.
@@ -82,6 +83,12 @@ class AgentSystemStore:
         if current is None:
             raise KeyError(system_id)
         merged = {**current.public(), **{k: v for k, v in changes.items() if v is not None}}
+        # An agent keeps whatever a change leaves out. Mimi often sends only the line she
+        # changed, never the place the person dragged it to, and the rest used to go blank.
+        was = {n["id"]: n for n in current.nodes}
+        if isinstance(merged["nodes"], list):
+            merged["nodes"] = [
+                {**was.get(str(n.get("id") or ""), {}), **n} if isinstance(n, dict) else n for n in merged["nodes"]]
         system = from_dict(merged, system_id=system_id)
         system.created_at = current.created_at
         self._save(system)
@@ -106,6 +113,7 @@ class AgentSystemStore:
     def save_run(self, run: dict[str, Any]) -> None:
         d = self._dir(run["system_id"]) / "runs"
         d.mkdir(exist_ok=True)
+        self._runs_here.add(run["run_id"])
         (d / f"{run['run_id']}.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
 
     def get_run(self, system_id: str, run_id: str) -> Optional[dict[str, Any]]:
@@ -130,6 +138,20 @@ class AgentSystemStore:
             except (OSError, ValueError):
                 continue
         return runs
+
+    def cut_off_run(self, system_id: str, session_id: str, task: str, resumed: bool) -> Optional[dict[str, Any]]:
+        """The run of this task in this chat that the app was closed on, with its saved place.
+        A run from since the app was opened is not one of those: it is still going, or the person
+        stopped it. The exception is the very call that is being carried on (`resumed`)."""
+        run = next((r for r in self.list_runs(system_id) if r.get("status") == "working" and r.get("at")
+                    and (resumed or r["run_id"] not in self._runs_here)
+                    and r.get("design") and r.get("session_id") == session_id
+                    # A model that writes the task out again may break its lines elsewhere.
+                    and str(r.get("input") or "").split() == task.split()), None)
+        if run and not resumed:
+            # Its open question was closed when the person wrote instead of answering it.
+            run["asked_anew"] = run.get("asked_anew", 0) + 1
+        return run
 
     def find_run(self, run_id: str) -> Optional[dict[str, Any]]:
         for s in self.list():

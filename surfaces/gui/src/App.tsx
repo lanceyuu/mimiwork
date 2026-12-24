@@ -33,7 +33,9 @@ import {
   setUnattended,
   Session,
   type InboxItem,
+  ACCOUNT_CHANGED,
   type MessageSource,
+  type PageRequest,
   type Persona,
   type RecentWorkspace,
   type SurfaceVisibility,
@@ -54,7 +56,7 @@ import type {
   WsEvent,
 } from "./types";
 import { isProjectScoped } from "./personaScope";
-import { baseName } from "./paths";
+import { baseName, folderName } from "./paths";
 import { InlineNotice } from "./components/InlineNotice";
 import { itemsFromMessages } from "./itemsFromMessages";
 import { addTurnUsage, emptyUsage, usageFromMessages } from "./usage";
@@ -69,14 +71,15 @@ import { Sidebar } from "./components/Sidebar";
 import { ThinkingBlock, Transcript } from "./components/Transcript";
 import { Composer, type ComposerDraft } from "./components/Composer";
 import { TaskStatus, progressFromEvent, type TaskProgress } from "./components/TaskStatus";
-import { Markdown, OPEN_AGENT_SYSTEM_EVENT } from "./components/Markdown";
+import { Markdown, OPEN_AGENT_SYSTEM_EVENT, OPEN_APP_EVENT } from "./components/Markdown";
+import { ConnectModel } from "./components/ConnectModel";
 import { SearchModal } from "./components/SearchModal";
 import { SessionIntro } from "./components/SessionIntro";
 import { FolderGate } from "./components/FolderGate";
 import { Onboarding } from "./components/Onboarding";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { Tour } from "./components/Tour";
-import { setLang, type Lang } from "./i18n";
+import { setLang, tr, type Lang } from "./i18n";
 import { emptyTimeSaved, type TimeSaved } from "./timesaved";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ScheduledView } from "./components/ScheduledView";
@@ -599,16 +602,21 @@ export function App() {
     return p ? isProjectScoped(p) : gatesWorkspaceFallback(a);
   };
 
-  // A link to an agent system in a chat reply opens that system in Agents.
+  // A link to an agent system or an app in a chat reply opens it on its own page.
   useEffect(() => {
     const open = (e: Event) => {
       const id = (e as CustomEvent).detail?.id;
       if (typeof id !== "string" || !id) return;
-      setAgentsOpenId(id);
-      setSurface("agents");
+      const apps = e.type === OPEN_APP_EVENT;
+      (apps ? setAppsOpenId : setAgentsOpenId)(id);
+      setSurface(apps ? "apps" : "agents");
     };
     window.addEventListener(OPEN_AGENT_SYSTEM_EVENT, open);
-    return () => window.removeEventListener(OPEN_AGENT_SYSTEM_EVENT, open);
+    window.addEventListener(OPEN_APP_EVENT, open);
+    return () => {
+      window.removeEventListener(OPEN_AGENT_SYSTEM_EVENT, open);
+      window.removeEventListener(OPEN_APP_EVENT, open);
+    };
   }, []);
 
   // The desktop tray's "Settings" item dispatches this on the window.
@@ -644,7 +652,7 @@ export function App() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Only the intended chat may send the prompt, even if another socket opens first.
   const pendingPromptRef = useRef<
-    { sessionId: string; text: string; skill?: string; model?: string; mode?: string; attachments?: Attachment[] } | null
+    ({ sessionId: string; text: string; skill?: string; model?: string; mode?: string; attachments?: Attachment[] } & PageRequest) | null
   >(null);
   // Bumped to rebuild the session socket without a session change (folder adoption).
   const [socketKey, setSocketKey] = useState(0);
@@ -814,7 +822,15 @@ export function App() {
   }, [uiReady, booting]);
 
   // Open Settings → Configure Models (from the composer's "No model connected" chip).
-  const openModelSetup = () => openSettings("models");
+  const [connecting, setConnecting] = useState(false);
+  useEffect(() => {
+    if (modelReady) setConnecting(false);
+  }, [modelReady]);
+  useEffect(() => {
+    const look = () => void loadSettings();
+    window.addEventListener(ACCOUNT_CHANGED, look);
+    return () => window.removeEventListener(ACCOUNT_CHANGED, look);
+  }, [loadSettings]);
 
   // Leaving the Settings page: pick up any model/surface changes for the composer (the modal used to
   // do this on close).
@@ -883,7 +899,10 @@ export function App() {
       const d = ev.data || {};
       setLastReceived(Date.now());
       setProgress((p) => progressFromEvent(p, ev));
-      if (ev.type !== "session_status") revision++;
+      if (ev.type !== "session_status") {
+        revision++;
+        setItems((p) => (p.some((it) => it.kind === "notice" && it.retry) ? p.filter((it) => !(it.kind === "notice" && it.retry)) : p));
+      }
       // An interrupted/errored turn never emits assistant_message, so its streamed partial
       // would otherwise live only in the ephemeral buffer until the next turn_start wipes it
       // (owner-hit 2026-07-22). Promote it to a durable transcript item — the engine persists
@@ -925,20 +944,21 @@ export function App() {
                 setMode(req.mode);
                 session.setMode(req.mode);
               }
-              const shown = req.skill ? `/${req.skill} ${req.text}` : req.text;
+              const typed = req.skill ? `/${req.skill} ${req.text}` : req.text;
+              const shown = req.display || typed;
               const dispatch = (tier?: QualitatiStatus["free_tier"]) => {
                 if (visit.current.id !== sessionId || sessionRef.current !== session) return;
                 const scheduled = sessionId.startsWith("__run__");
                 const offer = allowanceRequest(scheduled ? "" : selected, tier);
                 if (!offer || (!scheduled && manualCreditsRequired(selected, offer))) {
-                  prefillComposer(shown, req.attachments);
+                  prefillComposer(typed, req.attachments);
                   setAppNotice(!offer ? "Check the free allowance before sending." : "Choose Auto or allow credits for this task.");
                   return;
                 }
                 visit.current.firstTurn ??= shown;
                 setItems((prev) => [...prev, { kind: "user", text: shown, attachments: req.attachments, ts: Date.now() / 1000 }]);
                 session.userMessage(req.text, req.attachments, scheduled ? req.model : selected || undefined,
-                  req.skill, false, offer);
+                  req.skill, false, offer, false, req);
               };
               const site = siteOfModel(selected);
               if (site && !sessionId.startsWith("__run__")) {
@@ -959,6 +979,10 @@ export function App() {
           } else {
             setStopping(false);
             setStopError("");
+          }
+          if (d.reply) { // Written before this window opened the chat.
+            setStreaming(d.reply.text);
+            setReasoningStream(d.reply.reasoning);
           }
           if (shouldRecover) {
             const atRevision = revision;
@@ -1114,7 +1138,7 @@ export function App() {
           break;
         case "turn_end":
           if (d.status === "max_iterations_exceeded")
-            setItems((p) => [...p, { kind: "notice", tone: "warn", text: "Stopped: max iterations reached." }]);
+            setItems((p) => [...p, { kind: "notice", tone: "warn", goOn: true, text: "Mimi stopped here because this took more steps than one message allows." }]);
           // The turn's cumulative session estimate rides the event; the server has
           // already banked the delta, so re-read the all-time total for the badge.
           if (d.time_saved) {
@@ -1157,11 +1181,12 @@ export function App() {
           setItems((p) => [...p, {
             kind: "notice", tone: d.kind === "source_warning" ? "warn" : "info", text: d.text || "",
             ...(d.kind === "task_usage" ? { activitySite: d.site === "cn" ? "cn" as const : "global" as const } : {}),
+            ...(d.kind === "retry" ? { retry: true } : {}),
           }]);
           break;
         case "interrupted":
           flushPartialStream();
-          setItems((p) => [...p, { kind: "notice", tone: "warn", text: d.text || "Interrupted." }]);
+          setItems((p) => [...p, { kind: "notice", tone: "warn", text: d.text || "Interrupted.", goOn: true }]);
           break;
         case "interrupt_requested":
           setStopping(true);
@@ -1338,7 +1363,7 @@ export function App() {
     return () => { active = false; clearInterval(t); };
   }, [surface, sessionId, browserRefreshKey, markUnattended]);
 
-  const send = (text: string, attachments?: Attachment[], skill?: string, autoCredits = false, selected = model) => {
+  const send = (text: string, attachments?: Attachment[], skill?: string, autoCredits = false, selected = model, page: PageRequest = {}) => {
     const offer = allowanceRequest(running ? "" : selected, siteOfModel(selected) === allowance.site ? freeTier : null);
     if (!offer || (!running && manualCreditsRequired(selected, offer) && !autoCredits)) {
       setAppNotice(!offer ? "Check the free allowance before sending." : "Choose Auto or allow credits for this task.");
@@ -1348,14 +1373,14 @@ export function App() {
     if (!sessionRef.current || pendingManual.current?.session === sessionRef.current) return false;
     // Force-run shows exactly what the user typed: "/name rest". Must match the server's
     // `display` sidecar formula so the turn_start dedupe recognizes the local echo.
-    const shown = skill ? `/${skill}${text ? ` ${text}` : ""}` : text;
+    const shown = page.display || (skill ? `/${skill}${text ? ` ${text}` : ""}` : text);
     visit.current.firstTurn ??= shown;
     const item = { kind: "user" as const, text: shown, attachments, ts: Date.now() / 1000 };
     if (!running && manualCreditsRequired(selected, offer)) pendingManual.current = { session: sessionRef.current, item };
     setItems((p) => [...p, item]);
     // The visible model rides along with the message (single source of truth per turn).
     sessionRef.current?.userMessage(text, attachments, selected, skill, autoCredits, offer,
-      running && /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(selected));
+      running && /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(selected), page);
     followLatest(); // sending always re-engages stream-following, wherever the user had scrolled
     return true;
   };
@@ -1780,26 +1805,31 @@ export function App() {
   // Apps (spec 2026-09-03): build or improve one in a conversation under the mimi-apps
   // skill. The session that built an app is reopened when it still exists, so Mimi has
   // the context; otherwise a fresh one starts and the prompt carries the current HTML.
-  const buildApp = (text: string, opts?: { builderSession?: string; model?: string; mode?: string }) => {
+  const buildApp = (text: string, opts?: { builderSession?: string; model?: string; mode?: string; display?: string }) => {
     const builderSession = opts?.builderSession;
     const known = builderSession ? sessions.find((s) => s.session_id === builderSession) : undefined;
     if (known && known.session_id === sessionId) {
       setSurface("session");
       if (opts?.model && !running) changeModel(opts.model);
       if (opts?.mode) changeMode(opts.mode);
-      send(text, undefined, "mimi-apps", false, running ? model : opts?.model);
+      send(text, undefined, "mimi-apps", false, running ? model : opts?.model, { display: opts?.display });
       return;
     }
     pendingPromptRef.current = {
       sessionId: known?.session_id ?? startNewSession("cowork"),
-      text, skill: "mimi-apps", model: opts?.model, mode: opts?.mode,
+      text, skill: "mimi-apps", model: opts?.model, mode: opts?.mode, display: opts?.display,
     };
     if (known) void selectSession(known.session_id, known.workspace || "", known.agent || "cowork");
   };
   // Agents: designing a system ("describe what you need") and running one both happen in
   // a fresh conversation under the mimi-agents skill, which knows the agent-system tools.
-  const buildAgents = (text: string) => {
-    pendingPromptRef.current = { sessionId: startNewSession("cowork"), text, skill: "mimi-agents" };
+  const buildAgents = async (text: string, { folder, ...page }: PageRequest & { folder?: string } = {}) => {
+    const id = newId();
+    // The folder is bound before the conversation opens, so the first turn already works in it.
+    if (folder && !(await addRoot(id, folder, true, { starter: true }).catch(() => null))?.ok) return false;
+    pendingPromptRef.current = { sessionId: id, text, skill: "mimi-agents", ...page };
+    startNewSession("cowork", id);
+    return true;
   };
   const runTaskNow = async (taskId: string, title?: string) => {
     const r = await runAutomation(taskId);
@@ -1812,8 +1842,10 @@ export function App() {
   const pendingApproval = [...items].reverse().find((i) => i.kind === "approval" && !i.resolved);
   // The global key handler is bound once; it reads the current answerer through this ref.
   const quickApproveRef = useRef<((answer: "yes" | "always" | "no") => void) | null>(null);
-  // A stray key in another panel must never send a window to the model.
-  const canQuickApprove = pendingApproval?.kind === "approval" && !unattended && !pendingApproval.name.startsWith("computer_");
+  // A stray key in another panel must never send a window to the model, and a letter
+  // pressed on another page (in Mail, "a" is Reply all) must never answer a card that is
+  // not on screen.
+  const canQuickApprove = surface === "session" && pendingApproval?.kind === "approval" && !unattended && !pendingApproval.name.startsWith("computer_");
   quickApproveRef.current = canQuickApprove ? quickApprove : null;
   const pendingDirReq = [...items].reverse().find((i) => i.kind === "dirreq" && !i.resolved);
   const pendingPlan = [...items].reverse().find((i) => i.kind === "planreq" && !i.resolved);
@@ -2093,7 +2125,14 @@ export function App() {
       const view = surface === "apps" ? (
         <AppsView onBuild={buildApp} initialOpenId={appsOpenId} />
       ) : surface === "agents" ? (
-        <AgentsView onBuild={buildAgents} initialOpenId={agentsOpenId} />
+        <AgentsView
+          onBuild={buildAgents}
+          onOpenChat={(id) => {
+            const chat = sessions.find((s) => s.session_id === id);
+            void selectSession(id, chat?.workspace || "", chat?.agent || "cowork");
+          }}
+          initialOpenId={agentsOpenId}
+        />
       ) : surface === "scheduled" ? (
         <ScheduledView
           onOpenRun={openRunSession}
@@ -2124,7 +2163,8 @@ export function App() {
           }}
         />
       ) : surface === "audit" ? (
-        <AuditView key={activitySite} site={activitySite} />
+        <AuditView key={activitySite} site={activitySite} sessions={sessions}
+          onOpenSession={(s) => void selectSession(s.session_id, s.workspace, s.agent)} />
       ) : surface === "files" ? (
         <WorkspaceView workspace={workspace} sessionId={sessionId} />
       ) : surface === "inbox" ? (
@@ -2260,7 +2300,7 @@ export function App() {
                 title={workspace}
               >
                 <Icon name="folder" size={13} />
-                <span className="topbar-workspace-name">{baseName(workspace)}</span>
+                <span className="topbar-workspace-name">{folderName(workspace)}</span>
               </button>
             )}
             {agent === "cowork" && railHidden && artifactCount > 0 && (
@@ -2363,6 +2403,7 @@ export function App() {
                     running={running}
                     since={runningSince}
                     onRetry={retry}
+                    onContinue={() => send(tr("Continue"))}
                     retryNeedsCredits={retryNeedsCredits}
                     onOpenActivity={(site) => { setActivitySite(site); setSurface("audit"); }}
                     onUndoMemory={(id, previous) => void undoMemorySave(id, previous)}
@@ -2387,7 +2428,6 @@ export function App() {
                   {streaming && streamMode(streaming, items, running) === "answer" && (
                     <div className="transcript">
                       <div className="bubble-assistant">
-                        <div className="who">assistant</div>
                         <Markdown text={streaming} />
                         <span className="stream-cursor">▍</span>
                       </div>
@@ -2414,7 +2454,10 @@ export function App() {
             )}
 
             <SharingBar computer={computer} />
-            <TaskStatus running={running} connected={connected} since={runningSince} progress={progress}
+            {/* A team at work keeps reporting while its review waits here, so the last event
+                alone would say "Running a step" above a question only the person can answer. */}
+            <TaskStatus running={running} connected={connected} since={runningSince}
+              progress={dockedInbox || inlineApproval ? { ...progress, phase: "waiting" } : progress}
               lastReceived={lastReceived} stopping={stopping} error={stopError} />
             <Composer
               drafts={composerDrafts}
@@ -2427,7 +2470,7 @@ export function App() {
               running={running}
               connected={connected}
               modelReady={modelReady}
-              onConnectModel={openModelSetup}
+              onConnectModel={() => setConnecting(true)}
               onConfigureVoiceInput={() => openSettings("voice")}
               onSend={send}
               onAppCommand={runAppCommand}
@@ -2526,6 +2569,7 @@ Keep the original and save a revised copy. Check the requested changes and give 
               setAppsOpenId(id);
               setSurface("apps");
             }}
+            onFixApp={buildApp}
           />
         </div>
       </div>
@@ -2535,6 +2579,15 @@ Keep the original and save a revised copy. Check the requested changes and give 
       {/* Search from the collapsed-sidebar topbar cluster (the sidebar's own instance is
           unreachable while it's collapsed). */}
       {shortcutsOpen && <ShortcutsSheet onClose={() => setShortcutsOpen(false)} />}
+      {connecting && (
+        <ConnectModel
+          onOwnKey={() => {
+            setConnecting(false);
+            openSettings("models");
+          }}
+          onClose={() => setConnecting(false)}
+        />
+      )}
       {searchOpen && (
         <SearchModal
           sessions={sessions}

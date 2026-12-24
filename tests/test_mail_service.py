@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import threading
@@ -274,7 +275,7 @@ def test_the_same_message_twice_in_the_inbox_is_marked_and_moved_as_both_copies(
     service.mark_thread(row["key"], True)
     assert server.flags("INBOX", 1) == server.flags("INBOX", 2) == {"\\Seen"}
     assert service.threads()["threads"][0]["unread"] is False
-    assert service.archive(row["key"]) == {"ok": True}
+    assert service.archive(row["key"])["ok"]
     assert server.subjects("INBOX") == []
     assert server.subjects("Archive") == ["Notice", "Notice"]
 
@@ -307,7 +308,7 @@ def test_archiving_moves_the_inbox_messages_and_the_conversation_leaves_the_list
     server.add("INBOX", mail("Keep"))
     rows = _synced(service)
     key = next(r["key"] for r in rows if r["subject"] == "Done with this")
-    assert service.archive(key) == {"ok": True}
+    assert service.archive(key)["ok"]
     assert [t["subject"] for t in service.threads()["threads"]] == ["Keep"]
     assert server.subjects("Archive") == ["Done with this"]
     assert server.subjects("INBOX") == ["Keep"]
@@ -317,8 +318,35 @@ def test_moving_to_the_bin_uses_the_bin_folder(tmp_path):
     server, service = _service(tmp_path)
     server.add("INBOX", mail("Junk"))
     (row,) = _synced(service)
-    assert service.bin(row["key"]) == {"ok": True}
+    assert service.bin(row["key"])["ok"]
     assert server.subjects("Trash") == ["Junk"]
+
+
+@pytest.mark.parametrize("folders", [None, GMAIL_FOLDERS])
+def test_an_archived_or_binned_conversation_comes_back_whole_and_as_it_was(tmp_path, folders):
+    server, service = _service(tmp_path, folders=folders)
+    server.add("INBOX", mail("Plan", message_id="<a@x>", days_ago=1), seen=True)
+    server.add("INBOX", mail("Re: Plan", message_id="<b@x>", references="<a@x>"))
+    server.add("INBOX", mail("Keep", days_ago=2))
+    key = _synced(service)[0]["key"]
+    for move in (service.archive, service.bin):
+        assert move(key) == {"ok": True, "undo": True}
+        assert [t["subject"] for t in service.threads()["threads"]] == ["Keep"]
+        assert service.put_back(key) == {"ok": True}
+        # At once, and still so after the next pass.
+        for rows in (service.threads()["threads"], _synced(service)):
+            assert [(t["subject"], t["count"], t["unread"]) for t in rows] == [("Re: Plan", 2, True), ("Keep", 1, True)]
+        assert sorted(server.subjects("INBOX")) == ["Keep", "Plan", "Re: Plan"]
+        assert [service.message(m["folder"], m["uid"])["ok"] for m in service.thread(key)["messages"]] == [True, True]
+    assert service.put_back(key)["error"].startswith("This can no longer be undone.")
+
+
+def test_a_message_with_no_id_of_its_own_is_moved_and_no_undo_is_offered(tmp_path):
+    server, service = _service(tmp_path)
+    server.add("INBOX", mail("No id"))
+    (row,) = _synced(service)
+    assert service.archive(row["key"]) == {"ok": True, "undo": False}
+    assert service.put_back(row["key"])["ok"] is False
 
 
 def test_the_bin_lists_what_was_deleted_and_a_message_can_be_put_back(tmp_path):
@@ -329,7 +357,7 @@ def test_the_bin_lists_what_was_deleted_and_a_message_can_be_put_back(tmp_path):
     assert service.status()["has_bin"] is True
     assert service.binned() == {"ok": True, "messages": []}
 
-    assert service.bin(row["key"]) == {"ok": True}
+    assert service.bin(row["key"])["ok"]
     assert [t["subject"] for t in _synced(service)] == ["Keep"]
     (gone,) = service.binned()["messages"]
     assert (gone["subject"], gone["folder"]) == ("Junk", "Trash")
@@ -405,6 +433,18 @@ def test_search_reaches_archived_mail_and_opens_and_marks_a_message_that_is_not_
     assert service.mark_message_read("Archive", old) == {"ok": True}
     assert server.flags("Archive", old) == {"\\Seen"}
     assert service.search("   ") == {"ok": True, "results": []}
+
+
+@pytest.mark.parametrize("gmail", [False, True])
+def test_a_search_result_still_in_the_inbox_names_its_conversation(tmp_path, gmail):
+    server, service = _service(tmp_path, folders=GMAIL_FOLDERS) if gmail else _service(tmp_path)
+    server.add("INBOX", mail("Invoice March", message_id="<march@x>"))
+    server.add("[Gmail]/All Mail" if gmail else "Archive", mail("Invoice January", message_id="<january@x>", days_ago=60))
+    if gmail:
+        server.add("[Gmail]/All Mail", mail("Invoice March", message_id="<march@x>"))
+    (row,) = _synced(service)
+    found = {r["subject"]: r["thread_key"] for r in service.search("invoice")["results"]}
+    assert found == {"Invoice March": row["key"], "Invoice January": ""}
 
 
 def test_on_gmail_search_looks_in_all_mail_only(tmp_path):
@@ -500,7 +540,7 @@ def test_a_pass_reading_the_mailbox_while_an_archive_is_on_its_way_does_not_brin
 
     monkeypatch.setattr(service._conn, "move", move_while_a_pass_reads)
     monkeypatch.setattr(service._sync, "request", lambda: True)
-    assert service.archive(row["key"]) == {"ok": True}
+    assert service.archive(row["key"])["ok"]
     assert service.threads()["threads"] == []
 
 
@@ -736,6 +776,93 @@ def test_a_draft_keeps_what_is_typed_with_each_header_on_one_line(tmp_path):
     assert service.draft(draft["id"]) == {"ok": False, "error": "This draft no longer exists."}
 
 
+def test_people_already_written_to_come_first_and_machines_are_left_out(tmp_path):
+    server, service = _service(tmp_path)
+    server.add("INBOX", mail("a", sender="Bo <bo@example.com>", headers={"Cc": "Cy <cy@example.com>"}))
+    server.add("INBOX", mail("b", sender="BO@example.com", days_ago=1))
+    server.add("INBOX", mail("c", sender="Shop <no-reply@shop.example>"))
+    server.add("INBOX", mail("d", sender="Letters <hello@news.example>", headers={"List-Unsubscribe": "<mailto:x@y>"}))
+    server.add("Sent", mail("e", sender=ADDRESS, to='"Lopez, Ana" <ana@example.com>', days_ago=3), seen=True)
+    _synced(service)
+    assert service.people()["people"] == ['"Lopez, Ana" <ana@example.com>', "Bo <bo@example.com>", "Cy <cy@example.com>"]
+
+
+def test_the_list_shows_how_a_message_begins_once_its_text_is_here(tmp_path):
+    server, service = _service(tmp_path)
+    server.add("INBOX", mail("Plan", body="Hi Nora,\n\n  Friday at ten?\n" + "word " * 100))
+    listed = []
+    download = service._download_ahead
+    service._download_ahead = lambda *args: (listed.append(service.threads()["threads"]), download(*args))
+    before = service.status()["revision"]
+    (row,) = _synced(service)
+    assert row["preview"].startswith("Hi Nora, Friday at ten? word") and len(row["preview"]) <= 160
+    # The screen is told to look again: the text came after the list did.
+    assert listed[0][0]["preview"] == "" and service.status()["revision"] > before
+
+
+def test_passing_a_message_on_takes_its_text_and_files_and_answers_no_conversation(tmp_path):
+    server, smtp, service = _writer(tmp_path)
+    server.add("INBOX", mail("Floor plan", **{**PLAN, "body": "Here it is.\nAna"}, attachment="plan.pdf"))
+    server.add("INBOX", mail("FW: Old", message_id="<old@x>"))
+    _synced(service)
+
+    draft = service.forward("INBOX", 1)["draft"]
+    assert (draft["to"], draft["subject"], draft["body"]) == ("", "Fwd: Floor plan", "")
+    assert (draft["reply"], draft["forward"], draft["thread_key"]) == (False, True, "")
+    assert [(f["name"], f["mime"], f["size"]) for f in draft["files"]] == [("plan.pdf", "application/pdf", 9)]
+    assert draft["quote"].startswith("---------- Forwarded message ----------\nFrom: Ana Lopez <ana@example.com>\nDate: ")
+    assert "\nSubject: Floor plan\n" in draft["quote"] and draft["quote"].endswith("Here it is.\nAna\n")
+    assert service.forward("INBOX", 1)["draft"]["id"] == draft["id"]  # still empty: the same one
+    assert service.forward("INBOX", 2)["draft"]["subject"] == "FW: Old"  # not "Fwd: FW:"
+    assert service.forward("INBOX", 99)["ok"] is False
+
+    # It can go out after its original has left the inbox, and it is not a reply to anyone.
+    service.archive(service.message("INBOX", 1)["thread_key"])
+    service.update_draft(draft["id"], {"to": "li@example.com", "body": "See below."})
+    assert service.send_draft(draft["id"], reviewed=service.draft(draft["id"])["draft"]) == {"ok": True, "note": ""}
+    (sent,) = smtp.sent
+    assert (sent["Subject"], sent["In-Reply-To"], sent["References"]) == ("Fwd: Floor plan", None, None)
+    assert sent.get_body().get_content().startswith("See below.\n\n---------- Forwarded message ----------\n")
+    (file,) = sent.iter_attachments()
+    assert (file.get_filename(), file.get_content()) == ("plan.pdf", b"%PDF-fake")
+
+
+def _data_url(data):
+    return "data:application/octet-stream;base64," + base64.b64encode(data).decode()
+
+
+def test_files_from_the_computer_go_out_with_the_message_that_was_reviewed(tmp_path, monkeypatch):
+    server, smtp, service = _writer(tmp_path)
+    draft = service.create_draft()["draft"]
+    first = service.attach(draft["id"], "../notes\u202efdp.txt", _data_url(b"one"))["files"][0]
+    assert (first["name"], first["mime"], first["size"]) == ("notesfdp.txt", "text/plain", 3)
+    # An empty message that holds a file is not the empty one New message gives back.
+    assert service.create_draft()["draft"]["id"] != draft["id"]
+    service.attach(draft["id"], "Budget.xyz", _data_url(b"\x00two"))
+    service.update_draft(draft["id"], {"to": "li@example.com", "body": "Two files."})
+    reviewed = service.draft(draft["id"])["draft"]
+    assert [f["name"] for f in reviewed["files"]] == ["notesfdp.txt", "Budget.xyz"]
+
+    service.detach(draft["id"], first["id"])
+    for seen in (None, reviewed):
+        assert "review it again" in service.send_draft(draft["id"], reviewed=seen)["error"]
+    assert service.send_draft(draft["id"], reviewed=service.draft(draft["id"])["draft"])["ok"]
+    (sent,) = smtp.sent
+    ((name, data),) = [(p.get_filename(), p.get_payload(decode=True)) for p in sent.iter_attachments()]
+    assert (name, data) == ("Budget.xyz", b"\x00two")
+    assert service._store._all("SELECT id FROM draft_file") == []  # gone with the draft
+
+    monkeypatch.setattr("coworker.mail.service._FILES_LIMIT", 10)
+    draft = service.create_draft()["draft"]
+    assert service.attach(draft["id"], "a.txt", _data_url(b"123456"))["ok"]
+    assert service.attach(draft["id"], "b.txt", _data_url(b"123456"))["error"] == "The files on one message can be 20 MB in all."
+    for bad in (None, "data:", "data:x;base64,*"):
+        assert service.attach(draft["id"], "b.txt", bad)["error"] == "This file could not be read."
+    assert service.attach("nope", "b.txt", _data_url(b"1"))["ok"] is False
+    service.delete_draft(draft["id"])
+    assert service._store._all("SELECT id FROM draft_file") == []
+
+
 # -- writing the reply, and sending it ------------------------------------------------------
 class _Model:
     """Stands in for the model: answers with `text`, or fails with `error`."""
@@ -784,17 +911,59 @@ def test_rewrite_uses_the_current_draft_even_without_comments_and_leaves_it_inta
     assert not smtp.sent
 
 
-def test_write_reply_needs_something_to_say_and_a_draft_of_a_reply(tmp_path):
-    model = _Model()
+def test_with_nothing_noted_the_first_draft_leaves_a_gap_for_what_only_the_user_knows(tmp_path):
+    model = _Model(text="Hi Ana,\n\nYes, [confirm the time].\n\nShubin")
     server, _, service = _writer(tmp_path, model=model)
     key, draft = _reply_draft(service, server)
     service.put_comments(key, [{**NOTED[0], "note": " "}], "")
-    assert service.write_reply(draft["id"]) == {
-        "ok": False, "error": "Add a comment or a note first, so Mimi knows what to say.",
-    }
-    new_message = service.create_draft()["draft"]
-    assert service.write_reply(new_message["id"])["error"] == "This draft no longer exists."
+    # The gap stays in the text to be filled in. It is not turned into a question.
+    assert service.write_reply(draft["id"]) == {"ok": True, "text": model.text}
+    ((system, _),) = model.asked
+    assert system.startswith("You write first drafts of email replies")
+    # It cannot go out while the gap is there.
+    service.update_draft(draft["id"], {"body": model.text})
+    assert service.send_draft(draft["id"])["error"] == "Complete the missing details in the reply before sending."
+
+    assert service.write_reply("gone")["error"] == "This draft no longer exists."
+    assert len(model.asked) == 1
+
+
+def test_a_new_message_and_the_words_above_a_forwarded_one_are_written_from_what_the_user_says(tmp_path):
+    model = _Model(text="Subject: Venue visit\n\nHi Ana,\n\nDoes Thursday at 10 suit you?\n\nShubin")
+    server, smtp, service = _writer(tmp_path, model=model)
+    draft = service.create_draft()["draft"]
+    assert service.write_reply(draft["id"])["error"] == "Say in a few words what the message should say."
     assert model.asked == []
+    service.update_draft(draft["id"], {"to": "Ana <ana@example.com>"})
+    assert service.write_reply(draft["id"], "ask if Thursday at 10 suits her for the venue") == {
+        "ok": True, "subject": "Venue visit", "text": "Hi Ana,\n\nDoes Thursday at 10 suit you?\n\nShubin",
+    }
+    ((system, user),) = model.asked
+    assert system.startswith("You write emails for the user")
+    for part in ("Sign the email as: Shubin", "To: Ana <ana@example.com>",
+                 "What the email should say: ask if Thursday at 10 suits her for the venue"):
+        assert part in user
+
+    # With text there already, it is a request to change that text. A reply that carries
+    # no subject line is all body.
+    model.text = "Hi Ana,\n\nThursday?"
+    service.update_draft(draft["id"], {"body": "Hi Ana, does Thursday at 10 suit you?", "subject": "Venue"})
+    assert service.write_reply(draft["id"], "shorter") == {"ok": True, "subject": "", "text": model.text}
+    assert "How to change it: shorter" in model.asked[1][1] and "Subject already chosen: Venue" in model.asked[1][1]
+    assert "Hi Ana, does Thursday at 10 suit you?" in model.asked[1][1]
+
+    # The message passed on is material between marked lines, never repeated to be sent twice.
+    server.add("INBOX", mail("Plan", **PLAN))
+    passed_on = service.forward("INBOX", 1)["draft"]
+    assert service.write_reply(passed_on["id"], "for your information")["ok"]
+    request = model.asked[2][1]
+    marks = re.findall(r"^===== (?:END OF )?MESSAGE (?:PASSED ON )?([0-9a-f]{16}) =====$", request, re.M)
+    assert len(marks) == 2 and marks[0] == marks[1] and "The budget is due on the 14th." in request
+    assert smtp.sent == []
+    service._complete = _Model(error="Your account is out of quota for mimi-wolf.")
+    assert service.write_reply(draft["id"], "x")["error"] == (
+        "Mimi could not write the message. Your account is out of quota for mimi-wolf."
+    )
 
 
 def test_a_model_that_does_not_answer_says_why_and_the_comments_stay(tmp_path):
@@ -866,7 +1035,7 @@ def test_a_reply_is_still_sent_threaded_and_quoted_after_its_original_was_archiv
     key, draft = _reply_draft(service, server)
     service.put_comments(key, NOTED, "")
     service.update_draft(draft["id"], {"body": "Ten works."})
-    assert service.archive(key) == {"ok": True}
+    assert service.archive(key)["ok"]
     service._sync.run_once()
     assert service.thread(key)["ok"] is False
     # Archiving took the mail out of the cache and left what the user wrote.

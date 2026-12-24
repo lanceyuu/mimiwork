@@ -115,12 +115,40 @@ def test_archive_and_bin_move_the_conversation_and_the_list_follows(tmp_path):
     _sync(client)
     keys = {t["subject"]: t["key"] for t in client.get("/v1/mail/threads").json()["threads"]}
 
-    assert client.post(f"/v1/mail/threads/{keys['To archive']}/archive").json() == {"ok": True}
-    assert client.post(f"/v1/mail/threads/{keys['To bin']}/bin").json() == {"ok": True}
+    assert client.post(f"/v1/mail/threads/{keys['To archive']}/archive").json()["ok"]
+    assert client.post(f"/v1/mail/threads/{keys['To bin']}/bin").json()["ok"]
     assert client.get("/v1/mail/threads").json()["threads"] == []
     assert server.subjects("Archive") == ["To archive"]
     assert server.subjects("Trash") == ["To bin"]
     assert client.post(f"/v1/mail/threads/{keys['To bin']}/bin").json()["ok"] is False
+
+
+def test_the_screen_can_undo_a_move_pass_a_message_on_and_add_and_drop_a_file(tmp_path, monkeypatch):
+    server = FakeMailServer()
+    server.add("INBOX", mail("Plan", message_id="<plan@x>", attachment="plan.pdf"))
+    client = _client(tmp_path, server)
+    _sync(client)
+    (row,) = client.get("/v1/mail/threads").json()["threads"]
+    assert client.post(f"/v1/mail/threads/{row['key']}/archive").json() == {"ok": True, "undo": True}
+    assert client.post(f"/v1/mail/threads/{row['key']}/undo").json() == {"ok": True}
+    assert client.get("/v1/mail/people").json() == {"ok": True, "people": ["Ana <ana@example.com>"]}
+
+    (message,) = client.get(f"/v1/mail/threads/{row['key']}").json()["messages"]
+    place = {"folder": message["folder"], "uid": message["uid"]}
+    draft = client.post("/v1/mail/drafts", json={**place, "forward": True}).json()["draft"]
+    assert (draft["subject"], [f["name"] for f in draft["files"]]) == ("Fwd: Plan", ["plan.pdf"])
+    files = f"/v1/mail/drafts/{draft['id']}/files"
+    added = client.post(files, json={"name": "a.txt", "data_url": "data:text/plain;base64,YQ=="}).json()["files"]
+    assert [f["name"] for f in added] == ["plan.pdf", "a.txt"]
+    assert [f["name"] for f in client.delete(f"{files}/{added[0]['id']}").json()["files"]] == ["a.txt"]
+
+    # Only a file that was saved from an email here is ever shown in the file manager.
+    shown = []
+    monkeypatch.setattr("coworker.server.app._os_reveal", lambda path: shown.append(path) or {"ok": True})
+    saved = client.post("/v1/mail/attachments/save", json={**place, "index": 0}).json()["path"]
+    assert client.post("/v1/mail/attachments/reveal", json={"path": saved}).json() == {"ok": True}
+    assert client.post("/v1/mail/attachments/reveal", json={"path": "/etc/hosts"}).json()["ok"] is False
+    assert [str(path) for path in shown] == [saved]
 
 
 def test_search_finds_mail_outside_the_inbox_and_a_result_opens_and_is_marked_read(tmp_path):

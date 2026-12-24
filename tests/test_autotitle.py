@@ -281,3 +281,29 @@ def test_a_stored_placeholder_is_renamed_from_the_transcript_on_startup(tmp_path
     # A rename the user made is theirs, even to that exact text.
     store.rename("s1", "New session")
     assert ConversationStore(tmp_path).load("s1").title == "New session"
+
+
+def test_a_chat_is_titled_from_what_the_person_wrote_not_from_the_instructions_around_it():
+    """Owner-visible for months of runs: every chat opened from Apps or Agents was called
+    'Use the skill "mimi-agents" for this request: first call'."""
+    from coworker.conversations import title_from
+
+    framed = {"role": "user", "content": 'Use the skill "mimi-agents" for this request: first call load_skill',
+              "_display": "/mimi-agents Sort guest emails"}
+    assert title_from([framed]) == "Sort guest emails"
+    assert title_from([{"role": "user", "content": "x", "_display": "/pdf"}]) == "/pdf"
+    assert title_from([{"role": "user", "content": "/Users/me/notes.txt please open"}]) == "/Users/me/notes.txt please open"
+
+
+def test_an_attached_file_gives_a_chat_its_name_and_not_its_text(tmp_path):
+    from coworker.attachments import build_user_content
+    from coworker.conversations import title_from, typed_text
+
+    def attach(text, *files):
+        return {"role": "user", "content": build_user_content(text, list(files), save_dir=tmp_path)}
+
+    notes = {"kind": "text", "name": "notes.txt", "text": "Private: " + "x" * 5000}
+    pdf = {"kind": "pdf", "name": "plan.pdf", "data_url": "data:application/pdf;base64,JVBERi0="}
+    sheet = {"kind": "file", "name": "budget.xlsx", "data_url": "data:application/octet-stream;base64,UEsDBA=="}
+    assert typed_text(attach("Summarise these", notes, pdf, sheet)) == "Summarise these notes.txt plan.pdf budget.xlsx"
+    assert title_from([attach("", notes)]) == "notes.txt"

@@ -70,6 +70,20 @@ describe("All accounts", () => {
   });
 });
 
+it("opens a search result that is still in the inbox as its conversation, each with an id of its own", async () => {
+  const found = { folder: "INBOX", folder_name: "Inbox", from: "Ana", to: "", cc: "", subject: "Plan", date: 1, message_id: "", unread: false, has_attachments: false };
+  const client = { searchMail: async () => ({ ok: true, results: [
+    { ...found, uid: 1, thread_key: "a" }, { ...found, uid: 2, thread_key: "a" }, { ...found, folder: "Archive", folder_name: "Archive", uid: 3, thread_key: "" },
+  ] }) } as unknown as MailClient;
+  const { rows } = await searchAccounts([box("home", { client })], "plan");
+  expect(rows.map((r) => [r.folder, r.opened])).toEqual([
+    ["Inbox", { kind: "thread", key: "a", row: "INBOX/1" }],
+    ["Inbox", { kind: "thread", key: "a", row: "INBOX/2" }],
+    ["Archive", { kind: "message", folder: "Archive", uid: 3 }],
+  ]);
+  expect(new Set(rows.map((r) => r.id)).size).toBe(3);
+});
+
 it("shows unanswered drafts in attention and the matching file on the correct account", () => {
   const question = { id: "q", prompt: "Which date?", choices: [] };
   const drive_file = { name: "Agenda.pdf", account: "work", modified: "today", version: "2", id: "file" };
@@ -85,7 +99,7 @@ it("shows unanswered drafts in attention and the matching file on the correct ac
   expect(rows.attention.find((row) => row.account === "archived")?.opened).toEqual({ kind: "draft", id: "1" });
   expect(rows.review.map((row) => row.account)).toEqual(["home"]);
   expect(rows.review[0].draftQuestion).toBeUndefined();
-  expect(rows.review[0].draftFile).toBeUndefined();
+  expect(rows.review[0].draftFile).toBeFalsy();
   const ready = unifiedRows([box("work", { drafts: [{ ...draft, drive_file }] })], "To");
   expect(ready.review[0].draftFile).toBe("Agenda.pdf");
 });

@@ -64,6 +64,9 @@ CREATE TABLE IF NOT EXISTS thread_ai (
 CREATE TABLE IF NOT EXISTS drafted (
   account TEXT NOT NULL, thread_key TEXT NOT NULL, for_message TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (account, thread_key));
+CREATE TABLE IF NOT EXISTS draft_file (
+  id TEXT PRIMARY KEY, account TEXT NOT NULL, draft_id TEXT NOT NULL, name TEXT NOT NULL,
+  mime TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS draft_reply ON draft (account, thread_key) WHERE thread_key != '';
 """
 _COLUMNS = (
@@ -134,6 +137,23 @@ class MailStore:
                     break
 
     def _check_cached_mail(self) -> None:
+        if not self._conn.execute("PRAGMA user_version").fetchone()[0]:
+            # Mail read before plain 8-bit characters were understood shows "\ufffd" in their
+            # place. It is taken out once, with what sorting made of it, and the next sync
+            # reads it again.
+            garbled = self._conn.execute("""
+                SELECT m.account, m.thread_key
+                FROM message m LEFT JOIN body b USING (account, folder, uid)
+                WHERE instr(m.subject || m.sender || m.recipients || m.cc || ifnull(b.html || b.text, ''), ?)
+            """, ("\ufffd",)).fetchall()
+            self._conn.executemany("DELETE FROM thread_ai WHERE account = ? AND thread_key = ?", garbled)
+            self._conn.execute(
+                "DELETE FROM message WHERE instr(subject || sender || recipients || cc, ?)", ("\ufffd",)
+            )
+            self._conn.execute(
+                "DELETE FROM body WHERE instr(html || text, ?) OR instr(attachments, ?)", ("\ufffd", r"\ufffd")
+            )
+            self._conn.execute("PRAGMA user_version = 1")
         # A previous model may have marked an automatic notice as needing a
         # reply. Check existing headers and cached bodies once, without fetching
         # any more mail or renewing the retention window on a message.
@@ -153,6 +173,11 @@ class MailStore:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    def changed(self) -> None:
+        """Say that the list has something new to show."""
+        with self._lock:
+            self.revision += 1
 
     def _all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         with self._lock:
@@ -311,6 +336,12 @@ class MailStore:
             row["thread_key"]: row
             for row in self._all("SELECT * FROM thread_ai WHERE account = ?", (account,))
         }
+        starts = {
+            (row["folder"], row["uid"]): row["start"]
+            for row in self._all(
+                "SELECT folder, uid, substr(text, 1, 400) AS start FROM body WHERE account = ?", (account,)
+            )
+        }
         out = []
         for key, rows, received in self._conversations(account, inbox):
             said = sorted_as.get(key)
@@ -331,6 +362,9 @@ class MailStore:
                     **({"reply_suppressed": True} if veto else {}),
                     "category": veto or (said["category"] if current else ""),
                     "summary": said["summary"] if current and not veto else "",
+                    # The mail's own first words, for a conversation with no summary. Only
+                    # while its text is in the cache: nothing is fetched for this.
+                    "preview": " ".join(starts.get((rows[-1]["folder"], rows[-1]["uid"]), "").split())[:160],
                 }
             )
         return sorted(out, key=lambda thread: thread["date"], reverse=True)
@@ -428,6 +462,15 @@ class MailStore:
                     [(account, key) for key in keys],
                 ).rowcount
             self.revision += 1 if gone else 0
+
+    def headers(self, account: str) -> list[dict[str, Any]]:
+        """Who wrote to whom in the synced mail, the bin left out, newest first."""
+        return self._all(
+            "SELECT folder, message_id, thread_key, sender, recipients, cc, bulk FROM message "
+            "WHERE account = ? AND folder != ? "
+            "ORDER BY date DESC",
+            (account, self.folder_for(account, "bin")),
+        )
 
     def thread(self, account: str, key: str, inbox: str) -> list[dict[str, Any]]:
         """A conversation's messages from every synced folder but the bin, oldest first."""
@@ -657,8 +700,37 @@ class MailStore:
             self.draft_revision += int(done.rowcount > 0)
             return done.rowcount > 0
 
+    def files(self, account: str, draft_id: str, *, data: bool = False) -> list[dict[str, Any]]:
+        """The files attached to a draft, in the order they were added; with `data`, their
+        content too."""
+        return self._all(
+            f"SELECT id, name, mime, size{', data' if data else ''} FROM draft_file "
+            "WHERE account = ? AND draft_id = ? ORDER BY rowid",
+            (account, draft_id),
+        )
+
+    def add_files(self, account: str, draft_id: str, files: list[dict[str, Any]]) -> bool:
+        """Keep files (`id`, `name`, `mime`, `data`) with a draft. False when it is gone."""
+        with self._lock, self._conn:
+            if not self.draft(account, draft_id):
+                return False
+            self._conn.executemany(
+                "INSERT INTO draft_file (id, account, draft_id, name, mime, size, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(f["id"], account, draft_id, f["name"], f["mime"], len(f["data"]), f["data"]) for f in files],
+            )
+            self.draft_revision += 1
+            return True
+
+    def delete_file(self, account: str, draft_id: str, file_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM draft_file WHERE account = ? AND draft_id = ? AND id = ?", (account, draft_id, file_id)
+            )
+            self.draft_revision += 1
+
     def delete_draft(self, account: str, draft_id: str) -> bool:
         with self._lock, self._conn:
+            self._conn.execute("DELETE FROM draft_file WHERE account = ? AND draft_id = ?", (account, draft_id))
             done = self._conn.execute("DELETE FROM draft WHERE account = ? AND id = ?", (account, draft_id))
             self.draft_revision += int(done.rowcount > 0)
             return done.rowcount > 0
@@ -704,7 +776,7 @@ class MailStore:
         with self._lock, self._conn:
             changed = sum(
                 self._conn.execute(f"DELETE FROM {table} WHERE account != ?", (account,)).rowcount
-                for table in ("folder", "message", "body", "comment", "draft", "thread_ai", "drafted")
+                for table in ("folder", "message", "body", "comment", "draft", "draft_file", "thread_ai", "drafted")
             )
             if changed:
                 # Another mailbox was here. What its owner agreed to, and whose mail they
@@ -731,7 +803,7 @@ class MailStore:
     def clear(self) -> None:
         """Empty the cache, for when the mailbox is disconnected."""
         with self._lock, self._conn:
-            for table in ("folder", "message", "body", "setting", "comment", "draft", "thread_ai", "drafted"):
+            for table in ("folder", "message", "body", "setting", "comment", "draft", "draft_file", "thread_ai", "drafted"):
                 self._conn.execute(f"DELETE FROM {table}")
             self.revision += 1
             self.draft_revision += 1

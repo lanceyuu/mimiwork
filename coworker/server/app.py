@@ -170,12 +170,12 @@ from ..attachments import (
 from ..auto_model import AUTO_LABELS, TASK_MODELS, FreeTask
 from ..engine import ApprovalOutcome
 from ..events import TurnOutcome
-from ..inbox import VIS_INBOX, VIS_INLINE, args_preview
+from ..inbox import VIS_INBOX, VIS_INLINE, approval_title, args_preview
 from ..permissions import Mode
 from ..providers import AssistantTurn
 from ..qualitati import fresh_task_allowance, site_for_model, task_receipt
 from .connector_oauth import ConnectorSignIns
-from .manager import SessionManager
+from .manager import SessionManager, _os_reveal
 
 
 def create_app(manager: SessionManager) -> FastAPI:
@@ -431,13 +431,9 @@ def create_app(manager: SessionManager) -> FastAPI:
     def inbox(session_id: str = "", state: str = "") -> dict[str, Any]:
         from dataclasses import asdict
 
-        # The cross-session Inbox list shows only Unattended (inbox-visibility) items; a per-session
-        # query returns inline ones too, so the answer-in-context card sees parked attended prompts.
-        items = manager.inbox.list(
-            session_id=session_id or None,
-            state=state or None,
-            visibility=None if session_id else VIS_INBOX,
-        )
+        # Everything that waits for the user, wherever it was asked. What was asked in an open chat
+        # used to be left out here, so "1 item needs you" could lead to an empty Inbox.
+        items = manager.inbox.list(session_id=session_id or None, state=state or None)
         # Enrich with the originating session's context so the Inbox is self-contained — the
         # "go to session" chip needs title/agent/workspace without depending on a (possibly stale)
         # client-side session list, and can link straight to it.
@@ -840,6 +836,10 @@ def create_app(manager: SessionManager) -> FastAPI:
     @app.get("/v1/sessions")
     def sessions(workspace: str | None = None) -> dict[str, Any]:
         return {"sessions": manager.list_sessions(workspace)}
+
+    @app.get("/v1/sessions/search")
+    def sessions_search(q: str = "") -> dict[str, Any]:
+        return {"hits": manager.session_store.search(q[:200])}
 
     @app.get("/v1/sessions/{session_id}/messages")
     def session_messages(session_id: str) -> dict[str, Any]:
@@ -1936,6 +1936,14 @@ def create_app(manager: SessionManager) -> FastAPI:
     def mail_thread_bin(key: str, box=Depends(mailbox)) -> dict[str, Any]:
         return box.bin(key)
 
+    @app.post("/v1/mail/threads/{key}/undo")
+    def mail_thread_put_back(key: str, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.put_back(key)
+
+    @app.get("/v1/mail/people")
+    def mail_people(box=Depends(mailbox)) -> dict[str, Any]:
+        return box.people()
+
     @app.get("/v1/mail/bin")
     def mail_binned(box=Depends(mailbox)) -> dict[str, Any]:
         return box.binned()
@@ -1965,6 +1973,13 @@ def create_app(manager: SessionManager) -> FastAPI:
             str(body.get("folder") or ""), body.get("uid") or 0, body.get("index", -1)
         )
 
+    @app.post("/v1/mail/attachments/reveal")
+    def mail_attachment_reveal(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
+        """Show a file saved from an email in the file manager. Never opened from here: it
+        came from someone else, and opening it is the user's to do."""
+        target = box.saved(str((body or {}).get("path") or ""))
+        return _os_reveal(target) if target else {"ok": False, "error": "This file is no longer there."}
+
     @app.get("/v1/mail/threads/{key}/comments")
     def mail_comments(key: str, box=Depends(mailbox)) -> dict[str, Any]:
         return box.comments(key)
@@ -1989,9 +2004,18 @@ def create_app(manager: SessionManager) -> FastAPI:
     @app.post("/v1/mail/drafts")
     def mail_draft_create(body: dict, box=Depends(mailbox)) -> dict[str, Any]:
         body = body or {}
-        return box.create_draft(
-            str(body.get("folder") or ""), body.get("uid") or 0, bool(body.get("reply_all"))
-        )
+        folder, uid = str(body.get("folder") or ""), body.get("uid") or 0
+        if body.get("forward"):
+            return box.forward(folder, uid)
+        return box.create_draft(folder, uid, bool(body.get("reply_all")))
+
+    @app.post("/v1/mail/drafts/{draft_id}/files")
+    def mail_draft_attach(draft_id: str, body: dict, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.attach(draft_id, body.get("name"), body.get("data_url"))
+
+    @app.delete("/v1/mail/drafts/{draft_id}/files/{file_id}")
+    def mail_draft_detach(draft_id: str, file_id: str, box=Depends(mailbox)) -> dict[str, Any]:
+        return box.detach(draft_id, file_id)
 
     @app.get("/v1/mail/drafts/{draft_id}")
     def mail_draft(draft_id: str, box=Depends(mailbox)) -> dict[str, Any]:
@@ -2133,7 +2157,7 @@ def create_app(manager: SessionManager) -> FastAPI:
             # item so the answer can also come from the Inbox / a reconnect / after a restart.
             item = manager.inbox.add_approval(
                 session_id,
-                f"Run `{_request.tool_name}`?",
+                approval_title(_request.tool_name),
                 body="\n".join(
                     p
                     for p in (
@@ -2547,6 +2571,11 @@ def create_app(manager: SessionManager) -> FastAPI:
             await asyncio.sleep(0)
 
         try:
+            # Someone who comes back to a chat while Mimi writes saw nothing until the answer was
+            # finished. Read here, with nothing awaited since this window joined the live events,
+            # so that the next piece to arrive goes on exactly where this text ends.
+            if reply := manager.unfinished_reply(session_id):
+                await ws.send_json({"type": "session_status", "data": {**manager.session_status(session_id), "reply": reply}})
             while True:
                 try:
                     message = await ws.receive_json()
@@ -2764,7 +2793,20 @@ def create_app(manager: SessionManager) -> FastAPI:
                     # The model-facing framing goes into `content`; the transcript shows the
                     # user's literal "/name …" line via the `_display` sidecar (one bubble).
                     skill = message.get("skill")
-                    display = None
+                    # The Apps and Agents pages word their request for the model and send the
+                    # line the person should see beside it.
+                    display = message.get("display")
+                    if display is not None and (
+                        not isinstance(display, str) or len(display) > _MAX_MESSAGE_TEXT_CHARS
+                    ):
+                        await reject_input("Invalid display text.")
+                        continue
+                    run_system = message.get("run_system")
+                    if run_system is not None and (
+                        not isinstance(run_system, str) or manager.agent_system_store.get(run_system) is None
+                    ):
+                        await reject_input("That agent system no longer exists.")
+                        continue
                     if skill is not None:
                         if not isinstance(skill, str) or not skill.strip():
                             await reject_input("Invalid skill: expected a name.")
@@ -2776,7 +2818,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                                 f"Skill '{skill}' is not available in this session."
                             )
                             continue
-                        display = f"/{skill}" + (f" {text}" if text else "")
+                        display = display or f"/{skill}" + (f" {text}" if text else "")
                         text = (
                             f'Use the skill "{skill}" for this request: first call '
                             f'load_skill("{skill}") and follow its instructions.'
@@ -2824,6 +2866,9 @@ def create_app(manager: SessionManager) -> FastAPI:
                             attachments,
                             save_dir=Path(session_dir) if session_dir else None,
                         )
+                        # Good for the turn this press starts. Any later message clears an
+                        # approval the turn never used.
+                        engine.permissions.run_pressed = run_system or ""
                         await claim_turn(
                             content=content,
                             display=display,

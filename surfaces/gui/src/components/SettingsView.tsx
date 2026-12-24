@@ -384,7 +384,7 @@ function VoiceInputSection() {
         <div className={CARD + " p-4 text-[13px] text-muted"}>Voice Input setup is available in the MimiWork desktop app.</div>
       ) : (
         <div className="space-y-4">
-          <div className="rounded-xl border border-green-200 bg-green-50/70 px-4 py-3 text-[12.5px] text-green-800">
+          <div className="rounded-xl border border-okLine bg-okSoft px-4 py-3 text-[12.5px] text-ok">
             <span className="font-medium">Private by design.</span> Audio is held in memory only while you record and is transcribed locally.
           </div>
 
@@ -394,10 +394,10 @@ function VoiceInputSection() {
               <div className="min-w-0 flex-1">
                 <div className="text-[13.5px] font-medium">This device</div>
                 <div className="text-[12px] text-muted mt-1">{status?.device_summary || "Checking compatibility…"}</div>
-                {status?.compatibility_reason && <div className="text-[12px] text-red-600 mt-1.5">{status.compatibility_reason}</div>}
+                {status?.compatibility_reason && <div className="text-[12px] text-danger mt-1.5">{status.compatibility_reason}</div>}
               </div>
               {status && (
-                <span className={"text-[11.5px] px-2 py-1 rounded-full " + (status.supported ? "bg-green-50 text-green-700" : "bg-red-50 text-red-600")}>
+                <span className={"text-[11.5px] px-2 py-1 rounded-full " + (status.supported ? "bg-okSoft text-ok" : "bg-dangerSoft text-danger")}>
                   {status.supported ? "● Compatible" : "Unsupported"}
                 </span>
               )}
@@ -421,9 +421,9 @@ function VoiceInputSection() {
               </div>
               {status?.model_verified ? (
                 <>
-                  <span className="text-[11.5px] px-2 py-1 rounded-full bg-green-50 text-green-700">Verified</span>
+                  <span className="text-[11.5px] px-2 py-1 rounded-full bg-okSoft text-ok">Verified</span>
                   <button className={BTN_BORDERED} onClick={() => void repair()}>Repair</button>
-                  <button className="text-[12px] text-red-600 px-2 py-2" onClick={() => void remove()}>Delete</button>
+                  <button className="text-[12px] text-danger px-2 py-2" onClick={() => void remove()}>Delete</button>
                 </>
               ) : downloading ? (
                 <button className={BTN_BORDERED} onClick={() => void cancelDownload()}>Cancel</button>
@@ -443,14 +443,14 @@ function VoiceInputSection() {
 
           <div className={CARD}>
             <div className="p-4 flex items-center gap-3">
-              <Icon name="mic" size={18} className={ready ? "text-green-600" : "text-muted"} />
+              <Icon name="mic" size={18} className={ready ? "text-ok" : "text-muted"} />
               <div className="min-w-0 flex-1">
                 <div className="text-[13.5px] font-medium">Microphone test</div>
                 <div className="text-[12px] text-muted mt-0.5">
                   {ready ? "Your microphone and local transcription engine are working." : "Record a short phrase to enable the composer microphone."}
                 </div>
               </div>
-              {ready && <span className="text-[11.5px] px-2 py-1 rounded-full bg-green-50 text-green-700">● Ready</span>}
+              {ready && <span className="text-[11.5px] px-2 py-1 rounded-full bg-okSoft text-ok">● Ready</span>}
               <button className={BTN_BORDERED} disabled={!status?.supported || !status?.model_verified || phase === "transcribing"} onClick={() => void toggleTest()}>
                 {status?.recording ? "Stop and check" : phase === "transcribing" ? "Transcribing…" : ready ? "Test again" : "Test microphone"}
               </button>
@@ -459,7 +459,7 @@ function VoiceInputSection() {
             {testTranscript && <div className="border-t border-line bg-paper/50 px-4 py-3 text-[13px]">“{testTranscript}”</div>}
           </div>
 
-          {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-[12px] text-red-700">{error}</div>}
+          {error && <div role="alert" className="rounded-lg border border-danger/30 bg-dangerSoft px-3 py-2.5 text-[12px] text-danger">{error}</div>}
         </div>
       )}
     </section>
@@ -778,7 +778,7 @@ function TrustedWorkspacesCard() {
                 </div>
               </div>
               <button
-                className="text-[12px] text-red-600 px-2 py-1"
+                className="text-[12px] text-danger px-2 py-1"
                 onClick={() => void revoke(workspace.workspace)}
               >
                 Revoke

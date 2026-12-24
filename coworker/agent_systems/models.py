@@ -111,6 +111,43 @@ def clean_edge(raw: Any, index: int) -> dict[str, Any]:
     }
 
 
+def _reach(start: str, edges: list[dict[str, Any]]) -> set[str]:
+    seen: set[str] = set()
+    todo = [start]
+    while todo:
+        at = todo.pop()
+        if at not in seen:
+            seen.add(at)
+            todo += [e["to"] for e in edges if e["from"] == at]
+    return seen
+
+
+def clean_edges(raw: list[Any], nodes: list[dict[str, Any]], entry: str) -> list[dict[str, Any]]:
+    """The connections, with a round limit only where one goes back. A model also writes a limit
+    on the way forward: 0 made the team refuse to run, and 1 ended the run after its first agent
+    without a word (live run, 2026-12-24). A reviewer's limit means "changes go here" when the
+    connection goes back, is called "revise", or is not the only way on after an approval."""
+    edges = [clean_edge(e, i) for i, e in enumerate(raw)]
+    reviews = {n["id"] for n in nodes if n["kind"] == "review"}
+    flow = [e for e in edges if e["kind"] == "flow"]
+    for e in flow:
+        if (e["max_rounds"] or 0) < 1:
+            e["max_rounds"] = None
+    onward = {e["from"] for e in flow if e["max_rounds"] is None}
+    for e in flow:
+        for_changes = e["from"] in reviews and (e["label"].casefold() == "revise" or e["from"] in onward)
+        if not for_changes and e["from"] not in _reach(e["to"], flow):
+            e["max_rounds"] = None
+    while True:
+        # Both ways between two agents have a limit: the one the work first arrives by is no loop.
+        got = _reach(entry, [e for e in flow if e["max_rounds"] is None])
+        first = [e for e in flow if e["max_rounds"] and e["from"] in got - reviews and e["to"] not in got]
+        if not first:
+            return edges
+        for e in first:
+            e["max_rounds"] = None
+
+
 def validate(system: AgentSystem) -> list[dict[str, str]]:
     """Every reason this system cannot run, as {node, message} — node is "" when the
     problem is the whole graph. The GUI pins each message to the node it names."""
@@ -252,10 +289,12 @@ def to_mermaid(system: AgentSystem) -> str:
         if n["model"]:
             label += f"<br/><small>{n['model'].split(':')[-1]}</small>"
         lines.append(f"  {_mid(n['id'])}{open_}{label}{close}")
+    reviews = {n["id"] for n in system.nodes if n["kind"] == "review"}
     for e in system.edges:
         arrow = "-.->" if e["kind"] == "assign" else "-->"
         text = e["label"]
-        if e["max_rounds"]:
+        # A person can ask for changes as often as they like, so a review shows no limit.
+        if e["max_rounds"] and e["from"] not in reviews:
             text = f"{text} (up to {e['max_rounds']}x)".strip()
         mid = f'|"{text.replace(chr(34), chr(39))}"|' if text else ""
         lines.append(f"  {_mid(e['from'])} {arrow}{mid} {_mid(e['to'])}")

@@ -24,10 +24,10 @@ from typing import Any, Callable, Optional
 import aisuite as ai
 
 from ..permissions import Mode, PermissionEngine
-from ..tools.context import tool_loop, tool_model, tool_progress
+from ..tools.context import tool_loop, tool_model, tool_progress, tool_resumed
 from .models import to_mermaid, validate
 from .runner import Runner, answer_to_decision, run_summary, worker_prompt_note
-from .store import AgentSystemStore
+from .store import AgentSystemStore, from_dict
 
 _SYSTEM_SCHEMA = {
     "type": "object",
@@ -36,10 +36,11 @@ _SYSTEM_SCHEMA = {
         "instructions, model (empty = this chat's model), effort: low|medium|high or empty "
         "(coding nodes inherit their coding agent's settings and can use its model's own effort levels), "
         "tools: capability ids, agent (coding only: claude_code|codex|opencode|cursor|gemini), "
-        "folder (coding only), position: {x, y}}]. edges: [{from, to, kind: flow|assign, "
-        "label, max_rounds}]. assign = a lead agent's helper. An edge pointing back upstream "
-        "needs max_rounds (1-5). A router's edges need distinct labels; a review node's "
-        "send-back edge is labelled 'revise'. entry: the id of the agent that starts."
+        "folder (coding only)}]. The diagram is laid out for you. edges: [{from, to, kind: "
+        "flow|assign, label, max_rounds}]. assign = a lead agent's helper. An edge pointing back "
+        "upstream needs max_rounds (1-5). A router's edges need distinct labels. A review node can "
+        "always send work back to the agent that wrote it, so it needs no edge for that. "
+        "entry: the id of the agent that starts."
     ),
     "properties": {
         "title": {"type": "string"},
@@ -123,16 +124,32 @@ def agent_system_tools(
         except ValueError as e:
             return {"error": str(e)}
 
-    def list_agent_systems() -> dict:
+    def find(system: str):
+        return store.get(system) or next(
+            (s for s in store.list() if s.title.lower() == (system or "").strip().lower()), None)
+
+    def list_agent_systems(system: str = "") -> dict:
+        if system:
+            found = find(system)
+            if found is None:
+                return {"error": f"No agent system called {system!r}. Call this without a name to see them all."}
+            design = {k: v for k, v in found.public().items() if k in ("id", "title", "description", "edges", "entry")}
+            nodes = [{k: v for k, v in n.items() if v and k != "position"} for n in found.nodes]
+            return {**design, "nodes": nodes, "problems": validate(found), "link": _link(found)}
         return {"systems": [
             {"id": s.id, "title": s.title, "description": s.description, "pattern": s.pattern,
              "agents": [n["name"] for n in s.nodes], "link": _link(s)} for s in store.list()]}
 
     def run_agent_system(system: str, input: str) -> dict:
-        found = store.get(system) or next(
-            (s for s in store.list() if s.title.lower() == (system or "").strip().lower()), None)
+        found = find(system)
         if found is None:
             return {"error": f"No agent system called {system!r}. Use list_agent_systems."}
+        # The app was closed on this run, and the person has now answered its review or asked to
+        # continue. It goes on as it was started: a change to the design since is for the next run.
+        before = store.cut_off_run(found.id, session_id, input or "", tool_resumed.get())
+        copies: dict[str, Any] = {}
+        if before:
+            found, copies = from_dict(before["design"]), before["copies"]
         problems = validate(found)
         if problems:
             return {"error": "This system cannot run yet.", "problems": problems}
@@ -141,15 +158,27 @@ def agent_system_tools(
         loop = tool_loop.get()
         report = tool_progress.get() or (lambda _line: None)
         parent_model = tool_model.get() or default_model
+
+        def save(run: dict[str, Any]) -> None:
+            run["session_id"] = session_id
+            if run["status"] == "working":
+                run |= {"design": found.public(), "copies": copies}
+            else:
+                run.pop("design", None), run.pop("copies", None)
+            store.save_run(run)
+
         runner = Runner(
             found,
             call_agent=_agent_caller(found.title, provider, parent_model, ws, roots, approver, loop),
-            call_coding=_coding_caller(session_id or str(ws), ws, roots, report),
+            call_coding=_coding_caller(session_id or str(ws), ws, roots, report, copies),
             ask_person=_person_asker(asker, loop),
             report=report,
-            save=store.save_run,
+            save=save,
         )
-        return {**run_summary(runner.run(input or "")), "link": _link(found)}
+        return {**run_summary(runner.run(input or "", before)), "link": _link(found)}
+
+    # Safe to go on with after a restart: it carries on from the place it saved.
+    run_agent_system.__coworker_recovery_policy__ = "replay_safe"
 
     return [
         _tool(create_agent_system, _schema(
@@ -159,11 +188,14 @@ def agent_system_tools(
             {"system": _SYSTEM_SCHEMA}, ["system"])),
         _tool(update_agent_system, _schema(
             "update_agent_system",
-            "Change a saved agent system. Pass only the fields that change; nodes and edges "
-            "replace the whole list when given.",
+            "Change a saved agent system. Read it with list_agent_systems first. Pass only the "
+            "fields that change. nodes and edges are whole lists: one you leave out is removed. "
+            "For an agent that stays, its id and what changes are enough.",
             {"id": {"type": "string"}, "system": _SYSTEM_SCHEMA}, ["id", "system"])),
         _tool(list_agent_systems, _schema(
-            "list_agent_systems", "The user's saved agent systems.", {}, [])),
+            "list_agent_systems",
+            "The user's saved agent systems. Give one's id or exact title to read its whole design.",
+            {"system": {"type": "string"}}, [])),
         _tool(run_agent_system, _schema(
             "run_agent_system",
             "Run a saved agent system on an input and return its result. Each agent uses its "
@@ -255,11 +287,12 @@ def _team_folder(folder: str, roots, ws: Path) -> tuple[Path | str, bool]:
             "system again."), False
 
 
-def _coding_caller(session: str, ws: Path, roots, report):
+def _coding_caller(session: str, ws: Path, roots, report, copies: dict[str, Any]):
+    """`copies` maps a project folder to its [copy, branch] for this run. It is saved with the
+    run, so one that goes on after a restart works on the same copy."""
     from ..tools import delegate
 
     jobs: dict[str, Any] = {}
-    copies: dict[str, tuple[Path, str]] = {}
 
     def call(node: dict[str, Any], prompt: str) -> str:
         key = node["agent"]
@@ -281,9 +314,10 @@ def _coding_caller(session: str, ws: Path, roots, report):
             # other's work. ponytail: parallel coding agents on one folder share that copy
             # and may collide; give them separate folders until per-node copies are needed.
             if str(where) not in copies:
-                copies[str(where)] = delegate.isolate(where, delegate._slug(f"team-{node['name']}"))
+                copy, on = delegate.isolate(where, delegate._slug(f"team-{node['name']}"))
+                copies[str(where)] = [str(copy), on]
             workdir, branch = copies[str(where)]
-            job = delegate.Job(session, key, delegate.find_agent(key), node["name"], workdir, branch)
+            job = delegate.Job(session, key, delegate.find_agent(key), node["name"], Path(workdir), branch)
             job.overrides = {"model": node["model"], "effort": node["effort"]}
             delegate._JOBS[job.id] = job
             jobs[node["id"]] = job
@@ -310,7 +344,7 @@ def _coding_caller(session: str, ws: Path, roots, report):
 
 
 def _person_asker(asker, loop):
-    def ask(node: dict[str, Any], draft: str) -> tuple[str, str]:
+    def ask(node: dict[str, Any], draft: str, key: str) -> tuple[str, str]:
         if asker is None or loop is None:
             return "stop", "Nobody could be asked to review it."
         if not draft.strip():
@@ -318,6 +352,10 @@ def _person_asker(asker, loop):
         prompt = f"Review the draft for {node['name']}."
         if len(draft) > 8000:
             prompt += " This preview shows the first 8,000 characters. Open Run history in Agents to read the full text."
+        # What the designer asked the person to look at, as one paragraph the card can set apart
+        # from the draft below it.
+        if check := " ".join(node.get("instructions", "").split()):
+            prompt += f"\n\nWhat to check: {check[:1000]}"
         args = {
             "header": "Review draft",
             "question": f"{prompt}\n\n{draft[:8000]}",
@@ -327,6 +365,6 @@ def _person_asker(asker, loop):
                 {"label": "Stop the run"},
             ],
         }
-        return answer_to_decision(_on_loop(loop, asker, args))
+        return answer_to_decision(_on_loop(loop, asker, args, key))
 
     return ask

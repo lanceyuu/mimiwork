@@ -2,6 +2,7 @@
  *  same list, so what is advertised is what works (owner ask 2026-09-17: most of these
  *  existed, nobody knew). */
 import { useEffect } from "react";
+import { useT } from "../i18n";
 
 export const SHORTCUTS: { keys: string; what: string }[] = [
   { keys: "/", what: "Commands and skills" },
@@ -16,7 +17,18 @@ export const SHORTCUTS: { keys: string; what: string }[] = [
   { keys: "?", what: "This sheet" },
 ];
 
+/** The keys of the Mail page (`mail/mailKeys.ts`). The same letters other mail apps use. */
+const MAIL_SHORTCUTS: typeof SHORTCUTS = [
+  { keys: "j · k", what: "Next conversation · previous one" },
+  { keys: "r · a · f", what: "Reply · reply all · forward" },
+  { keys: "e · #", what: "Archive · move to bin" },
+  { keys: "z", what: "Undo the last archive or bin" },
+  { keys: "u", what: "Mark unread" },
+  { keys: "c · /", what: "New message · search" },
+];
+
 export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
+  const t = useT();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -29,21 +41,25 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
       <div
         className="w-[380px] max-w-[92vw] rounded-2xl border border-line bg-panel shadow-2xl p-5"
         role="dialog"
-        aria-label="Keyboard shortcuts"
+        aria-label={t("Keyboard shortcuts")}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="text-[15px] font-semibold mb-3">Keyboard shortcuts</div>
-        <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
-          {SHORTCUTS.map((s) => (
-            <div key={s.keys} className="contents">
-              <kbd className="justify-self-start px-1.5 py-0.5 rounded-md border border-line bg-paper text-[12px] tabular-nums whitespace-nowrap">
-                {s.keys}
-              </kbd>
-              <span className="text-muted self-center">{s.what}</span>
+        {[{ title: "Keyboard shortcuts", rows: SHORTCUTS }, { title: "In Mail", rows: MAIL_SHORTCUTS }].map((part) => (
+          <div key={part.title} className="mb-4">
+            <div className="text-[15px] font-semibold mb-3">{t(part.title)}</div>
+            <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
+              {part.rows.map((s) => (
+                <div key={s.keys} className="contents">
+                  <kbd className="justify-self-start self-center px-1.5 py-0.5 rounded-md border border-line bg-paper text-[12px] tabular-nums whitespace-nowrap">
+                    {s.keys}
+                  </kbd>
+                  <span className="text-muted self-center">{t(s.what)}</span>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        <div className="text-[11.5px] text-faint mt-4">Press ? anywhere outside a text box to open this.</div>
+          </div>
+        ))}
+        <div className="text-[11.5px] text-faint">{t("Press ? anywhere outside a text box to open this.")}</div>
       </div>
     </div>
   );

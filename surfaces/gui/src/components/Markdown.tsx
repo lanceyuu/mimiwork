@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import { Mermaid } from "./Mermaid";
-import { platformOS } from "../tauri";
+import { showInFolderLabel } from "../tauri";
 import { useT } from "../i18n";
 
 // §34 (UX-016): the agent ends a deliverable turn with plain markdown —
@@ -129,12 +129,6 @@ function ArtifactMenu({
     };
   }, [opener, onClose]);
 
-  // "Show in Finder" on a Mac, "Show in File Explorer" on Windows — the name the person
-  // in front of the machine already uses for it.
-  const os = platformOS();
-  const showLabel =
-    os === "macos" ? t("Show in Finder") : os === "windows" ? t("Show in File Explorer") : t("Show in folder");
-
   const MENU_W = 190;
   const MENU_H = 76;
   const left = Math.min(x, Math.max(8, window.innerWidth - MENU_W - 8));
@@ -164,7 +158,7 @@ function ArtifactMenu({
         onClick={() => onPick("reveal")}
       >
         <Icon name="folder" size={13} className="shrink-0 text-faint" />
-        {showLabel}
+        {t(showInFolderLabel())}
       </button>
     </div>,
     document.body,
@@ -187,7 +181,7 @@ function ArtifactMenu({
  */
 function filePath(href: string | undefined): string | null {
   const raw = (href || "").trim();
-  if (!raw || agentSystemId(raw)) return null;
+  if (!raw || agentSystemId(raw) || appId(raw)) return null;
   if (raw.startsWith("artifact:")) return raw.slice("artifact:".length);
   if (raw.startsWith("file://")) return raw.slice("file://".length);
   if (raw.startsWith("#") || raw.startsWith("//")) return null;
@@ -214,6 +208,13 @@ export function agentSystemId(href: string | undefined): string | null {
 
 export const OPEN_AGENT_SYSTEM_EVENT = "coworker:open-agent-system";
 
+/** The same for an app Mimi built: `app:app-1a2b3c4d`, or what a model makes of that. */
+export function appId(href: string | undefined): string | null {
+  return /^(?:app:(?:\/\/)?|mimiwork:(?:\/\/)?apps?\/|\.?\/?apps\/)(app-[0-9a-f]{8})\/?$/i.exec((href || "").trim())?.[1] ?? null;
+}
+
+export const OPEN_APP_EVENT = "coworker:open-app";
+
 // Built once, not per render: React tells components apart by identity, so renderers made
 // inside Markdown() were new components on every render, and each re-render of the
 // transcript (every clock tick, every poll) tore down and rebuilt every diagram and chip
@@ -229,15 +230,16 @@ const COMPONENTS = {
     return <pre {...props}>{children}</pre>;
   },
   a: ({ node: _n, href, children, ...props }: any) => {
-    const system = agentSystemId(href);
-    if (system) {
+    const app = appId(href);
+    const id = app || agentSystemId(href);
+    if (id) {
       return (
         <a
-          href="#agents"
-          data-testid="agent-link"
+          href={app ? "#apps" : "#agents"}
+          data-testid={app ? "app-link" : "agent-link"}
           onClick={(event) => {
             event.preventDefault();
-            window.dispatchEvent(new CustomEvent(OPEN_AGENT_SYSTEM_EVENT, { detail: { id: system } }));
+            window.dispatchEvent(new CustomEvent(app ? OPEN_APP_EVENT : OPEN_AGENT_SYSTEM_EVENT, { detail: { id } }));
           }}
         >
           {children}
@@ -258,7 +260,7 @@ const COMPONENTS = {
 };
 // artifact: and bare relative paths are ours — keep them through the sanitizer, which
 // would otherwise drop what it does not recognise as a web URL.
-const urlTransform = (url: string) => (filePath(url) || agentSystemId(url) ? url : defaultUrlTransform(url));
+const urlTransform = (url: string) => (filePath(url) || agentSystemId(url) || appId(url) ? url : defaultUrlTransform(url));
 
 export function Markdown({ text }: { text: string }) {
   return (

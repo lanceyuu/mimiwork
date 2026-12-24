@@ -7,10 +7,12 @@ from this file, and its `email_send` and `email_save_draft` still stop for appro
 
 from __future__ import annotations
 
+import base64
 import functools
 import hashlib
 import imaplib
 import json
+import mimetypes
 import re
 import smtplib
 import sqlite3
@@ -30,6 +32,7 @@ from ..connectors.email_tools import (
     compose_message,
     decode_mime_header,
     email_profile,
+    header_text,
     load_profile,
     send_message,
 )
@@ -37,7 +40,7 @@ from ..google_grants import VaultUnavailable
 from ..secrets import SecretStore
 from . import reply as reply_writer
 from . import sources, triage, writing
-from .imap import MailConnection, MailError
+from .imap import MailConnection, MailError, folder_label
 from .render import attachment_bytes, attachments, render_message
 from .store import DRAFT_FIELDS, MailStore
 from .sync import MailSync, _Stopped, message_row, reply_headers
@@ -78,6 +81,11 @@ _DRAFT_LIMITS = {
     "subject": (998, "The subject is too long."),
     "body": (200_000, "The message is too long to save."),
 }
+# The files on one message, together. Mail servers stop at 20 to 25 MB, and files grow by a
+# third on their way.
+_FILES_LIMIT = 20 * 1024 * 1024
+_FILES_TOO_LARGE = "The files on one message can be 20 MB in all."
+_FORWARDED = ("fwd:", "fw:")
 # The screen's name for each thing a user may change in a draft, and the cache's.
 _DRAFT_NAMES = dict(zip(("to", "cc", "subject", "body"), DRAFT_FIELDS))
 _NEEDS_QUOTES = re.compile(r'[,;:<>@()\[\]."\\]')
@@ -121,7 +129,7 @@ def _not_connected() -> dict[str, Any]:
 def _people(*headers: Any) -> list[tuple[str, str]]:
     return [
         pair
-        for pair in getaddresses([str(h) for h in headers if h])
+        for pair in getaddresses([header_text(h) for h in headers if h])
         if "@" in pair[1] and not _ODD_ADDRESS.search(pair[1])
     ]
 
@@ -210,11 +218,29 @@ def check_recipients(to: str, cc: str) -> tuple[str, str, str]:
     return lines[0], lines[1], ""
 
 
+def _is_forward(draft: dict[str, Any]) -> bool:
+    """A draft that carries another message and answers no conversation."""
+    return bool(draft["orig_text"]) and not draft["thread_key"]
+
+
+def _file(name: Any, data: bytes, mime: str = "") -> dict[str, Any]:
+    """A file as it is kept with a draft. An attached email goes out as an ordinary file:
+    as a message it would have to be sent unencoded, which not every server passes on."""
+    name = _safe_filename(_BIDI.sub("", str(name or "")))
+    mime = mime or mimetypes.guess_type(name)[0] or ""
+    if not mime or mime.startswith(("message/", "multipart/")):
+        mime = "application/octet-stream"
+    return {"id": uuid.uuid4().hex, "name": name, "mime": mime, "data": data}
+
+
 def _with_original(draft: dict[str, Any]) -> str:
-    """The text that is sent: the reply, then the message it answers, quoted the usual way."""
+    """The text that is sent: the reply, then the message it answers, quoted the usual way.
+    A forward ends with the message it passes on, as `forward` put it together."""
     body = draft["body"].rstrip() + "\n"
     if not draft["orig_text"]:
         return body
+    if _is_forward(draft):
+        return f"{body}\n{draft['orig_text']}\n".lstrip("\n")
     who = draft["orig_sender"] or "the sender"
     lead = f"On {draft['orig_date']}, {who} wrote:" if draft["orig_date"] else f"{who} wrote:"
     quoted = "\n".join(f"> {line}" if line else ">" for line in draft["orig_text"].splitlines())
@@ -302,6 +328,11 @@ class MailService:
         self._style_lock = threading.RLock()
         # A digest lets us distinguish edits from accepting the model output as-is.
         self._proposed: dict[str, tuple[str, bytes]] = {}
+        # The last few conversations archived or binned here, and the ids of the messages
+        # that moved, so the move can be undone.
+        self._moved: dict[str, tuple[str, list[str]]] = {}
+        # Where attachments were saved, so only those can be shown in the file manager.
+        self._saved: set[str] = set()
 
     def _account(self) -> str:
         profile = email_profile(self._secrets, self._account_id)
@@ -349,6 +380,7 @@ class MailService:
         with self._style_lock:
             self._store.clear()
             self._proposed.clear()
+            self._moved.clear()
 
     # -- reading ---------------------------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -409,6 +441,25 @@ class MailService:
     def binned(self) -> dict[str, Any]:
         """What is in the mailbox's bin, newest first, each message by itself."""
         return {"ok": True, "messages": [_public(row) for row in self._store.binned(self._account())]}
+
+    def people(self) -> dict[str, Any]:
+        """Who the user may be about to write to: everyone in the synced mail, those they
+        have written to themselves first, then the most frequent."""
+        account = self._account()
+        sent, seen = self._store.folder_for(account, "sent"), {}
+        for row in self._store.headers(account):
+            mine = row["folder"] == sent
+            for name, address in _people(row["recipients"], row["cc"], *([] if row["bulk"] else [row["sender"]])):
+                key = address.casefold()
+                if key == account.casefold() or triage.automated(address):
+                    continue
+                entry = seen.setdefault(key, {"text": address, "sent": 0, "times": 0})
+                entry["sent"] += mine
+                entry["times"] += 1
+                if name and entry["text"] == address:
+                    entry["text"] = _address(name, address)
+        found = sorted(seen.values(), key=lambda entry: (entry["sent"], entry["times"]), reverse=True)
+        return {"ok": True, "people": [entry["text"] for entry in found[:500]]}
 
     # -- sorting ---------------------------------------------------------------------
     def _sorting(self) -> bool:
@@ -506,6 +557,7 @@ class MailService:
         waiting = self._store.without_body(account, INBOX, _AHEAD)
         # Only what is still waiting is remembered, so this never outgrows the window.
         self._unreadable &= {(row["folder"], row["uid"]) for row in waiting}
+        kept = 0
         for row in waiting:
             at = (row["folder"], row["uid"])
             if row["size"] > _AHEAD_MAX_BYTES or at in self._unreadable:
@@ -523,6 +575,12 @@ class MailService:
             self._store.put_body(
                 account, *at, rendered, time.time(), epoch=epoch, listed=True, signals=reply_headers(msg)
             )
+            kept += 1
+            if kept % 25 == 0:
+                self._store.changed()
+        if kept:
+            # The list shows the first words of what has arrived.
+            self._store.changed()
 
     def _text_to_sort(self, account: str, newest: dict[str, Any], epoch: int) -> Optional[str]:
         """The start of the newest message's text. Read from the cache when it is there
@@ -766,10 +824,18 @@ class MailService:
         roles = self._conn.describe()["roles"]
         # Gmail's All Mail holds everything; elsewhere, look where mail usually is.
         folders = [roles["all"]] if roles.get("all") else [INBOX, roles.get("sent"), roles.get("archive")]
+        # A message whose conversation is in the inbox can be opened as that conversation,
+        # with everything that can be done to it there. By its own id: on Gmail the copy
+        # found is the one in All Mail.
+        inbox = {r["message_id"]: r["thread_key"] for r in self._store.headers(account) if r["folder"] == INBOX}
+        inbox.pop("", None)
         results = []
         for folder in dict.fromkeys(name for name in folders if name):
-            found = self._conn.headers(folder, self._conn.search(folder, query))
-            results += [_public(message_row(account, folder, item)) for item in found]
+            for item in self._conn.headers(folder, self._conn.search(folder, query)):
+                row = message_row(account, folder, item)
+                results.append({
+                    **_public(row), "folder_name": folder_label(folder), "thread_key": inbox.get(row["message_id"], ""),
+                })
         return {"ok": True, "results": sorted(results, key=lambda r: r["date"], reverse=True)}
 
     # -- changing the mailbox --------------------------------------------------------
@@ -833,6 +899,38 @@ class MailService:
                     raise
         finally:
             self._sync.request()
+        ids = [row["message_id"] for row in rows]
+        self._moved.pop(key, None)
+        # A message without an id of its own cannot be found again where it went.
+        undo = all(mid and mid.isascii() for mid in ids)
+        if undo:
+            self._moved[key] = (role, ids)
+            if len(self._moved) > 20:
+                self._moved.pop(next(iter(self._moved)))
+        return {"ok": True, "undo": undo}
+
+    @_answers
+    def put_back(self, key: str) -> dict[str, Any]:
+        """Undo the last archive or bin of a conversation. Its messages are looked up by
+        their own ids, because a move gives them new places."""
+        account, epoch = self._account(), self._store.epoch
+        role, ids = self._moved.get(key, ("", []))
+        folder = self._conn.describe()["roles"].get(role) if role else None
+        uids = self._conn.with_ids(folder, ids) if folder else []
+        if not uids:
+            return {"ok": False, "error": "This can no longer be undone. Look for the conversation with Search."}
+        try:
+            with self._store.changing():
+                self._conn.move(folder, uids, "inbox")
+                self._moved.pop(key, None)
+                try:
+                    # Listed again at once, in the places they have now.
+                    back = self._conn.headers(INBOX, self._conn.with_ids(INBOX, ids))
+                    self._store.add([message_row(account, INBOX, item) for item in back], epoch=epoch)
+                except MailError:
+                    pass  # They are back all the same, and the next pass lists them.
+        finally:
+            self._sync.request()
         return {"ok": True}
 
     @_answers
@@ -880,12 +978,17 @@ class MailService:
                     # nothing already in Downloads is ever written over or through.
                     with open(target, "xb") as handle:
                         handle.write(attachment_bytes(part))
+                    self._saved.add(str(target))
                     return {"ok": True, "path": str(target)}
                 except FileExistsError:
                     continue
         except OSError as exc:
             return {"ok": False, "error": f"Could not save the file: {exc.strerror or exc}"}
         return {"ok": False, "error": "Could not save the file: too many files with this name."}
+
+    def saved(self, path: str) -> Optional[Path]:
+        """An attachment saved from here since the app started, or None for any other path."""
+        return Path(path) if path in self._saved and Path(path).is_file() else None
 
     # -- writing preferences ----------------------------------------------------------
     def _styles(self, account: str) -> dict[str, Any]:
@@ -1033,6 +1136,8 @@ class MailService:
             "answers": row["orig_sender"] if row["thread_key"] else "",
             "answers_id": row["orig_message_id"],
             "reply": bool(row["thread_key"]),
+            "forward": _is_forward(row),
+            "files": self._store.files(row["account"], row["id"]),
             "interrupted": bool(row["send_started_at"]) and row["id"] not in self._sending,
             "updated_at": row["updated_at"],
         }
@@ -1077,7 +1182,7 @@ class MailService:
                 if ahead_for:
                     return {"ok": False}
                 in_use = (existing["body"].strip() or existing.get("drive_file") or existing.get("question")
-                          or existing["id"] in self._sending)
+                          or self._store.files(account, existing["id"]) or existing["id"] in self._sending)
                 if existing["orig_message_id"] == answered or in_use:
                     return {"ok": True, "draft": self._draft(existing)}
                 # Left empty on an earlier message of the conversation. Kept, it would
@@ -1124,7 +1229,8 @@ class MailService:
         else:
             # Pressing New message again gives back the one still empty, not another.
             for old in self._store.drafts(account):
-                if not old["thread_key"] and not old.get("drive_file") and not any(old[name] for name in DRAFT_FIELDS):
+                if (not old["thread_key"] and not old.get("drive_file") and not any(old[name] for name in DRAFT_FIELDS)
+                        and not self._store.files(account, old["id"])):
                     return {"ok": True, "draft": self._draft(old)}
         row.update(id=uuid.uuid4().hex, account=account, updated_at=time.time())
         try:
@@ -1137,6 +1243,85 @@ class MailService:
                 return {"ok": False}
             return {"ok": True, "draft": self._draft(self._store.reply_draft(account, row["thread_key"]))}
         return {"ok": True, "draft": self._draft({**row, "send_started_at": 0})}
+
+    @_answers
+    def forward(self, folder: str, uid: int) -> dict[str, Any]:
+        """A new message that passes another one on: its text below the user's, its files
+        attached. Everything is taken from the original now, so it can still be sent after
+        the original has moved."""
+        # ponytail: the text and the files, not the email's own layout or the pictures in
+        # it. Drafts here are plain text; send an HTML part too if that is ever missed.
+        account, epoch = self._account(), self._store.epoch
+        if not account:
+            return _not_connected()
+        msg = self._conn.message(folder, uid) if _named(folder, uid) else None
+        if msg is None:
+            return {"ok": False, "error": _GONE}
+        mid = _one_line(msg.get("Message-ID"))
+        for old in self._store.drafts(account):
+            # Pressing Forward again gives back the one still empty, not another.
+            if mid and _is_forward(old) and old["orig_message_id"] == mid and not (
+                old["recipients"] or old["cc"] or old["body"].strip()
+            ):
+                return {"ok": True, "draft": self._draft(old)}
+        files = [_file(name, attachment_bytes(part), part.get_content_type()) for name, part in attachments(msg)]
+        if sum(len(f["data"]) for f in files) > _FILES_LIMIT:
+            return {"ok": False, "error": f"The files on this message are too large to pass on. {_FILES_TOO_LARGE}"}
+        subject = _one_line(decode_mime_header(msg.get("Subject", "")))
+        sender = ", ".join(_address(*pair) for pair in _people(msg.get("From"))[:1])
+        lines = {
+            "From": sender,
+            "Date": _sent_on(msg),
+            "Subject": subject,
+            "To": ", ".join(_address(*pair) for pair in _people(*msg.get_all("To", []))),
+            "Cc": ", ".join(_address(*pair) for pair in _people(*msg.get_all("Cc", []))),
+        }
+        head = "\n".join(f"{name}: {value}" for name, value in lines.items() if value)
+        row = {
+            "id": uuid.uuid4().hex, "account": account, "thread_key": "", "recipients": "", "cc": "",
+            "subject": subject if subject.lower().startswith(_FORWARDED) else f"Fwd: {subject}".strip(),
+            "body": "", "orig_message_id": mid, "orig_references": "", "orig_subject": subject,
+            "orig_sender": sender, "orig_date": lines["Date"],
+            "orig_text": f"---------- Forwarded message ----------\n{head}\n\n{render_message(msg)['text']}",
+            "updated_at": time.time(),
+        }
+        # Refused if the mailbox was disconnected while the original was being fetched.
+        if not self._store.add_draft(row, epoch=epoch) or not self._store.add_files(account, row["id"], files):
+            return _not_connected()
+        return {"ok": True, "draft": self._draft({**row, "send_started_at": 0})}
+
+    @_answers
+    def attach(self, draft_id: str, name: Any, data_url: Any) -> dict[str, Any]:
+        """Keep a file from the computer with a draft, to go out with it."""
+        account = self._account()
+        if not account:
+            return _not_connected()
+        _, comma, encoded = str(data_url or "").partition(",")
+        try:
+            data = base64.b64decode(encoded, validate=True) if comma else None
+        except ValueError:
+            data = None
+        if data is None:
+            return {"ok": False, "error": "This file could not be read."}
+        with self._sending_lock:
+            if draft_id in self._sending:
+                return {"ok": False, "error": "This message is already being sent."}
+            if sum(f["size"] for f in self._store.files(account, draft_id)) + len(data) > _FILES_LIMIT:
+                return {"ok": False, "error": _FILES_TOO_LARGE}
+            if not self._store.add_files(account, draft_id, [_file(name, data)]):
+                return {"ok": False, "error": _NO_DRAFT}
+        return {"ok": True, "files": self._store.files(account, draft_id)}
+
+    @_answers
+    def detach(self, draft_id: str, file_id: str) -> dict[str, Any]:
+        account = self._account()
+        if not account:
+            return _not_connected()
+        with self._sending_lock:
+            if draft_id in self._sending:
+                return {"ok": False, "error": "This message is already being sent."}
+            self._store.delete_file(account, draft_id, file_id)
+        return {"ok": True, "files": self._store.files(account, draft_id)}
 
     @_answers
     def update_draft(self, draft_id: str, fields: Any) -> dict[str, Any]:
@@ -1199,8 +1384,10 @@ class MailService:
         if not account:
             return _not_connected()
         row = self._store.draft(account, draft_id)
-        if row is None or not row["thread_key"]:
+        if row is None:
             return {"ok": False, "error": _NO_DRAFT}
+        if not row["thread_key"]:
+            return self._write_new(account, row, str(guidance or ""), audience)
         noted = self._store.comments(account, row["thread_key"])
         try:
             decisions = reply_writer.clean_answers(answers)
@@ -1208,9 +1395,10 @@ class MailService:
                 raise ValueError
         except ValueError:
             return {"ok": False, "error": "Check the audience, answers and selected sources."}
-        if (not row["body"].strip() and not context.strip() and not decisions
-                and not reply_writer.has_something_to_say(noted["comments"], noted["note"])):
-            return {"ok": False, "error": "Add a comment or a note first, so Mimi knows what to say."}
+        # Nothing said yet: a first draft from the email alone, with a gap wherever the
+        # answer is the user's to give.
+        ahead = not (row["body"].strip() or context.strip() or decisions or str(guidance or "").strip()
+                     or reply_writer.has_something_to_say(noted["comments"], noted["note"]))
         profile = email_profile(self._secrets, self._account_id)
         try:
             if self._complete is None:
@@ -1229,6 +1417,7 @@ class MailService:
                 style=writing.prompt(self._styles(account), audience),
                 answers=decisions,
                 context=context,
+                ahead=ahead,
             )
             if not text:
                 raise RuntimeError("The model returned nothing. Try again.")
@@ -1236,7 +1425,7 @@ class MailService:
                 row["orig_text"], row["orig_subject"], noted["note"], *[c["note"] for c in noted["comments"]],
                 str(guidance or ""), *[pair["answer"] for pair in decisions],
             ]
-            question = reply_writer.clarification(text, sources=evidence)
+            question = None if ahead else reply_writer.clarification(text, sources=evidence)
             if question:
                 if len(decisions) >= 10:
                     raise RuntimeError("Please complete the remaining details directly in the draft.")
@@ -1262,6 +1451,34 @@ class MailService:
         except Exception as exc:  # every way a provider can fail lands here
             return {"ok": False, "error": f"Mimi could not write the reply. {exc}".strip()}
         return {"ok": True, "text": text}
+
+    def _write_new(self, account: str, row: dict[str, Any], guidance: str, audience: str) -> dict[str, Any]:
+        """The text of a new message, or the words above a forwarded one, from what the
+        user says it should say. A gap only they can fill is left in brackets."""
+        if not (guidance.strip() or row["body"].strip()):
+            return {"ok": False, "error": "Say in a few words what the message should say."}
+        if audience not in writing.AUDIENCES:
+            return {"ok": False, "error": "Check the audience, answers and selected sources."}
+        profile = email_profile(self._secrets, self._account_id)
+        try:
+            if self._complete is None:
+                raise RuntimeError("No model is set up.")
+            subject, text = reply_writer.write_new(
+                self._complete,
+                to=row["recipients"],
+                subject=row["subject"],
+                guidance=guidance,
+                draft=row["body"],
+                passing_on=row["orig_text"],
+                name=str(profile.get("display_name") or "").strip(),
+                style=writing.prompt(self._styles(account), audience),
+            )
+            if not text:
+                raise RuntimeError("The model returned nothing. Try again.")
+            self._remember_proposal(account, row["id"], audience, text)
+        except Exception as exc:  # every way a provider can fail lands here
+            return {"ok": False, "error": f"Mimi could not write the message. {exc}".strip()}
+        return {"ok": True, "text": text, "subject": subject}
 
     @_answers
     def send_draft(self, draft_id: str, *, reviewed: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1289,7 +1506,8 @@ class MailService:
             # A different editor may have saved after the preview was opened.
             # Compare the same snapshot we compose from, using update_draft's header rules.
             attachment = self._store.drive_attachment(row)
-            if (reviewed or {}).get("drive_file") != attachment:
+            files = (reviewed or {}).get("files") or []
+            if (reviewed or {}).get("drive_file") != attachment or files != self._store.files(account, draft_id):
                 return {"ok": False, "error": "The attachment changed. Open the draft and review it again."}
             if reviewed is not None:
                 for name, column in _DRAFT_NAMES.items():
@@ -1324,6 +1542,9 @@ class MailService:
                 )
                 if isinstance(msg, dict):
                     raise ValueError(msg.get("error"))
+                for item in self._store.files(account, draft_id, data=True):
+                    main, kind = item["mime"].split("/", 1)
+                    msg.add_attachment(item["data"], maintype=main, subtype=kind, filename=item["name"])
                 if attachment:
                     sources.attach_reviewed(self._secrets, msg, attachment)
                 msg["Date"] = formatdate(localtime=True)

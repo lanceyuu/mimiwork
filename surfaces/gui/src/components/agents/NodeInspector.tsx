@@ -61,6 +61,7 @@ export function NodeInspector({
   const into = edges.filter((e) => e.to === node.id);
   const free = nodes.filter((n) => n.id !== node.id && !out.some((e) => e.to === n.id));
   const coding = node.kind === "coding";
+  const review = node.kind === "review";
   const thinks = node.kind !== "review" && !coding;
   const cli = codingAgents.find((a) => a.key === node.agent);
   const cliEfforts = cli ? effortsFor(cli, node.model || cli.model) : [];
@@ -250,7 +251,8 @@ export function NodeInspector({
         <span className="ag-field-head">
           {node.kind === "orchestrator" ? "Assigns work to" : node.kind === "router" ? "Choices" : "Sends its work to"}{" "}
           <FieldTip
-            field={node.kind === "orchestrator" ? "helpers" : node.kind === "router" ? "routerConnections" : "connections"}
+            field={node.kind === "orchestrator" ? "helpers" : node.kind === "router" ? "routerConnections"
+              : review ? "reviewConnections" : "connections"}
           />
         </span>
         {out.length === 0 && <div className="dim ag-small">Nothing yet. The last agent's answer is the result.</div>}
@@ -259,19 +261,32 @@ export function NodeInspector({
             <div className="ag-conn-row">
               <span className="ag-conn-name">{name(e.to)}</span>
               <button className="link" onClick={() => onRemoveEdge(e)} aria-label={`Remove the connection to ${name(e.to)}`}>
-                remove
+                {t("Remove")}
               </button>
             </div>
             {e.kind === "flow" && (
               <div className="ag-conn-row">
-                <input
+                {!review && <input
                   className="tmpl-input ag-conn-label"
                   value={e.label}
                   maxLength={40}
                   aria-label={`Label for the connection to ${name(e.to)}`}
                   placeholder={node.kind === "router" ? "When to choose this (required)" : "Label (optional)"}
                   onChange={(ev) => onEdgeChange(e, { label: ev.target.value })}
-                />
+                />}
+                {review ? (
+                  <select
+                    className="tmpl-input tmpl-select flex-1 min-w-0"
+                    aria-label={`When the work goes to ${name(e.to)}`}
+                    value={e.max_rounds == null ? "approve" : "changes"}
+                    onChange={(ev) => onEdgeChange(e, ev.target.value === "changes"
+                      ? { max_rounds: 3, label: "revise" }
+                      : { max_rounds: null, label: e.label.toLowerCase() === "revise" ? "" : e.label })}
+                  >
+                    <option value="approve">{t("After you approve")}</option>
+                    <option value="changes">{t("When you ask for changes")}</option>
+                  </select>
+                ) : (
                 <select
                   className="tmpl-input tmpl-select ag-conn-rounds"
                   aria-label={`Loop limit for the connection to ${name(e.to)}`}
@@ -285,10 +300,14 @@ export function NodeInspector({
                     </option>
                   ))}
                 </select>
+                )}
               </div>
             )}
           </div>
         ))}
+        {review && into.length > 0 && !out.some((e) => e.max_rounds != null) && (
+          <div className="dim ag-small">{t("When you ask for changes, the draft goes back to the agent that wrote it.")}</div>
+        )}
         {free.length > 0 && (
           <select
             className="tmpl-input tmpl-select"

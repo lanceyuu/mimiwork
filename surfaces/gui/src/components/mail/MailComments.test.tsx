@@ -31,9 +31,18 @@ describe("MailComments", () => {
     show();
     expect(screen.getByTestId("mail-comment-add")).toHaveProperty("disabled", true);
     cleanup();
-    // A plain click in the email selects nothing: the button to press is the one in the email.
-    show({ picked: { messageId: "<1@x>", quote: "" } });
-    expect(screen.getByTestId("mail-comment-add")).toHaveProperty("disabled", true);
+    // A plain click in the email selects nothing. The press takes the paragraph clicked in.
+    const pick = vi.fn(() => "The whole paragraph.");
+    const click = show({ picked: { messageId: "<1@x>", quote: "", pick } });
+    expect(pick).not.toHaveBeenCalled();
+    fireEvent.pointerDown(screen.getByTestId("mail-comment-add"));
+    fireEvent.click(screen.getByTestId("mail-comment-add"));
+    expect(click.onAdd).toHaveBeenCalledWith({ messageId: "<1@x>", quote: "The whole paragraph." });
+    cleanup();
+    // The same from the keyboard, where there is no press.
+    const keyboard = show({ picked: { messageId: "<1@x>", quote: "", pick } });
+    fireEvent.click(screen.getByTestId("mail-comment-add"));
+    expect(keyboard.onAdd).toHaveBeenCalledWith({ messageId: "<1@x>", quote: "The whole paragraph." });
   });
 
   it("puts the cursor in the note of the comment that was just added", () => {
@@ -78,19 +87,22 @@ describe("MailComments", () => {
     expect(onChange).toHaveBeenLastCalledWith({ comments: [FRIDAY, BUDGET], note: "Say hello to Ben." });
   });
 
-  it("writes a reply only when some note says what to say, and says so otherwise", () => {
+  it("writes a reply with or without notes, and says what comes of it without any", () => {
     const { onWrite } = show({ comments: [BUDGET] });
+    expect(screen.getByTestId("mail-write-hint").textContent).toContain("a first draft from the email alone");
+    fireEvent.click(screen.getByTestId("mail-write-reply"));
+    expect(onWrite).toHaveBeenCalledTimes(1);
+    cleanup();
+    show({ ready: false });
     expect(screen.getByTestId("mail-write-reply")).toHaveProperty("disabled", true);
-    expect(screen.getByTestId("mail-write-hint").textContent).toContain("Add a note");
     cleanup();
     const second = show({ comments: [FRIDAY] });
     expect(screen.queryByTestId("mail-write-hint")).toBeNull();
     fireEvent.click(screen.getByTestId("mail-write-reply"));
     expect(second.onWrite).toHaveBeenCalledTimes(1);
-    expect(onWrite).not.toHaveBeenCalled();
     cleanup();
     show({ note: "Just say thanks." });
-    expect(screen.getByTestId("mail-write-reply")).toHaveProperty("disabled", false);
+    expect(screen.queryByTestId("mail-write-hint")).toBeNull();
   });
 
   it("cannot be asked twice while Mimi is writing, and shows why comments could not be saved", () => {

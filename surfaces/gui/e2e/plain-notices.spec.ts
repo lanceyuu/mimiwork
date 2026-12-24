@@ -102,20 +102,27 @@ test("a failed folder grant keeps setup open for a retry without falling back to
   expect(attempts).toBe(2);
 });
 
-test("Activity tells a filter that matched nothing apart from an empty log", async ({ page }, testInfo) => {
-  await page.route("**/v1/audit**", (route) => route.fulfill({ json: { events: [] } }));
+test("Activity tells a search that found nothing apart from an empty list", async ({ page }, testInfo) => {
+  const events: object[] = [];
+  await page.route("**/v1/audit**", (route) => route.fulfill({ json: { events } }));
   await page.goto("/");
   await page.getByTestId("account-row").click();
   await page.getByTestId("account-menu").getByRole("button", { name: "Activity", exact: true }).click();
-  await expect(page.getByTestId("activity-empty")).toContainText("No audit events yet.");
-  await expect(page.getByText("What ran. Tool arguments")).toBeVisible();
-  await page.getByPlaceholder("session id").fill("typo");
-  await page.getByRole("button", { name: "Filter", exact: true }).click();
-  await expect(page.getByTestId("activity-empty")).toContainText("Nothing matches these filters.");
+  await expect(page.getByTestId("activity-empty")).toContainText("Nothing yet.");
+  await expect(page.getByText("What Mimi did.")).toBeVisible();
+  events.push({
+    id: 1, stage: "finished", status: "ok", timestamp: "2026-12-24 08:52:31", session_id: "gone", agent: "", workspace: "", connector: "",
+    tool: "read_file", approval: "", args: { path: "/w/plan.md" }, result_preview: "", reason: "", resource: "",
+  });
+  await page.reload();
+  await page.getByTestId("account-row").click();
+  await page.getByTestId("account-menu").getByRole("button", { name: "Activity", exact: true }).click();
+  await expect(page.getByTestId("activity-row")).toContainText("Read plan.md");
+  await page.getByTestId("activity-search").fill("typo");
+  await expect(page.getByTestId("activity-empty")).toContainText("Nothing here matches your search.");
   await page.screenshot({ path: testInfo.outputPath("activity-filtered.png"), animations: "disabled" });
-  await page.getByRole("button", { name: "Clear filters" }).click();
-  await expect(page.getByTestId("activity-empty")).toContainText("No audit events yet.");
-  await expect(page.getByPlaceholder("session id")).toHaveValue("");
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(page.getByTestId("activity-row")).toHaveCount(1);
 });
 
 test("a model that cannot be added says the change was not saved", async ({ page }, testInfo) => {

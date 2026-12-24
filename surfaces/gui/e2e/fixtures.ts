@@ -378,6 +378,8 @@ export async function mockApi(page: import("@playwright/test").Page) {
     drafting: false,
     // Whole messages, so one opens from the bin as it would from anywhere else.
     bin: MAIL_BIN.map((message) => ({ ...message })) as any[],
+    // Conversations archived or binned, by key, so that Undo can bring them back.
+    moved: {} as Record<string, any>,
   };
   // What sorting says about the three conversations once it is on.
   const SORTED: Record<string, { category: string; summary: string }> = {
@@ -768,11 +770,10 @@ export async function mockApi(page: import("@playwright/test").Page) {
         if (epicTimer) { clearInterval(epicTimer); epicTimer = null; }
         hadTurn = true;
         // Force-run (SKILLS-SPEC §6): like the real server, TURN_START ships the user's
-        // literal "/name …" line as `display` so the client dedupes on what the user sees.
-        send("turn_start", {
-          input: msg.text,
-          ...(msg.skill ? { display: `/${msg.skill}${msg.text ? ` ${msg.text}` : ""}` } : {}),
-        });
+        // literal "/name …" line as `display` so the client dedupes on what the user sees. A
+        // request worded by the Apps or Agents page brings its own line.
+        const display = msg.display || (msg.skill ? `/${msg.skill}${msg.text ? ` ${msg.text}` : ""}` : "");
+        send("turn_start", { input: msg.text, ...(display ? { display } : {}) });
         const ran = /run the agent system .*\(id ([^)]+)\)/i.exec(msg.text || "");
         const sys = ran && agentSystems.find((a) => a.id === ran[1]);
         if (sys) {
@@ -1356,6 +1357,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
     if (/\/v1\/personas\/[^/]+$/.test(p)) return json(PERSONA_DETAIL);
     if (p.endsWith("/v1/personas")) return json({ personas });
     if (p.endsWith("/v1/sessions")) return json({ sessions });
+    if (p.endsWith("/v1/sessions/search")) return json({ hits: [] });
     if (/\/v1\/connectors\/slack\/unauthorized\/[^/]+$/.test(p) && m === "POST") {
       const id = p.split("/").pop();
       const i = parked.findIndex((x) => x.id === id);
@@ -2160,6 +2162,20 @@ export async function mockApi(page: import("@playwright/test").Page) {
     if (p.endsWith("/v1/mail/drafts") && m === "POST") {
       const b = req.postDataJSON() || {};
       const source: any = b.folder ? MAIL_MESSAGES[`${b.folder}/${b.uid}`] : null;
+      if (b.forward) {
+        mail.made += 1;
+        const draft = {
+          id: `draft-${mail.made}`, thread_key: "", to: "", cc: "", subject: `Fwd: ${source.subject}`, body: "",
+          answers: "", answers_id: "", reply: false, forward: true, interrupted: false,
+          files: source.attachments.map((file: any, i: number) => ({
+            id: `file-${mail.made}-${i}`, name: file.filename, mime: file.content_type, size: file.size,
+          })),
+          quote: `---------- Forwarded message ----------\nFrom: ${source.from}\n\n${source.text}`,
+          updated_at: Math.floor(Date.now() / 1000),
+        };
+        mail.drafts.unshift(draft);
+        return json({ ok: true, draft });
+      }
       // Like the backend: a conversation has one reply draft, and New message gives back
       // the one that is still empty.
       let draft = mail.drafts.find((d) =>
@@ -2190,11 +2206,26 @@ export async function mockApi(page: import("@playwright/test").Page) {
       const draft = mail.drafts.find((d) => d.id === b.id);
       if (!draft) return json({ ok: false, error: "This draft no longer exists." });
       const noted = mail.comments[draft.thread_key] ?? { comments: [], note: "" };
-      const said = [...noted.comments.map((c) => c.note), noted.note].filter(Boolean).join(" ") || draft.body;
-      if (!said) return json({ ok: false, error: "Add a comment or a note first, so Mimi knows what to say." });
+      if (!draft.reply) return json({ ok: true, subject: "The venue", text: `Hi,\n\n${b.guidance}\n\nMe` });
+      const said = [...noted.comments.map((c) => c.note), noted.note].filter(Boolean).join(" ") || draft.body
+        || "Thank you for your message. [confirm the date]";
       // Stands in for the model: the notes, in a letter, shorter when asked to be.
       const text = b.guidance ? `Hi Ana, ${said} Me` : `Hi Ana,\n\n${said}\n\nBest,\nMe`;
       return json({ ok: true, text });
+    }
+    if (p.endsWith("/v1/mail/people")) return json({ ok: true, people: ["Ana Lopez <ana@example.com>", "Ben Carter <ben@example.com>"] });
+    {
+      const fm = p.match(/\/v1\/mail\/drafts\/([^/]+)\/files(?:\/([^/]+))?$/);
+      if (fm) {
+        const draft = mail.drafts.find((d) => d.id === fm[1]);
+        if (!draft) return json({ ok: false, error: "This draft no longer exists." });
+        const files = draft.files ?? [];
+        const b = m === "POST" ? req.postDataJSON() : null;
+        draft.files = b
+          ? [...files, { id: `file-${files.length}-${b.name}`, name: b.name, mime: "", size: atob(b.data_url.split(",")[1]).length }]
+          : files.filter((file: any) => file.id !== decodeURIComponent(fm[2]));
+        return json({ ok: true, files: draft.files });
+      }
     }
     {
       const dm = p.match(/\/v1\/mail\/drafts\/([^/]+)(\/send)?$/);
@@ -2211,6 +2242,9 @@ export async function mockApi(page: import("@playwright/test").Page) {
           if (["to", "cc", "subject", "body"].some((key) => reviewed[key] !== draft[key])) {
             return json({ ok: false, error: "The saved draft changed. Reopen it in Drafts and review it again." });
           }
+          if (JSON.stringify(reviewed.files) !== JSON.stringify(draft.files ?? [])) {
+            return json({ ok: false, error: "The attachment changed. Open the draft and review it again." });
+          }
         }
         // Discarded, or sent: either way the draft is gone, and a sent reply takes its
         // conversation's comments with it.
@@ -2224,6 +2258,19 @@ export async function mockApi(page: import("@playwright/test").Page) {
       return json({ ok: true, results: MAIL_SEARCH.filter((r) => r.subject.toLowerCase().includes(words)) });
     }
     if (p.endsWith("/v1/mail/attachments/save")) return json({ ok: true, path: "/Users/me/Downloads/plan.pdf" });
+    if (p.endsWith("/v1/mail/attachments/reveal")) return json({ ok: true });
+    {
+      const um = p.match(/\/v1\/mail\/threads\/([^/]+)\/undo$/);
+      if (um) {
+        const back = mail.moved[um[1]];
+        if (!back) return json({ ok: false, error: "This can no longer be undone. Look for the conversation with Search." });
+        delete mail.moved[um[1]];
+        mail.threads = [...mail.threads, back].sort((a, b) => b.date - a.date);
+        mail.bin = mail.bin.filter((row) => row.thread_key !== back.key);
+        mail.revision += 1;
+        return json({ ok: true });
+      }
+    }
     {
       const mm = p.match(/\/v1\/mail\/threads\/([^/]+)(\/read|\/archive|\/bin)?$/);
       if (mm) {
@@ -2243,7 +2290,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
         // Archive, bin and marking act on the inbox; what is only in Sent is left as it is.
         if (!inbox) return json({ ok: mm[2] === "/read" });
         if (mm[2] === "/read") inbox.unread = !(req.postDataJSON() || {}).read;
-        else mail.threads.splice(mail.threads.indexOf(inbox), 1);
+        else mail.moved[inbox.key] = mail.threads.splice(mail.threads.indexOf(inbox), 1)[0];
         if (mm[2] === "/bin") {
           // Each message of the conversation is now in the bin, by itself.
           for (const sent of MAIL_THREAD_MESSAGES[inbox.key]) {
@@ -2252,7 +2299,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
           }
         }
         mail.revision += 1;
-        return json({ ok: true });
+        return json({ ok: true, ...(mm[2] !== "/read" && { undo: true }) });
       }
     }
 

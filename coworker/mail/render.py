@@ -23,6 +23,7 @@ from ..connectors.email_tools import (
     _BODY_CHAR_LIMIT,
     _decode_payload,
     _strip_html,
+    attachment_name,
     decode_mime_header,
 )
 
@@ -97,7 +98,7 @@ def attachments(msg: Message) -> list[tuple[str, Message]]:
     for part in _own_parts(_whole(msg)):
         if not _is_attachment(part):
             continue
-        name = decode_mime_header(part.get_filename() or "")
+        name = attachment_name(part)
         if not name and part.get_content_type() == "message/rfc822" and part.is_multipart():
             # A bounce carries the original with no file name; name it after its subject.
             subject = decode_mime_header(part.get_payload(0).get("Subject", "")).strip()

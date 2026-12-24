@@ -155,7 +155,11 @@ export type Item =
       questions?: GroupedQuestion[];
       resolved?: string;
     }
-  | { kind: "notice"; tone: "info" | "warn"; text: string; retriable?: boolean; activitySite?: "global" | "cn" }
+  | { kind: "notice"; tone: "info" | "warn"; text: string; retriable?: boolean; activitySite?: "global" | "cn";
+      /** "Trying again (2 of 6)": gone as soon as anything else happens. */
+      retry?: boolean;
+      /** The turn stopped before its end: "Continue" takes it up again. */
+      goOn?: boolean }
   // MEMORY-SPEC §5.1: the save notice, inline in the conversation where the user is
   // already looking (a corner toast vanished before it could be read or undone —
   // owner-hit 2026-07-28). Stays put. `previous` is set when an existing memory was

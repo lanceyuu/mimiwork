@@ -22,12 +22,12 @@ from ..connectors.email_tools import (
     _LIST_RE,
     _MONTHS,
     _SENT_NAMES,
-    _auth_hint,
     _default_imap_factory,
     _imap_login,
     _parse_list_line,
     _quote,
     build_search_criteria,
+    connection_problem,
     load_profile,
 )
 from ..secrets import SecretStore
@@ -73,6 +73,11 @@ def _readable(name: str) -> str:
         return _MUTF7.sub(part, name)
     except ValueError:
         return name
+
+
+def folder_label(name: str) -> str:
+    """What the screen calls a folder: "INBOX" is Inbox, "[Gmail]/All Mail" is All Mail."""
+    return "Inbox" if name.upper() == "INBOX" else _FOLDER_PREFIX.sub("", _readable(name))
 
 
 # A server may refuse a very long command line, so uids go out a couple of hundred at a time.
@@ -239,10 +244,8 @@ class MailConnection:
         self._drop()
         try:
             imap = _imap_login(profile, servers, self._factory)
-        except (OSError, imaplib.IMAP4.abort) as exc:
-            raise MailError(f"Could not reach the mail server: {exc}") from exc
         except Exception as exc:
-            raise MailError(f"Could not sign in to the mailbox: {exc}.{_auth_hint(servers)}") from exc
+            raise MailError(connection_problem(exc, servers.imap_host, servers)) from exc
         # Held before the key is set: if anything below fails, the next operation finds a
         # connection without a matching key and closes it, so it is never left open.
         self._imap = imap
@@ -373,12 +376,28 @@ class MailConnection:
             target = self._roles.get(role)
             if not self._can_move or not target:
                 raise MailError("This mailbox cannot move mail")
-            status, _ = imap.uid("MOVE", _uid_set(uids), _quote(target))
+            # Gmail's "All Mail" holds a message whether or not it is in the inbox, so from
+            # there it is added to the inbox and nothing is taken away.
+            command = "COPY" if folder == self._roles.get("all") else "MOVE"
+            status, _ = imap.uid(command, _uid_set(uids), _quote(target))
             if status != "OK":
                 raise MailError(f"The mail server refused to move the message to {target}")
 
         if uids:
             self._run(folder, operation)
+
+    def with_ids(self, folder: str, ids: list[str]) -> list[int]:
+        """Uids in `folder` of the messages carrying these Message-IDs. An id given twice
+        asks for its two newest copies."""
+
+        def operation(imap):
+            found: list[int] = []
+            for mid in dict.fromkeys(ids):
+                found += _search(imap, f"HEADER MESSAGE-ID {_quote(mid)}")[-ids.count(mid) :]
+            return sorted(set(found))
+
+        # A fresh SELECT, so what was moved in a moment ago is counted.
+        return self._run(folder, operation, fresh=True)
 
     def search(self, folder: str, text: str, *, limit: int = 25) -> list[int]:
         """Uids of the newest `limit` messages matching `text`, newest first."""

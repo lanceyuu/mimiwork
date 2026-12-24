@@ -92,13 +92,14 @@ export function BuildGuideTip() {
   return (
     <HelpTip title="How to build a team" testId="help-guide">
       <ol className="help-tip-list">
-        <li>Add agents from this bar, or start from a pattern on the Agents page.</li>
+        <li>Add agents from this bar. A new one is connected to the agent you have open.</li>
         <li>Click an agent to name it and tell it what to do.</li>
         <li>
           Connect two agents by dragging from the small dot on an agent's right edge to the next agent. Work
           flows along the arrows.
         </li>
-        <li>For a checker that sends work back, connect it back to the earlier agent and set how many rounds.</li>
+        <li>For an agent that checks the work, connect it back to the earlier agent and set how many rounds.</li>
+        <li>A human review needs no line back. When you ask for changes, the draft returns to its writer.</li>
         <li>Anything that stops the team from running is shown in red on its agent. When none is left, press Run.</li>
       </ol>
       <span className="help-tip-foot">
@@ -169,6 +170,13 @@ export const FIELD_HELP: Record<string, { title: string; text: string }> = {
       "several incoming connections waits for all of them. \"Loops back\" makes it a checker: it starts its " +
       "answer with PASS to move on, or sends the work back with its notes, up to the number of times you set. " +
       "An agent with no outgoing connection gives the final result.",
+  },
+  reviewConnections: {
+    title: "Sends its work to",
+    text:
+      "After you approve, the draft goes to the agents listed here. When you ask for changes, it goes back with " +
+      "your comment to the agent that wrote it, as often as you like. To have another agent make the changes, " +
+      "connect to that agent and choose \"When you ask for changes\".",
   },
   routerConnections: {
     title: "Choices",

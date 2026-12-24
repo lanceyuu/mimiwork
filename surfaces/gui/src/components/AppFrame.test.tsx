@@ -29,7 +29,7 @@ function post(win: Window, data: unknown, source: Window | null = win) {
 
 describe("AppFrame", () => {
   it("sandboxes the app — never same-origin, and no plain-http fetch to reach the sidecar", () => {
-    render(<AppFrame app={APP} html="<html><head></head><body>hi</body></html>" />);
+    render(<AppFrame app={APP} onFix={vi.fn()} html="<html><head></head><body>hi</body></html>" />);
     const frame = screen.getByTestId("app-frame") as HTMLIFrameElement;
     expect(frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
     const doc = frameDocument(APP, "<html><head></head><body>hi</body></html>");
@@ -42,8 +42,18 @@ describe("AppFrame", () => {
     expect(frameDocument(APP, "<p>bare</p>").startsWith("<meta")).toBe(true);
   });
 
+  it("runs an app's own scripts so that every engine can say what failed, and on which line", () => {
+    const html = "<html><head></head>\n<body>\n<script>\nstart('50% \u{1F375}');\n</script>\n<script type=\"module\">x</script></body></html>";
+    const doc = frameDocument(APP, html);
+    const code = decodeURIComponent(/src="data:text\/javascript;charset=utf-8,([^"]*)"/.exec(doc)![1]);
+    expect(code).toBe("\n\n\nstart('50% \u{1F375}');\n"); // line 4 there, as in the file
+    expect(doc).toContain('<script type="module">x</script>'); // anything unusual stays as written
+    const half = "<script>a = '\ud83c'</script>";
+    expect(frameDocument(APP, half)).toContain(half);
+  });
+
   it("answers an ask from the frame with the model's text", async () => {
-    render(<AppFrame app={APP} html="<html><head></head><body>hi</body></html>" />);
+    render(<AppFrame app={APP} onFix={vi.fn()} html="<html><head></head><body>hi</body></html>" />);
     const frame = screen.getByTestId("app-frame") as HTMLIFrameElement;
     const win = frame.contentWindow!;
     const reply = vi.spyOn(win, "postMessage");
@@ -54,7 +64,7 @@ describe("AppFrame", () => {
   });
 
   it("ignores messages that are not from its own frame, or not the bridge's shape", async () => {
-    render(<AppFrame app={APP} html="<html><head></head><body>hi</body></html>" />);
+    render(<AppFrame app={APP} onFix={vi.fn()} html="<html><head></head><body>hi</body></html>" />);
     const frame = screen.getByTestId("app-frame") as HTMLIFrameElement;
     const win = frame.contentWindow!;
     const reply = vi.spyOn(win, "postMessage");
@@ -68,7 +78,7 @@ describe("AppFrame", () => {
   });
 
   it("state must be an object; a list is refused before it reaches the sidecar", async () => {
-    render(<AppFrame app={APP} html="<html><head></head><body>hi</body></html>" />);
+    render(<AppFrame app={APP} onFix={vi.fn()} html="<html><head></head><body>hi</body></html>" />);
     const win = (screen.getByTestId("app-frame") as HTMLIFrameElement).contentWindow!;
     const reply = vi.spyOn(win, "postMessage");
     post(win, { mimi: 1, id: 3, kind: "state.set", payload: { value: [1, 2] } });
@@ -85,7 +95,7 @@ describe("AppFrame", () => {
 describe("AppFrame — the creator's log and suggestion chips", () => {
   it("reports every ask the app makes, with timing and the reply", async () => {
     const onAsk = vi.fn();
-    render(<AppFrame app={APP} html="<html><head></head><body>hi</body></html>" onAsk={onAsk} />);
+    render(<AppFrame app={APP} onFix={vi.fn()} html="<html><head></head><body>hi</body></html>" onAsk={onAsk} />);
     const win = (screen.getByTestId("app-frame") as HTMLIFrameElement).contentWindow!;
     post(win, { mimi: 1, id: 9, kind: "ask", payload: { prompt: "hello", system: "be brief" } });
     await waitFor(() => expect(onAsk).toHaveBeenCalled());
@@ -95,10 +105,10 @@ describe("AppFrame — the creator's log and suggestion chips", () => {
   });
 
   it("delivers a clicked suggestion into the page", () => {
-    const { rerender } = render(<AppFrame app={APP} html="<html><head></head><body>hi</body></html>" suggestion={null} />);
+    const { rerender } = render(<AppFrame app={APP} onFix={vi.fn()} html="<html><head></head><body>hi</body></html>" suggestion={null} />);
     const win = (screen.getByTestId("app-frame") as HTMLIFrameElement).contentWindow!;
     const into = vi.spyOn(win, "postMessage");
-    rerender(<AppFrame app={APP} html="<html><head></head><body>hi</body></html>" suggestion={{ text: "Into French", nonce: 1 }} />);
+    rerender(<AppFrame app={APP} onFix={vi.fn()} html="<html><head></head><body>hi</body></html>" suggestion={{ text: "Into French", nonce: 1 }} />);
     expect(into).toHaveBeenCalledWith({ mimi: 1, kind: "suggestion", text: "Into French" }, "*");
     // The bridge inside the page knows the shape and offers Mimi.onSuggestion.
     expect(frameDocument(APP, "<html><head></head></html>")).toContain("onSuggestion");
@@ -107,7 +117,7 @@ describe("AppFrame — the creator's log and suggestion chips", () => {
 
 describe("AppFrame — saving a file", () => {
   it("hands the file to the sidecar and answers with where it landed", async () => {
-    render(<AppFrame app={APP} html="<html><head></head><body>hi</body></html>" />);
+    render(<AppFrame app={APP} onFix={vi.fn()} html="<html><head></head><body>hi</body></html>" />);
     const win = (screen.getByTestId("app-frame") as HTMLIFrameElement).contentWindow!;
     const reply = vi.spyOn(win, "postMessage");
     post(win, { mimi: 1, id: 11, kind: "file.save", payload: { name: "meeting.ics", text: "BEGIN:VCALENDAR" } });
@@ -120,7 +130,7 @@ describe("AppFrame — saving a file", () => {
 
 describe("AppFrame — opening a link", () => {
   it("opens http(s) links in the browser and refuses every other scheme", async () => {
-    render(<AppFrame app={APP} html="<html><head></head><body>hi</body></html>" />);
+    render(<AppFrame app={APP} onFix={vi.fn()} html="<html><head></head><body>hi</body></html>" />);
     const win = (screen.getByTestId("app-frame") as HTMLIFrameElement).contentWindow!;
     const reply = vi.spyOn(win, "postMessage");
     post(win, { mimi: 1, id: 21, kind: "link.open", payload: { url: "https://calendar.google.com/render?action=TEMPLATE" } });

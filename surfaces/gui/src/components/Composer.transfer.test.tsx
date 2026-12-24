@@ -234,6 +234,18 @@ describe("@ file mentions", () => {
     expect((box() as HTMLTextAreaElement).value).toBe("@chapters/intro.docx ");
   });
 
+  it("in an empty folder says what to do instead, until Escape", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ files: [] }) }) as Response));
+    render(<Composer {...props()} />);
+    fireEvent.change(box(), { target: { value: "read @" } });
+    await screen.findByText(/No files here yet/);
+    fireEvent.keyDown(box(), { key: "Escape" });
+    expect(screen.queryByTestId("mention-popup")).toBeNull();
+    fireEvent.change(box(), { target: { value: "read @nora" } });
+    await new Promise((r) => setTimeout(r, 180));
+    expect(screen.queryByTestId("mention-popup")).toBeNull(); // a word that is no file stays quiet
+  });
+
   it("an email address is not a file mention", async () => {
     stubFetch();
     render(<Composer {...props()} />);

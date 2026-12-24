@@ -22,9 +22,10 @@ import { AccessSection } from "./AccessSection";
 import type { ComputerAccess } from "../useComputerAccess";
 import { FoldersSection } from "./FoldersSection";
 import { AgentTeamPanel } from "./connectors/AgentTeamPanel";
-import { Icon } from "./Icon";
+import { Icon, chosenIcon } from "./Icon";
 import { dragWindowFrom } from "../tauri";
 import { AppFrame, AskLog, type AskEntry } from "./AppFrame";
+import type { BuildOptions } from "./AppsView";
 import { APPS_CHANGED, commentArtifact, getApp, getApps, revertApp, type MimiApp } from "../api";
 import type { Attachment } from "../types";
 import { Markdown, OPEN_ARTIFACT_EVENT, REVEAL_ARTIFACT_EVENT } from "./Markdown";
@@ -94,6 +95,8 @@ interface Props {
   // Building an app in this conversation: the rail shows it running beside the chat,
   // Coze-style, and reloads whenever Mimi saves. Open the app's own page from here.
   onOpenApp?: (id: string) => void;
+  /** The app running here broke, and the user asked Mimi to repair it. */
+  onFixApp?: (request: string, options: BuildOptions) => void;
 }
 
 export function RightRail(props: Props) {
@@ -123,6 +126,7 @@ function SessionRail({
   onFeedback,
   onRevise,
   onOpenApp,
+  onFixApp,
 }: Props) {
   const t = useT();
   const [open, setOpen] = useState<Record<Panel, boolean>>({
@@ -399,7 +403,7 @@ function SessionRail({
         <div className="app-builder" data-testid="app-builder">
           <div className="app-builder-head" onPointerDown={dragWindowFrom}>
             <span className="app-icon" aria-hidden>
-              {builderApp.icon}
+              <Icon name={chosenIcon(builderApp.icon, "diamond")} size={20} />
             </span>
             <div className="app-head-text">
               <div className="app-builder-title">{builderApp.title}</div>
@@ -441,6 +445,7 @@ function SessionRail({
               app={{ id: builderApp.id, title: builderApp.title }}
               html={builderHtml}
               onAsk={(e) => setBuilderAsks((cur) => [...cur.slice(-49), e])}
+              onFix={(display, request) => onFixApp?.(request, { builderSession: sessionId, display })}
             />
           </div>
           <AskLog entries={builderAsks} />
@@ -480,7 +485,7 @@ function SessionRail({
         <>
           {builderApp && !showBuilder && (
             <button className="app-builder-return" data-testid="app-builder-return" onClick={() => setShowBuilder(true)}>
-              <span aria-hidden>{builderApp.icon}</span> Show {builderApp.title} here
+              <Icon name={chosenIcon(builderApp.icon, "diamond")} size={16} /> Show {builderApp.title} here
             </button>
           )}
           {/* Folders first: what Mimi can touch on this computer is the question every

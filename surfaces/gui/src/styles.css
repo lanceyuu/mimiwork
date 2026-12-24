@@ -129,6 +129,8 @@ html[data-theme="dark"][data-bg="mint"] { --paper: #0e1918; }
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+/* Tailwind's text-left means the left edge; in Arabic a list or a card starts at the right. */
+[dir="rtl"] .text-left { text-align: right; }
 body {
   font-family: var(--sans);
   color: var(--ink);
@@ -266,23 +268,14 @@ body {
 .main.rail-open .main-topbar { right: var(--rail-w); }
 /* Centered title column (§22, amended: the ⋯ menu removed — the nav row's hover cluster owns
    pin/rename/archive/delete). Title + facts subtitle beneath.
-   ABSOLUTE centering (owner catch 2026-07-13: a long mention-spawned title painted over the
-   topbar icons): the flex sides can't guarantee clearance — the settings row's rest-state
-   glance occupies space by design, so every content-based flex floor over-reserves. Centering
-   on the BAR and capping against its width (100% here = the topbar, not the viewport — the
-   right rail sits outside it) makes the title ellipsize before it can reach either cluster:
-   332px ≈ 2 × (collapsed cluster + settings icon + gaps). */
+   The sides grow equally, which centres the title, and never get narrower than their buttons, so
+   a long title gives way instead of running under the folder chip (it did in July, in September
+   and at 1280px in December, each time because a fixed clearance was a few pixels short). */
 .main-title {
-  position: absolute; left: 50%; top: 0; height: 100%; transform: translateX(-50%);
-  /* Clearance = twice the wider side cluster (folder chip + panel toggle ≈ 170px), so the
-     title ellipsizes before it can paint over either side at any window width (it
-     collided with the folder chip below 1000px — owner report 2026-09-17). */
-  max-width: max(96px, calc(100% - 360px));
+  height: 100%; min-width: 0; flex: 0 1 auto;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   font-size: 13px; font-weight: 600; color: var(--ink);
 }
-/* The overlay build pads the collapsed cluster past the traffic lights — reserve that too. */
-.app.nav-collapsed.tauri-overlay .main-title { max-width: max(96px, calc(100% - 416px)); }
 .main-title-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: min(460px, 100%); }
 .title-ghost { color: var(--faint); font-weight: 400; }
 /* The facts subtitle — fixed facts, not controls (persona · model · folder); click → coworker page. */
@@ -292,8 +285,8 @@ body {
   max-width: min(460px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
 }
 .title-sub:hover { color: var(--muted); }
-/* Equal-flex side regions keep the subtitle centered; they double as window-drag surfaces. */
-.main-topbar-side { align-self: stretch; flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px; }
+/* The two sides double as window-drag surfaces. */
+.main-topbar-side { align-self: stretch; flex: 1 0 0; min-width: max-content; display: flex; align-items: center; gap: 6px; }
 .main-topbar-actions { justify-content: flex-end; }
 .topbar-icon-btn {
   width: 30px; height: 30px; display: grid; place-items: center;
@@ -502,10 +495,6 @@ body {
 .approval .btn.approval-primary:hover { background: var(--accent-soft); }
 .approval .btn.quiet-deny { border: 0; background: none; color: var(--faint); }
 .approval .btn.quiet-deny:hover { color: var(--danger); }
-.approval-rest {
-  margin-top: 7px; font-family: var(--mono); font-size: 11.5px; color: var(--faint);
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
 .approval-reason { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
 /* Standing-approval consent lines (§25): reads = quiet disclosure, writes = the grants. */
 .approval-grants {
@@ -999,19 +988,9 @@ button.root-text:focus-visible { outline: 2px solid var(--accent); outline-offse
   background: transparent; color: var(--muted); cursor: pointer;
   font: inherit; font-size: 12.5px;
 }
-/* A narrow bar (the chat beside an app preview): the title stops being centred on the
-   bar and simply flows between the two clusters, truncating — centring it there put
-   it under the folder chip (owner screenshot 2026-09-17). The chip gives room too. */
+/* In a narrow bar (the chat beside an app preview) the folder chip leaves room for the title. */
 @container (max-width: 560px) {
   .topbar-workspace-chip { max-width: 110px; }
-  .main-topbar { gap: 8px; }
-  .main-topbar-side { flex: 0 0 auto; }
-  .main-topbar-side:empty { display: none; }
-  .main-title {
-    position: static; transform: none; flex: 1 1 0; min-width: 0; max-width: none;
-    align-items: flex-start;
-  }
-  .main-title-text, .title-sub { max-width: 100%; }
 }
 .topbar-workspace-chip:hover { color: var(--ink); border-color: var(--accent); background: var(--panel); }
 .topbar-workspace-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1024,8 +1003,8 @@ button.root-text:focus-visible { outline: 2px solid var(--accent); outline-offse
 }
 @keyframes mc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .mc-live-dot { animation: none; } }
-.mc-approval { color: #92400e; background: rgba(255, 247, 230, 0.6); }
-.mc-approval:hover { color: #78350f; }
+.mc-approval { color: var(--warn-ink); background: color-mix(in srgb, var(--warn-soft) 45%, transparent); }
+.mc-approval:hover { background: var(--warn-soft); }
 .mc-stop { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 6px; color: var(--muted); transition: opacity 0.12s ease; }
 .mc-stop:hover { color: #b91c1c; background: var(--paper); }
 .topbar-artifacts-count {
@@ -1908,6 +1887,7 @@ html[data-platform="linux"] ::-webkit-scrollbar-thumb:hover { background-color: 
 .flow-note-head { display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
 .flow-note-text { min-height: 64px; }
 .flow-note-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.flow-note-actions .btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .flow-fields { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
 /* button.btn-primary pins itself to flex-start; in a field row it sits on the baseline. */
 .flow-fields > .btn-primary { align-self: flex-end; }
@@ -2121,7 +2101,7 @@ a:focus-visible,
 button.btn-primary:disabled { opacity: 0.45; cursor: default; filter: none; }
 
 /* ---- revise_document approval preview --------------------------------------------- */
-.approval-revisions { margin: 6px 0 2px; display: flex; flex-direction: column; gap: 4px; }
+.approval-revisions { margin: 6px 0 2px; display: flex; flex-direction: column; gap: 4px; max-height: 42vh; overflow-y: auto; }
 .approval-revision { display: flex; gap: 6px; align-items: baseline; font-size: 12.5px; line-height: 1.4; }
 .approval-revision-idx { color: var(--faint); font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .approval-revision-text { color: var(--ink); overflow-wrap: anywhere; }
@@ -2136,6 +2116,8 @@ button.btn-primary:disabled { opacity: 0.45; cursor: default; filter: none; }
   border-bottom: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(12px);
 }
 .app-icon { font-size: 22px; line-height: 1; flex: none; }
+.app-icon-btn { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--ink); flex: none; }
+.app-icon-btn:hover { background: var(--paper); }
 /* Title and description stack; both clip on one line so the row never wraps or jumps. */
 .app-head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .app-title {
@@ -2146,6 +2128,8 @@ button.btn-primary:disabled { opacity: 0.45; cursor: default; filter: none; }
 .app-title:hover { background: var(--paper); }
 .app-title-input { width: 260px; }
 .app-desc { font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.app-desc { max-width: 100%; padding: 0; border: 0; background: none; text-align: left; font-family: inherit; }
+button.app-desc:hover { color: var(--ink); }
 .app-model-field { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); flex: none; }
 .app-model { width: auto; max-width: 230px; }
 .app-head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
@@ -2155,7 +2139,8 @@ button.btn-primary:disabled { opacity: 0.45; cursor: default; filter: none; }
 .apps-build-actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
 .app-note { margin: 10px 16px 0; }
 .app-stage { flex: 1; min-height: 0; padding: 12px 16px 16px; }
-.app-frame { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.app-running { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.app-frame { width: 100%; flex: 1; min-height: 0; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 
 /* The builder's preview: the app running beside the conversation that builds it */
 .app-builder { display: flex; flex-direction: column; height: 100%; min-height: 0; }
@@ -2177,7 +2162,7 @@ button.btn-primary:disabled { opacity: 0.45; cursor: default; filter: none; }
   padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel);
   font: inherit; font-size: 12px; color: var(--ink); cursor: pointer;
 }
-.app-chip:hover { border-color: var(--accent); color: var(--accent); }
+.app-chip:hover, .app-chip.active { border-color: var(--accent); color: var(--accent); }
 /* The creator's log of the app's model calls */
 .ask-log { flex: none; border-top: 1px solid var(--line); background: var(--paper); font-size: 12.5px; }
 .ask-log-head { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: none; border: 0; font: inherit; font-size: 12.5px; color: var(--ink); cursor: pointer; text-align: left; }
@@ -2283,6 +2268,7 @@ button.credits-name:hover { color: var(--accent); text-decoration: underline; }
 .ag-run-status { margin: 10px 16px 0; padding: 7px 12px; border-radius: 8px; font-size: 12.5px; background: var(--accent-soft); color: var(--ink); }
 .ag-run-status.run-done { background: var(--ok-soft); color: var(--ok); }
 .ag-run-status.run-failed, .ag-run-status.run-stopped { background: var(--danger-soft); color: var(--danger); }
+.ag-run-folder { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
 .ag-stage { flex: 1; min-height: 0; display: flex; padding: 12px 16px 16px; }
 
 .ag-canvas { flex: 1; min-width: 0; min-height: 460px; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
@@ -2293,6 +2279,8 @@ button.credits-name:hover { color: var(--accent); text-decoration: underline; }
 .ag-problems { padding: 8px 12px; font-size: 12.5px; background: var(--warn-soft); color: var(--warn-ink); border-bottom: 1px solid var(--line); }
 .ag-canvas-body { flex: 1; min-height: 0; display: flex; }
 .ag-flow { flex: 1; min-width: 0; position: relative; }
+.ag-tools-bar { display: flex; align-items: center; gap: 4px; margin: 10px; }
+.ag-tools-bar .artifact-icon-btn { background: var(--panel); border: 1px solid var(--line); }
 
 /* Theme tokens, so the diagram follows light and dark like the rest of the app. */
 .ag-canvas .react-flow, .ag-mini .react-flow {
@@ -2388,7 +2376,7 @@ ul.help-tip-list { list-style: disc; }
    List on the left, the email in the middle. Plan B adds a comments column on the right. */
 .mail-page { overflow: hidden; }
 .mail-account { max-width: min(230px, 100%); background: var(--paper); color: var(--ink); cursor: pointer; font: inherit; }
-.mail-search { flex: 0 1 280px; }
+.mail-search { flex: 0 1 220px; }
 .mail-search .tmpl-input { width: 100%; }
 .mail-page .app-head-actions .btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .mail-body { flex: 1; min-height: 0; display: flex; }
@@ -2414,6 +2402,9 @@ ul.help-tip-list { list-style: disc; }
 .mail-row-count { flex: none; font-size: 11px; color: var(--faint); }
 .mail-row-clip { flex: none; display: inline-flex; color: var(--faint); }
 .mail-row-date { flex: none; font-size: 11.5px; color: var(--faint); }
+/* The tabs above the list stay in view; a row reached by key stops below them. */
+.mail-row { scroll-margin: 76px 0 0; }
+.mail-tabs, .mail-search-head { position: sticky; top: 0; z-index: 2; background: var(--panel); }
 .mail-row-subject { font-size: 12.5px; padding-left: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mail-row-folder { font-size: 11px; color: var(--faint); padding-left: 13px; }
 .mail-row-error { font-size: 11.5px; color: var(--danger); padding-left: 13px; }
@@ -2438,12 +2429,15 @@ ul.help-tip-list { list-style: disc; }
 .mail-sent-status time { margin-inline-start: auto; }
 .mail-sent-status button { margin-inline-start: 8px; }
 .mail-sent-file { color: var(--muted); }
-.mail-reader-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
-.mail-subject { flex: 1; min-width: 200px; margin: 0; font-size: 17px; font-weight: 600; color: var(--ink); }
-.mail-subject-alone { padding: 12px 14px 0; }
-.mail-actions { display: flex; gap: 6px; flex: none; }
+.mail-subject { margin: 0; font-size: 17px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.mail-open { max-width: 1160px; margin: 0 auto; }
+/* What can be done with a conversation stays at hand however long the email is. The pane's
+   own padding counts for what sticks in it: -16px is its top edge. */
+.mail-actions { position: sticky; top: -16px; z-index: 3; display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; padding: 6px 0; background: var(--paper); }
 .mail-actions .btn { display: inline-flex; align-items: center; gap: 5px; }
-.mail-message { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+/* Clipped, not hidden: a box that hides its overflow is one that scrolls, and the card
+   that says where a link goes would stick to it, out of sight in a long email. */
+.mail-message { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; overflow: clip; }
 .mail-message-head {
   width: 100%; display: flex; justify-content: space-between; gap: 10px; padding: 10px 14px;
   background: none; border: 0; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; text-align: left;
@@ -2452,11 +2446,12 @@ ul.help-tip-list { list-style: disc; }
 .mail-message-from { font-weight: 600; }
 .mail-message-date { color: var(--faint); font-size: 12px; flex: none; }
 .mail-message-to { padding: 0 14px 8px; font-size: 12px; color: var(--faint); }
+.mail-message-to .mail-inline-link { margin-inline-start: 10px; }
 .mail-message .mail-error { margin: 0 14px 12px; }
 .mail-attachments { list-style: none; margin: 0; padding: 0 14px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
 .mail-attachments li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mail-attachment-size, .mail-attachment-note { color: var(--faint); font-size: 11.5px; }
-.mail-frame-wrap { position: relative; border-top: 1px solid var(--line); }
+.mail-frame-wrap { display: flow-root; position: relative; border-top: 1px solid var(--line); }
 /* The Comment button that follows a click in the email. It floats over the email, which
    is always a white page, so it carries its own shadow to stand off it in either theme. */
 .mail-comment-here { position: absolute; z-index: 2; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18); }
@@ -2464,7 +2459,7 @@ ul.help-tip-list { list-style: disc; }
 .mail-frame { display: block; width: 100%; border: 0; background: #fff; }
 .mail-show-images { margin: 8px 14px; }
 .mail-link-card {
-  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  position: sticky; top: -16px; z-index: 4; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 8px 14px; font-size: 12.5px; background: var(--accent-soft); color: var(--ink);
 }
 .mail-link-label { color: var(--muted); flex: none; }
@@ -2477,13 +2472,16 @@ ul.help-tip-list { list-style: disc; }
    pane has room; in a narrow pane the comments go beneath. The pane, not the window, is
    what is measured, because the sidebar and the list take a share of the window. */
 .mail-reader-pane { container-type: inline-size; }
-.mail-work { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 18px; align-items: start; max-width: 1160px; margin: 0 auto; }
+.mail-work { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 18px; align-items: start; }
 .mail-work > .mail-reader { margin: 0; max-width: none; }
-.mail-side { position: sticky; top: 0; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.mail-side { position: sticky; top: 34px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--muted); }
 @container (max-width: 700px) {
   .mail-work { grid-template-columns: minmax(0, 1fr); }
   .mail-side { position: static; }
 }
+/* The same for a newsletter or a wide table, which is given the whole pane. */
+.mail-work:has(.mail-frame-wrap.wide) { grid-template-columns: minmax(0, 1fr); }
+.mail-work:has(.mail-frame-wrap.wide) > .mail-side { position: static; }
 .mail-side-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
 .mail-side-hint { margin: 0; font-size: 12px; color: var(--faint); }
 .mail-side > .btn, .mail-side > .btn-primary { align-self: flex-start; }
@@ -2497,11 +2495,24 @@ ul.help-tip-list { list-style: disc; }
 .mail-comment-note { width: 100%; resize: vertical; font: inherit; font-size: 12.5px; }
 .mail-comment-remove { position: absolute; top: 6px; right: 6px; display: inline-flex; background: none; border: 0; padding: 2px; color: var(--faint); cursor: pointer; }
 .mail-comment-remove:hover { color: var(--danger); }
-.mail-reply-bar { display: flex; gap: 6px; }
 .mail-composer { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .mail-composer-answers { font-size: 12px; color: var(--faint); }
-.mail-field { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
-.mail-field > span { flex: none; width: 56px; }
+.mail-composer.drop { border-color: var(--accent); background: var(--accent-soft); }
+.mail-composer .mail-attachments { padding: 0; }
+.mail-passed-on { font-size: 12px; color: var(--muted); }
+.mail-passed-on summary { cursor: pointer; }
+.mail-passed-on .mail-review-text { max-height: 260px; overflow: auto; }
+.mail-field { position: relative; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.mail-field > span, .mail-field > label { flex: none; width: 56px; }
+/* Who matches what is being typed in To or Cc. Lined up with the field, over what is below it. */
+.mail-people {
+  position: absolute; z-index: 5; top: calc(100% + 4px); left: 64px; right: 0; margin: 0; padding: 4px; list-style: none;
+  border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.mail-people li { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px; border-radius: 7px; color: var(--ink); cursor: pointer; }
+.mail-people li > * { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mail-people li:hover, .mail-people li[aria-selected="true"] { background: var(--accent-soft); }
+.mail-people small { font-size: 11.5px; color: var(--faint); }
 .mail-field > .tmpl-input { flex: 1; min-width: 0; }
 .mail-draft-body { width: 100%; resize: vertical; font: inherit; font-size: 13.5px; line-height: 1.5; }
 .mail-composer-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -2510,8 +2521,9 @@ ul.help-tip-list { list-style: disc; }
 .mail-tabs { display: flex; gap: 2px; padding: 6px 10px 0; border-bottom: 1px solid var(--line); }
 .mail-tab { background: none; border: 0; border-bottom: 2px solid transparent; padding: 6px 10px; font: inherit; font-size: 12.5px; color: var(--muted); cursor: pointer; }
 .mail-tab.active { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
-.mail-tab-count { margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--faint); }
+.mail-tab-count { margin-inline-start: 6px; font-size: 11px; font-weight: 400; color: var(--faint); }
 .mail-notice { max-width: 1160px; margin: 0 auto 10px; padding: 8px 14px; }
+.mail-notice .mail-inline-link { margin-inline-start: 10px; }
 .mail-composer-older { padding: 0; color: var(--muted); }
 /* Sorting: the offer made once, the settings, and the one-line summary in the list. */
 .mail-row-summary { font-size: 12px; color: var(--faint); padding-left: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2544,9 +2556,10 @@ ul.help-tip-list { list-style: disc; }
 .ag-page .app-head-actions { flex-wrap: wrap; max-width: 100%; }
 .ag-page .app-note { flex: none; }
 .ag-page .ag-stage { min-height: 488px; }
-.ag-run-status > button {
+.ag-run-head { display: flex; gap: 10px; align-items: center; }
+.ag-run-toggle {
   display: flex; gap: 8px; align-items: center; flex-wrap: wrap; text-align: left;
-  background: none; width: 100%; padding: 2px 0;
+  background: none; flex: 1; min-width: 0; padding: 2px 0;
 }
 .ag-history { max-height: 300px; overflow-y: auto; color: var(--ink); margin-top: 6px; }
 .ag-history details { border-top: 1px solid var(--line); padding: 7px 2px; }

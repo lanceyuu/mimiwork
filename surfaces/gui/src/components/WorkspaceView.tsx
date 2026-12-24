@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 // in the packaged app, so every fetch went to tauri://localhost and WebKit threw
 // "The string did not match the expected pattern" (owner report 2026-08-30).
 import { apiToken, httpBase, revealArtifact } from "../api";
+import { folderName } from "../paths";
 import { PanelHead } from "./IntegrationsView";
 import { Icon } from "./Icon";
 import { ReportProblem } from "./ReportProblem";
@@ -267,7 +268,7 @@ export function WorkspaceView(props: {
     const out: Array<{ label: string; path: string }> = [];
     const roots = tree?.roots ?? [];
     if (roots.length > 1 && tree?.root_label) {
-      out.push({ label: tree.root_label, path: "." });
+      out.push({ label: folderName(tree.root_label), path: "." });
     }
     const rel = tree?.path && tree.path !== "." ? tree.path : "";
     if (rel) {
@@ -315,7 +316,7 @@ export function WorkspaceView(props: {
               className="hover:text-ink"
               onClick={() => loadTree(".")}
             >
-              {tree.root_label}
+              {folderName(tree.root_label)}
             </button>
           )}
           {crumbs().map((c) => (
@@ -340,7 +341,7 @@ export function WorkspaceView(props: {
                 }
                 onClick={() => loadTree(`root:${r.index}`)}
               >
-                <Icon name="folder" size={12} /> {r.label}
+                <Icon name="folder" size={12} /> {folderName(r.label)}
               </button>
             ))}
           </div>

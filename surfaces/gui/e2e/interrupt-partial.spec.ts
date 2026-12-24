@@ -22,6 +22,11 @@ test("interrupted partial stream survives the next turn", async ({ page }) => {
   // The partial is still on screen after the stop…
   await expect(page.getByText("The epic scrolls ever onward").first()).toBeVisible();
 
+  // One click goes on from there…
+  await page.getByTestId("notice-continue").click();
+  await expect(page.getByText("Echo: Continue").first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId("notice-continue")).toHaveCount(0);
+
   // …and — the regression — still there after the next turn starts and completes.
   await box.fill("continue please");
   await box.press("Enter");

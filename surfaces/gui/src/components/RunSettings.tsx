@@ -2,8 +2,9 @@
  *  editor, the flow diagram's node panel and the Apps creator: the three permission
  *  levels, the time-of-day ⇄ cron helpers, and the Model + Permission control. */
 
-import type { Blueprint } from "../api";
-import { useT } from "../i18n";
+import { useEffect, useState } from "react";
+import { getSettings, type Blueprint } from "../api";
+import { tr, useT } from "../i18n";
 
 const frequencies: Record<string, [string, string]> = {
   daily: ["Every day", "*"],
@@ -36,6 +37,12 @@ export function toCron(time: string, freq: string): string {
   return `${m} ${h} * * ${frequencies[freq][1]}`;
 }
 
+/** "Every Monday at 09:00", or the cron text itself when it says more than that. */
+export function cronWords(cron: string): string {
+  const { time, freq } = fromCron(cron);
+  return freq === "keep" ? cron : tr("{day} at {time}").replace("{day}", tr(frequencies[freq][0])).replace("{time}", time);
+}
+
 export function ScheduleFields({ schedule, time, freq, onTime, onFreq, allowKeep = false }: {
   schedule?: Blueprint["schedule"];
   time: string;
@@ -64,7 +71,7 @@ export function ScheduleFields({ schedule, time, freq, onTime, onFreq, allowKeep
       </label>
       <span className="self-end text-[12px] text-muted pb-2" aria-live="polite" data-testid="schedule-preview">
         {freq === "keep" ? t("Keep current schedule") + (custom ? ", " + custom : "") :
-          time ? t("{day} at {time}").replace("{day}", t(frequencies[freq][0])).replace("{time}", time) : t("Choose a time")}
+          time ? cronWords(toCron(time, freq)) : t("Choose a time")}
         {", "}{zone}
       </span>
     </>
@@ -85,6 +92,15 @@ export function modeLabel(mode?: string): string {
   return MODES.find((m) => m.value === (mode || "interactive"))?.label ?? "Default";
 }
 
+/** Names models as the composer does: "Mimi Hound", not "qualitati:mimi-hound". */
+export function useModelName(): (id?: string | null) => string {
+  const [labels, setLabels] = useState<Record<string, string>>({});
+  useEffect(() => {
+    getSettings().then((s) => setLabels(s.model_labels || {})).catch(() => {});
+  }, []);
+  return (id) => labels[id || ""]?.split(" · ")[0] || (id || "").replace(/^[^:]*:/, "");
+}
+
 export function RunSettings({
   model,
   mode,
@@ -100,6 +116,7 @@ export function RunSettings({
   onModel: (v: string) => void;
   onMode: (v: string) => void;
 }) {
+  const modelName = useModelName();
   return (
     <div className="tmpl-sched">
       <label className="tmpl-field">
@@ -110,10 +127,10 @@ export function RunSettings({
           onChange={(e) => onModel(e.target.value)}
           data-testid="auto-model"
         >
-          <option value="">Default{defaultModel ? ` (${defaultModel})` : ""}</option>
+          <option value="">Default{defaultModel ? ` (${modelName(defaultModel)})` : ""}</option>
           {models.map((m) => (
             <option value={m} key={m}>
-              {m}
+              {modelName(m)}
             </option>
           ))}
         </select>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { Icon } from "./Icon";
 import { QualitatiAccountCard } from "./QualitatiAccountCard";
@@ -33,6 +33,7 @@ import { ProviderCards, ProviderForm, useProviderSetup } from "../providers/Prov
 import { Toggle } from "./Toggle";
 import { McpOneClick } from "./connectors/McpOneClick";
 import { ReportProblem } from "./ReportProblem";
+import { openExternal } from "../tauri";
 
 // "2h ago"-style label for the providers' Last-used line (null when never used).
 const relTime = (epoch?: number | null): string | null => {
@@ -856,6 +857,28 @@ export function ConnectorTools({ c, onChanged }: { c: Connector; onChanged: () =
 
 // Exported: also hosted inside the SourcesDrawer's connect-in-context child panel, so a
 // recommended connector can be connected without leaving the session (owner ask, 2026-07-03).
+// An address in the steps, such as myaccount.google.com/apppasswords, opens in the browser.
+const ADDRESS =
+  /((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}\/[^\s,;)]*[^\s,;).]|(?:https?:\/\/)?(?:[a-z0-9-]+\.){2,}[a-z]{2,})/i;
+
+function Step({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(ADDRESS).map((part, i) => {
+        if (i % 2 === 0) return part;
+        const url = part.startsWith("http") ? part : `https://${part}`;
+        return (
+          <a key={i} className="text-accent underline" href={url} onClick={(e) => { e.preventDefault(); openExternal(url); }}>
+            {part}
+          </a>
+        );
+      })}
+    </>
+  );
+}
+
+const ADVANCED = " (advanced)";
+
 export function ConnectSetup({
   c,
   onConnected,
@@ -870,15 +893,39 @@ export function ConnectSetup({
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [more, setMore] = useState(false);
+  const t = useT();
 
   const submit = async () => {
     setBusy(true);
     setError(null);
     const res = await connectConnector(c.name, values);
     setBusy(false);
-    if (res.ok) onConnected();
-    else setError(res.error || "could not connect");
+    if (res.ok) return onConnected();
+    setError(res.error || "could not connect");
+    if (res.error?.includes("Advanced settings")) setMore(true);
   };
+  // In a tall form the answer can land below the edge of the window.
+  const answer = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (error) answer.current?.scrollIntoView?.({ block: "nearest" }); }, [error, more]);
+
+  const field = (f: Connector["fields"][number], label = f.label) => (
+    <label className="conn-field" key={f.key}>
+      <span className="conn-field-label">
+        {label}
+        {!f.required && label === f.label && <em> (optional)</em>}
+      </span>
+      <input
+        type={f.secret ? "password" : "text"}
+        placeholder={f.placeholder}
+        value={values[f.key] || ""}
+        spellCheck={false}
+        onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+      />
+      {f.help && <span className="conn-field-help">{f.help}</span>}
+    </label>
+  );
+  const advanced = c.fields.filter((f) => f.label.endsWith(ADVANCED));
 
   return (
     <div className="border-t border-line px-3.5 py-3 space-y-3">
@@ -886,32 +933,23 @@ export function ConnectSetup({
       {c.instructions.length > 0 && (
         <ol className="list-decimal pl-4 text-[12.5px] text-muted leading-relaxed space-y-1">
           {c.instructions.map((step, i) => (
-            <li key={i}>{step}</li>
+            <li key={i}><Step text={step} /></li>
           ))}
         </ol>
       )}
-      {c.fields.map((f) => (
-        <label className="conn-field" key={f.key}>
-          <span className="conn-field-label">
-            {f.label}
-            {!f.required && <em> (optional)</em>}
-          </span>
-          <input
-            type={f.secret ? "password" : "text"}
-            placeholder={f.placeholder}
-            value={values[f.key] || ""}
-            spellCheck={false}
-            onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
-          />
-          {f.help && <span className="conn-field-help">{f.help}</span>}
-        </label>
-      ))}
-      <div>
-        <button className={BTN_ACCENT} onClick={submit} disabled={busy}>
-          {busy ? "Validating…" : "Connect"}
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        {c.fields.filter((f) => !advanced.includes(f)).map((f) => field(f))}
+        {advanced.length > 0 && (
+          <details open={more} onToggle={(e) => setMore(e.currentTarget.open)}>
+            <summary className="text-[12.5px] text-muted cursor-pointer">{t("Advanced settings")}</summary>
+            <div className="space-y-3 pt-3">{advanced.map((f) => field(f, f.label.slice(0, -ADVANCED.length)))}</div>
+          </details>
+        )}
+        <button className={BTN_ACCENT} disabled={busy}>
+          {busy ? t("Checking…") : t("Connect")}
         </button>
-      </div>
-      {error && <div className="text-[12.5px] text-danger">{error}<ReportProblem error={error} context="manage" /></div>}
+      </form>
+      {error && <div ref={answer} className="text-[12.5px] text-danger" role="alert">{error}<ReportProblem error={error} context="manage" /></div>}
     </div>
   );
 }

@@ -26,6 +26,8 @@ export type IconName =
   | "arrowLeft"
   | "copy"
   | "refresh"
+  | "undo"
+  | "redo"
   | "panelClose"
   | "panelOpen"
   | "plug"
@@ -325,6 +327,18 @@ export function Icon({
       return (
         <svg {...s}>
           <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M16 16h4v4" />
+        </svg>
+      );
+    case "undo":
+      return (
+        <svg {...s}>
+          <path d="M4 10h11a5 5 0 0 1 0 10h-4M8 5.5 3.5 10 8 14.5" />
+        </svg>
+      );
+    case "redo":
+      return (
+        <svg {...s}>
+          <path d="M20 10H9a5 5 0 0 0 0 10h4M16 5.5 20.5 10 16 14.5" />
         </svg>
       );
     case "panelClose":

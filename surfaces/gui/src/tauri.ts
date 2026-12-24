@@ -16,6 +16,11 @@ export const platformOS = (): string => {
   return /mac/i.test(navigator.userAgent) ? "macos" : /win/i.test(navigator.userAgent) ? "windows" : "linux";
 };
 
+/** "Show in Finder" on a Mac, "Show in File Explorer" on Windows: the name the person in
+ *  front of the machine already uses for it. To be translated where it is shown. */
+export const showInFolderLabel = (): string =>
+  ({ macos: "Show in Finder", windows: "Show in File Explorer" })[platformOS()] ?? "Show in folder";
+
 export type DictationStatus = {
   recording: boolean;
   model_installed: boolean;

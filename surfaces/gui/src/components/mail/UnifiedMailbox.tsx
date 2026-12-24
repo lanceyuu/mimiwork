@@ -9,6 +9,7 @@ import { MailList } from "./MailList";
 import { MailReader } from "./MailReader";
 import { MailSortingSettings } from "./MailSorting";
 import type { MailViewProps } from "./MailView";
+import { useMailKeys } from "./mailKeys";
 import { MailboxContext } from "./mailbox";
 import { MailSentCopy } from "./MailSentCopy";
 import { OFFLINE, type OnSent, type SentCopy } from "./mailWork";
@@ -27,9 +28,14 @@ const ABOUT: Record<UnifiedTab, string> = {
   waiting: "You wrote last. No newer reply appears in synced mail.",
 };
 type Action = "new" | "settings" | "ask";
-type Notice = { text: string; error?: boolean; sent?: { account: string; copy: SentCopy } };
+type Notice = {
+  text: string; error?: boolean; sent?: { account: string; copy: SentCopy };
+  /** The conversation just archived or binned, which can be put back. */
+  undo?: { account: string; key: string };
+};
 type Overview = Awaited<ReturnType<typeof collectMail>>;
 type Search = Awaited<ReturnType<typeof searchAccounts>>;
+const NOTHING: Overview = { accounts: [], boxes: [], failures: [] };
 
 export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewProps & {
   onSwitch: (account: string) => void;
@@ -50,6 +56,8 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
   const lastPoll = useRef(0);
   const lastSearch = useRef(0);
   const lastAction = useRef(0);
+  const changing = useRef(new Set<string>());
+  const searchBox = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async (force = false) => {
     const run = ++lastPoll.current;
@@ -86,15 +94,7 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
     };
   }, [refresh]);
 
-  if (!overview) return (
-    <main className="app-page mail-page" data-testid="mail-page">
-      {offline ? <div className="mail-error" role="alert">
-        {t(OFFLINE)} <button className="link" onClick={reload}>{t("Retry")}</button>
-      </div> : <div className="mail-note" role="status">{t("Loading…")}</div>}
-    </main>
-  );
-
-  const { accounts, boxes, failures } = overview;
+  const { accounts, boxes, failures } = overview ?? NOTHING;
   const lists = unifiedRows(boxes, t("To"));
   const rows = results ? results.rows.filter((r) => accounts.includes(r.account)) : lists[tab];
   const box = boxes.find((b) => b.account === selected?.account);
@@ -161,10 +161,50 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
     setSelected((s) => s?.id === selected?.id ? null : s);
     reload();
   };
-  const change = async (request: Promise<MailReply>) => {
-    const result = await request.catch(() => null);
-    if (result?.ok) closeReader();
-    else setNotice({ text: t(result?.error || OFFLINE), error: true });
+  const openRow = (row: Selection | undefined) => {
+    lastAction.current++;
+    setSelected(row ?? null);
+    setNotice(null);
+    setPanel(null);
+    setChoose(null);
+  };
+  // Whether a conversation was opened with a click or a key, the next one is beside it.
+  const beside = (by: number): Selection | undefined => {
+    const at = rows.findIndex((r) => r.id === selected?.id);
+    return rows[at < 0 ? 0 : at + by];
+  };
+  const step = (by: number) => {
+    const next = beside(by);
+    if (next) openRow(next);
+  };
+  // `gone` says what became of a conversation that leaves the inbox. The next one then
+  // opens, unless something else was opened while the server was answering. The conversation
+  // stays open until then, so a second press of the key is not sent.
+  const change = async (request: () => Promise<MailReply & { undo?: boolean }>, gone = "") => {
+    const from = selected;
+    const id = from?.id ?? "";
+    if (changing.current.has(id)) return;
+    changing.current.add(id);
+    const next = gone ? beside(1) ?? beside(-1) : undefined;
+    const result = await request().catch(() => null);
+    changing.current.delete(id);
+    if (!result?.ok) return setNotice({ text: t(result?.error || OFFLINE), error: true });
+    setSelected((now) => (now?.id === from?.id ? next ?? null : now));
+    if (gone && from?.opened.kind === "thread") {
+      const { key } = from.opened;
+      setResults((now) => now && {
+        ...now, rows: now.rows.filter((r) => r.account !== from.account || r.opened.kind !== "thread" || r.opened.key !== key),
+      });
+      setNotice({ text: t(gone), undo: result.undo ? { account: from.account, key } : undefined });
+    }
+    reload();
+  };
+  const undo = async ({ account, key }: { account: string; key: string }) => {
+    setNotice(null);
+    const result = await boxes.find((b) => b.account === account)?.client.undoMailMove(key).catch(() => null);
+    setNotice(result?.ok ? { text: t("Moved back to the inbox.") } : { text: t(result?.error || OFFLINE), error: true });
+    if (result?.ok) setSelected(selection(account, { kind: "thread", key }));
+    reload();
   };
   const sent: OnSent = (note, copy) => {
     if (box && copy) {
@@ -179,6 +219,23 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
     setNotice({ text: `${box?.account} — ${t("Your message was not sent.")} ${t(reason)}`, error: true });
     reload();
   };
+  useMailKeys({
+    j: () => step(1),
+    k: () => step(-1),
+    ArrowDown: () => step(1),
+    ArrowUp: () => step(-1),
+    c: !creating && (() => targetAccount("new")),
+    "/": () => searchBox.current?.focus(),
+    z: !!notice?.undo && (() => void undo(notice.undo!)),
+  });
+
+  if (!overview) return (
+    <main className="app-page mail-page" data-testid="mail-page">
+      {offline ? <div className="mail-error" role="alert">
+        {t(OFFLINE)} <button className="link" onClick={reload}>{t("Retry")}</button>
+      </div> : <div className="mail-note" role="status">{t("Loading…")}</div>}
+    </main>
+  );
 
   return (
     <main className="app-page mail-page" data-testid="mail-page">
@@ -191,7 +248,7 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
           </span>
         </div>
         <form className="mail-search" role="search" onSubmit={search}>
-          <input type="search" className="tmpl-input" data-testid="mail-search" value={query}
+          <input ref={searchBox} type="search" className="tmpl-input" data-testid="mail-search" value={query}
             aria-label={t("Search mail")} placeholder={t("Search all accounts")}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -244,13 +301,7 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
           )}
           <MailList rows={searching ? [] : rows} selected={selected?.id ?? ""}
             empty={t(searching ? "Searching…" : results ? "Nothing found." : "No mail here yet.")}
-            onOpen={(id) => {
-              lastAction.current++;
-              setSelected(rows.find((r) => r.id === id) ?? null);
-              setNotice(null);
-              setPanel(null);
-              setChoose(null);
-            }} />
+            onOpen={(id) => openRow(rows.find((r) => r.id === id))} />
         </div>
         <div className="mail-reader-pane">
           {choose && (
@@ -274,16 +325,21 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
           {notice?.sent ? <MailSentCopy copy={notice.sent.copy} from={notice.sent.account}
             note={notice.text} onClose={() => setNotice(null)} /> :
             notice && <div className={notice.error ? "mail-error mail-notice" : "mail-note mail-notice"}
-            role={notice.error ? "alert" : "status"} data-testid="mail-notice">{notice.text}</div>}
+            role={notice.error ? "alert" : "status"} data-testid="mail-notice">
+              {notice.text}
+              {notice.undo && <button className="mail-inline-link" data-testid="mail-undo" title={`${t("Undo")} (Z)`}
+                onClick={() => void undo(notice.undo!)}>{t("Undo")}</button>}
+            </div>}
           {box && selected && opened ? (
             <MailboxContext.Provider key={selected.id} value={box}>
               <div className="mail-selected-account" data-testid="mail-open-account" data-no-translate>{box.account}</div>
               {opened.kind === "draft"
                 ? <MailDraftPane id={opened.id} onSent={sent} onSendFailed={sendFailed} onClosed={closeReader} />
                 : <MailReader opened={opened} canArchive={box.status.can_archive} canBin={box.status.can_bin}
-                    onArchive={(key) => change(box.client.archiveMailThread(key))}
-                    onBin={(key) => change(box.client.binMailThread(key))}
-                    onUnread={(key) => change(box.client.markMailThread(key, false))}
+                    onArchive={(key) => void change(() => box.client.archiveMailThread(key), "Archived.")}
+                    onBin={(key) => void change(() => box.client.binMailThread(key), "Moved to the bin.")}
+                    onUnread={(key) => void change(() => box.client.markMailThread(key, false))}
+                    onForward={(id) => setSelected(selection(box.account, { kind: "draft", id }))}
                     onChanged={reload} onDrafts={reload} onSent={sent} onSendFailed={sendFailed} />}
             </MailboxContext.Provider>
           ) : !choose && !panel && !notice && <div className="mail-placeholder">{t("Select a conversation to read it.")}</div>}

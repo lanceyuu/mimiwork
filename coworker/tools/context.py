@@ -20,3 +20,7 @@ tool_yield: ContextVar[Optional[Event]] = ContextVar("tool_yield", default=None)
 # The event loop the turn runs on, for a serial tool that must await something living there
 # (the Inbox approver and question asker of the Agents runner). None outside a serial call.
 tool_loop: ContextVar[Optional[Any]] = ContextVar("tool_loop", default=None)
+
+# True while a call that was cut off when the app closed is being carried on, so a tool that
+# saves its place (run_agent_system) goes on from there instead of starting again.
+tool_resumed: ContextVar[bool] = ContextVar("tool_resumed", default=False)

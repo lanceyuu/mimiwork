@@ -40,4 +40,5 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   </React.StrictMode>,
 );
 
-installDomTranslations(document.getElementById("root")!);
+// The whole page: search, confirmations and other dialogs are drawn beside the app's own root.
+installDomTranslations(document.body);

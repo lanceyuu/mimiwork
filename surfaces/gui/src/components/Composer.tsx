@@ -20,6 +20,7 @@ import { formatSaved, worthShowing, type TimeSaved } from "../timesaved";
 import { allowanceLabel, allowanceRequest, resetLabel, taskAllowance } from "../mimiAllowance";
 import { Dropdown, type Option } from "./Dropdown";
 import { Icon } from "./Icon";
+import { MenuBackdrop } from "./MenuBackdrop";
 import { Toggle } from "./Toggle";
 import {
   cancelDictation,
@@ -234,7 +235,8 @@ function SessionComposer(props: Props) {
   const [slashIndex, setSlashIndex] = useState(0);
   // "@" file mentions — the same gesture as Claude Code, Cowork and Codex. The query is
   // the token being typed at the caret; picking a hit rewrites that token.
-  const [mentionHits, setMentionHits] = useState<FileHit[] | null>(null);
+  // null while looking, undefined once closed with Escape.
+  const [mentionHits, setMentionHits] = useState<FileHit[] | null | undefined>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const prefixIntact =
     pendingSkill !== null &&
@@ -349,7 +351,7 @@ function SessionComposer(props: Props) {
         limit: 8,
       })
         .then((hits) => live && setMentionHits(hits))
-        .catch(() => live && setMentionHits([]));
+        .catch(() => live && setMentionHits(undefined));
     }, 120);
     return () => {
       live = false;
@@ -748,6 +750,11 @@ function SessionComposer(props: Props) {
         return;
       }
     }
+    if (mentionQuery !== null && mentionHits && e.key === "Escape") {
+      e.preventDefault();
+      setMentionHits(undefined);
+      return;
+    }
     if (mentionQuery !== null && (mentionHits?.length ?? 0) > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -757,11 +764,6 @@ function SessionComposer(props: Props) {
       if (e.key === "ArrowUp") {
         e.preventDefault();
         setMentionIndex((i) => Math.max(i - 1, 0));
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setMentionHits([]);
         return;
       }
       if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
@@ -908,7 +910,7 @@ function SessionComposer(props: Props) {
       )}
 
       {dictationError && (
-        <div className="max-w-3xl mx-auto mb-2 px-1 text-[12px] text-red-600" role="alert">
+        <div className="max-w-3xl mx-auto mb-2 px-1 text-[12px] text-danger" role="alert">
           {dictationError}
         </div>
       )}
@@ -998,10 +1000,13 @@ function SessionComposer(props: Props) {
         )}
 
         {/* "@" file mentions — paths inside the folders this session may read. */}
-        {mentionQuery !== null && (mentionHits === null || mentionHits.length > 0) && (
+        {mentionQuery !== null && mentionHits !== undefined &&
+          (mentionHits === null || mentionHits.length > 0 || mentionQuery === "") && (
           <div className="px-2 pt-2" data-testid="mention-popup" role="listbox" aria-label="Files">
             {mentionHits === null ? (
               <div className="px-2 py-1.5 text-[12px] text-faint">Looking for files…</div>
+            ) : mentionHits.length === 0 ? (
+              <div className="px-2 py-1.5 text-[12px] text-faint">No files here yet. Add a folder, or drop a file here.</div>
             ) : (
               mentionHits.map((hit, i) => (
                 <button
@@ -1068,7 +1073,7 @@ function SessionComposer(props: Props) {
             </button>
             {attachMenuOpen && (
               <>
-                <div className="fixed inset-0 z-30" onClick={() => setAttachMenuOpen(false)} />
+                <MenuBackdrop onClose={() => setAttachMenuOpen(false)} />
                 <div className="absolute z-40 bottom-full mb-1 left-0 min-w-[180px] rounded-xl border border-line bg-panel shadow-2xl py-1.5">
                   {attachItem("image", "Photo or image", () => pickFiles("image/*"))}
                   {attachItem("file", "PDF", () => pickFiles("application/pdf,.pdf"))}
@@ -1165,7 +1170,7 @@ function SessionComposer(props: Props) {
             <button
               className={
                 iconBtn +
-                (dictation?.recording ? " bg-red-50 text-red-600 hover:bg-red-100" : "") +
+                (dictation?.recording ? " bg-dangerSoft text-danger hover:bg-danger/20" : "") +
                 (dictationBusy ? " opacity-60" : "") +
                 (!voiceReady && !dictation?.recording ? " opacity-40" : "")
               }
@@ -1391,7 +1396,7 @@ function UsageChip({
       </button>
       {open && (
         <>
-          <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
+          <MenuBackdrop onClose={() => setOpen(false)} />
           <div
             className={
               "absolute z-40 bottom-full mb-1 w-[280px] rounded-xl border border-line bg-panel shadow-2xl p-3 " +
@@ -1509,7 +1514,7 @@ function ModeMenu({
       </button>
       {open && (
         <>
-          <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
+          <MenuBackdrop onClose={() => setOpen(false)} />
           <div
             className="absolute z-40 bottom-full mb-1 left-0 w-[260px] rounded-xl border border-line bg-panel shadow-2xl p-1.5"
             role="menu"
@@ -1542,7 +1547,7 @@ function ModeMenu({
                   <span className="flex-1 min-w-0">
                     <span className="block text-[13px] text-ink">Send approvals to Inbox</span>
                     <span className="block text-[11px] text-faint leading-snug">
-                      Approvals &amp; questions go to the Inbox; the agent keeps working.
+                      Questions wait in the Inbox, and in the channel chosen there.
                     </span>
                   </span>
                   <Toggle
@@ -1623,7 +1628,7 @@ function FreeTierBanner({
     <div
       data-testid="free-tier-banner"
       role="alert"
-      className="max-w-3xl mx-auto mb-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 text-[12.5px] text-red-800"
+      className="max-w-3xl mx-auto mb-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-dangerSoft px-3 py-1.5 text-[12.5px] text-danger"
     >
       <span className="flex-1">
         {t("Today's free allowance for Mimi Puppy and Mimi Hound is used up")}

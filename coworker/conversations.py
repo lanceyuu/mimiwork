@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -71,14 +72,31 @@ def _display_title(row: dict) -> Optional[str]:
     return row["auto_title"] or row["title"]
 
 
-def title_from(messages: list[dict]) -> str:
+def typed_text(message: dict) -> str:
+    """What the person wrote in this message. A `/skill` pick, or a request made from the Apps
+    or Agents page, puts instructions for the model in `content`; a title taken from those
+    called every such conversation 'Use the skill "mimi-agents" for this request'."""
     from .attachments import content_to_text
 
+    shown = message.get("_display")
+    content = shown if isinstance(shown, str) else message.get("content")
+    if isinstance(content, list):
+        content = [_named(part) for part in content if isinstance(part, dict)]
+    return re.sub(r"^/[\w-]+\s+", "", content_to_text(content, image_placeholder="").strip())
+
+
+def _named(part: dict) -> dict:
+    """An attached file is a part of its own. Its name says what the chat is about; its text,
+    which can be the whole of a book, does not belong in a title or in the request for one."""
+    marker = re.match(r"\[Attached file: (.+?)(?: — saved to .*)?\]\n", str(part.get("text") or ""))
+    name = marker[1] if marker else (part.get("file") or {}).get("filename")
+    return {"type": "text", "text": name} if name else part
+
+
+def title_from(messages: list[dict]) -> str:
     for m in messages:
-        if m.get("role") == "user":
-            text = content_to_text(m.get("content"), image_placeholder="").strip()
-            if text:
-                return text.splitlines()[0][:60]
+        if m.get("role") == "user" and (text := typed_text(m)):
+            return text.splitlines()[0][:60]
     # Nothing to name it after YET. Empty, never the placeholder: the placeholder is the
     # GUI's to show, and a stored one is sticky (the upsert keeps the first title it sees),
     # so a row created before the first turn — a folder grant does that — was called "New
@@ -662,6 +680,60 @@ class ConversationStore:
             origin_label=row["origin_label"],
             project_id=row["project_id"] if "project_id" in row.keys() else None,
         )
+
+    def search(self, query: str, limit: int = 20) -> list[dict]:
+        """Conversations with a message containing every word of the query, newest first, each
+        with the passage that matched. Only what people and Mimi wrote counts, never tool output.
+
+        ponytail: reads the files on every search (about 0.2 s per 100 MB); move to an SQLite
+        FTS table if histories grow past a gigabyte. A conversation that used Google data is
+        sealed on disk and is found by its title only."""
+        from .attachments import content_to_text
+
+        words = query.lower().split()
+        if not words:
+            return []
+        # Checking the raw bytes first skips parsing most files. They are ASCII JSON, where é
+        # and É are two different escapes, so each word is looked for in its usual spellings.
+        needles = [{json.dumps(v)[1:-1].lower().encode() for v in (w, w.upper(), w.capitalize())} for w in words]
+
+        def may_match(raw: bytes) -> bool:
+            low = raw.lower()
+            return all(any(spelling in low for spelling in word) for word in needles)
+
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT session_id FROM sessions WHERE session_id NOT IN (SELECT session_id FROM google_sessions) "
+                "AND session_id NOT LIKE '\\_\\_%' ESCAPE '\\' ORDER BY updated_at DESC").fetchall()
+        hits: list[dict] = []
+        for (sid,) in rows:
+            try:
+                raw = self._file(sid).read_bytes()
+            except OSError:
+                continue
+            if not may_match(raw):
+                continue
+            for line in filter(may_match, raw.splitlines()):
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                role = message.get("role") if isinstance(message, dict) else None
+                if role == "user" and isinstance(message.get("_display"), str):
+                    text = typed_text(message)
+                elif role in ("user", "assistant"):  # with the text of the files attached to it
+                    text = content_to_text(message.get("content"), image_placeholder="")
+                else:
+                    continue
+                flat = " ".join(text.split())
+                found = flat.lower()
+                if all(w in found for w in words):
+                    at = max(0, found.index(words[0]) - 40)
+                    hits.append({"session_id": sid, "snippet": ("…" if at else "") + flat[at:at + 140]})
+                    break
+            if len(hits) >= limit:
+                break
+        return hits
 
     def fork(self, session_id: str) -> Optional[str]:
         """Branch a conversation: copy the transcript + scope (workspace, extra

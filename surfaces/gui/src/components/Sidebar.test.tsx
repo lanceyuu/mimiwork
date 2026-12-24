@@ -493,3 +493,31 @@ describe("session dots (Claude Code style, 2026-09-17)", () => {
     expect(screen.getAllByTestId(/^dot-/)).toHaveLength(2);
   });
 });
+
+describe("Long lists leave the recent conversations in reach", () => {
+  const rows = (n: number, more: (i: number) => object) =>
+    Array.from({ length: n }, (_, i) => ({ id: `r${i}`, title: `Row ${i}`, icon: "", description: "", schedule: "Daily", ...more(i) }));
+
+  it("shows five apps and opens the rest on request", async () => {
+    stubFetch([{ match: "/v1/apps", json: { apps: rows(12, () => ({})) } }]);
+    render(<Sidebar {...baseProps} />);
+    const band = await screen.findByTestId("apps-band");
+    expect(within(band).getAllByTestId(/^app-row-/)).toHaveLength(5);
+    fireEvent.click(within(band).getByText("Show 7 more"));
+    expect(within(band).getAllByTestId(/^app-row-/)).toHaveLength(12);
+    fireEvent.click(within(band).getByText("Show fewer"));
+    expect(within(band).getAllByTestId(/^app-row-/)).toHaveLength(5);
+  });
+
+  it("never folds away a single row, or an automation with new results", async () => {
+    stubFetch([
+      { match: "/v1/apps", json: { apps: rows(6, () => ({})) } },
+      { match: "/v1/automations", json: { tasks: rows(9, (i) => ({ unseen_runs: i === 8 ? 2 : 0 })) } },
+    ]);
+    render(<Sidebar {...baseProps} />);
+    expect(within(await screen.findByTestId("apps-band")).getAllByTestId(/^app-row-/)).toHaveLength(6);
+    const band = await screen.findByTestId("scheduled-band");
+    expect(within(band).getAllByTestId(/^scheduled-r/)).toHaveLength(5);
+    expect(within(band).getByTestId("scheduled-r8").textContent).toContain("2");
+  });
+});

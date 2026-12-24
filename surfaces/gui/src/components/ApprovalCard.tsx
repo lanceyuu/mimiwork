@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { getAgentSystem, getAutomation, type AgentSystem } from "../api";
 import type { ApprovalDecision, Item } from "../types";
 import { AGENT_NAMES, humanizeApprovalTitle, type HumanLine } from "../humanize";
 import { Icon } from "./Icon";
+import { cronWords } from "./RunSettings";
 import { tr } from "../i18n";
 
 // The settled card is the consent record, so it says what the user decided.
@@ -117,6 +119,8 @@ export function TitleText({ line }: { line: HumanLine }) {
   );
 }
 
+const RUNS_HERE = new Set(["run_shell", "run_python", "run_r", "create_scheduled_task", "update_scheduled_task"]);
+
 // Plain-words scope note (replaces the "local action" badge): where does this act?
 // Shared with the parked-approval card (InboxItemCard) so both dialects match (§35).
 export function scopeNote(
@@ -126,21 +130,25 @@ export function scopeNote(
 ): { text: string; external: boolean } {
   // save_skill's corner answers WHERE (SKILLS-SPEC §5.2): the exact place to find, edit,
   // or turn off the skill afterwards.
-  if (name === "save_skill") return { text: "saves to Settings ▸ Skills", external: false };
+  if (name === "save_skill") return { text: tr("saves to Settings ▸ Skills"), external: false };
   if (name.startsWith("computer_")) return { text: tr("Shared window"), external: true };
   if (name.startsWith("browser_")) return { text: tr("Browser use"), external: true };
   if (isGmailWrite(name)) return { text: "Gmail", external: true };
-  if (category === "connector") return { text: "acts on a connected service", external: true };
+  if (category === "connector" || category === "mcp") return { text: tr("acts on a connected service"), external: true };
+  if (name.startsWith("qualitati_")) return { text: tr("the file goes to QualiTaTi"), external: true };
   if (EXTERNAL.has(name)) {
     const platform = String(args?.target ?? "").split(":")[0];
     const names: Record<string, string> = { slack: "Slack", telegram: "Telegram" };
     return { text: `leaves this computer → ${names[platform] || platform || "a connected chat"}`, external: true };
   }
   if (name === "start_agent") return { text: "runs on its own · your own account", external: true };
+  if (name === "run_agent_system") return { text: tr("uses your credits"), external: false };
   // The picture is saved here, but the words describing it are what QualiTaTi draws from.
-  if (name === "generate_image") return { text: "the description goes to QualiTaTi", external: true };
+  if (name === "generate_image") return { text: tr("the description goes to QualiTaTi"), external: true };
+  // A command can reach the internet, so all that is certain is where it runs.
+  if (RUNS_HERE.has(name)) return { text: tr("runs on this computer"), external: false };
   const overwrite = name === "write_file" && args?.overwrite;
-  return { text: "stays on this computer" + (overwrite ? " · overwrites the existing file" : ""), external: false };
+  return { text: tr("stays on this computer") + (overwrite ? " · " + tr("overwrites the existing file") : ""), external: false };
 }
 
 // The proposed content/command, straight from the tool call's ARGS — the file/action
@@ -152,6 +160,7 @@ const PREVIEW_CHARS = 420;
 
 export function PreviewBlock({ text, mono = true }: { text: string; mono?: boolean }) {
   const [all, setAll] = useState(false);
+  if (!text.trim()) return null;
   const lines = text.split("\n");
   const clipped = lines.length > PREVIEW_LINES || text.length > PREVIEW_CHARS;
   let shown = text;
@@ -167,7 +176,7 @@ export function PreviewBlock({ text, mono = true }: { text: string; mono?: boole
           {all
             ? "show less"
             : lines.length > PREVIEW_LINES
-              ? `show all ${lines.length} lines`
+              ? tr("show all {n} lines").replace("{n}", String(lines.length))
               : "show the full message"}
         </button>
       )}
@@ -188,11 +197,77 @@ function MessagePreview({ text, label }: { text: string; label?: string }) {
   return <PreviewBlock text={text} mono={false} />;
 }
 
-function OfficeEditPreview({ item }: { item: ApprovalItem }) {
-  const { source, path, sheet, cells, edits } = item.args ?? {};
-  const changes = item.name === "edit_presentation" ? edits : cells;
+/** The change a file step makes, as text. */
+function changeText(args: any): string {
+  const lines = (text: unknown, mark: string) => String(text ?? "").split("\n").map((line) => mark + line);
+  if (args?.old != null) return [...lines(args.old, "- "), ...lines(args.new, "+ ")].join("\n");
+  return String(args?.content ?? args?.patch ?? args?.diff ?? "");
+}
+
+// In a document, a deck or a table: how it looks is left out, and its own words need no label.
+const LAYOUT_KEYS = new Set(["type", "level", "layout", "header", "photo_focus"]);
+const WORD_KEYS = new Set(["text", "title", "subtitle", "statement", "quote", "rows"]);
+
+/** A value as a person would write it down: a document's words, a table's rows, not their JSON. */
+function plain(value: any): string {
+  if (Array.isArray(value)) return value.map(plain).join(value.some((v) => v && typeof v === "object") ? "\n" : ", ");
+  if (value && typeof value === "object")
+    return Object.entries(value).filter(([key, v]) => v != null && v !== "" && !LAYOUT_KEYS.has(key))
+      .map(([key, v]) => (key === "bullets" && Array.isArray(v) ? v.map((line) => `• ${plain(line)}`).join("\n")
+        : WORD_KEYS.has(key) ? plain(v) : described(key, v))).join("\n");
+  return String(value ?? "");
+}
+
+function described(key: string, value: any): string {
+  const text = plain(value);
+  return `${key.charAt(0).toUpperCase()}${key.slice(1).replace(/_/g, " ")}:${text.includes("\n") ? "\n" : " "}${text}`;
+}
+
+/** What an automation does and when. A change names it only by its id, so its name is looked up. */
+function AutomationPreview({ args }: { args: any }) {
+  const id = String(args?.id ?? "");
+  const [name, setName] = useState("");
+  useEffect(() => {
+    if (id) getAutomation(id).then((r) => setName(r.task?.title ?? ""), () => {});
+  }, [id]);
+  const once = args?.fire_at && new Date(args.fire_at);
+  const when = [
+    args?.cron ? cronWords(String(args.cron)) : once && !Number.isNaN(once.getTime()) ? once.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "",
+    args?.timezone,
+    typeof args?.enabled === "boolean" ? tr(args.enabled ? "Turn it on" : "Pause it") : "",
+  ].filter(Boolean).join(" · ");
+  const grants = permissionLines(args);
+  return (
+    <div data-testid="automation-preview">
+      {name && <div className="approval-with" data-no-translate><b>{name}</b></div>}
+      {when && <div className="approval-with">{when}</div>}
+      <PreviewBlock text={String(args?.instructions ?? "")} mono={false} />
+      {grants.length > 0 && (
+        <div className="approval-grants" data-testid="approval-grants">
+          {grants.map((g, i) => (
+            <div className="approval-grant" key={i} data-access={g.access}>
+              <span className={"grant-mark" + (g.access === "write" ? " write" : "")}>
+                {g.access === "write" ? "✓" : "·"}
+              </span>
+              <span className="grant-line">
+                {TOOL_VERBS[g.tool] || g.tool} <code className="approval-tool">{g.target}</code>
+                <span className="grant-note">
+                  {g.access === "write" ? " — always allowed once you approve" : " — read-only"}
+                </span>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OfficeEditPreview({ name, args }: { name: string; args: any }) {
+  const { source, path, sheet, cells, edits } = args ?? {};
+  const changes = name === "edit_presentation" ? edits : cells;
   const lines = Array.isArray(changes) ? changes.map((edit) => {
-    if (item.name === "edit_workbook") {
+    if (name === "edit_workbook") {
       return String(sheet ? sheet + "!" : "") + String(edit?.cell ?? "") + " → " + JSON.stringify(edit?.value);
     }
     const labels = [tr("Slide") + " " + String(edit?.slide ?? "")];
@@ -243,6 +318,28 @@ export function DelegatePreview({ args }: { args: any }) {
   );
 }
 
+/** Which team Mimi wants to run, on what. The call names the team by its id, so the names of
+ *  its agents are looked up: the person approves people-shaped work, not "sys-3f2a91bc". */
+export function AgentRunPreview({ args }: { args: any }) {
+  const id = String(args?.system ?? "");
+  const [team, setTeam] = useState<AgentSystem | null>(null);
+  useEffect(() => {
+    let gone = false;
+    getAgentSystem(id).then((r) => { if (!gone && r.system) setTeam(r.system); }, () => {});
+    return () => { gone = true; };
+  }, [id]);
+  return (
+    <>
+      <div className="approval-with" data-testid="agent-run-preview" data-no-translate>
+        <b>{team?.title ?? (/^sys-/.test(id) ? "" : id)}</b>
+        {team && ` (${team.nodes.map((n) => n.name).join(", ")})`}
+      </div>
+      {args?.input && <PreviewBlock text={String(args.input)} mono={false} />}
+      <div className="approval-with">{tr("Each agent spends credits on its own model. A review step waits for you.")}</div>
+    </>
+  );
+}
+
 export function ControlPreview({ args }: { args: any }) {
   if (!args) return null;
   const details = [
@@ -278,6 +375,81 @@ export function EmailPreview({ args, gmail = false }: { args: any; gmail?: boole
   );
 }
 
+/** What the call would do, from its own arguments: the same in the chat and in the Inbox. */
+export function ApprovalBody({ name, args }: { name: string; args: any }) {
+  if (name.startsWith("computer_") || name.startsWith("browser_")) return <ControlPreview args={args} />;
+  if (isGmailWrite(name) || name === "email_send" || name === "email_save_draft")
+    return <EmailPreview args={args} gmail={isGmailWrite(name)} />;
+  if (FILE_WRITES.has(name)) return <PreviewBlock text={changeText(args)} />;
+  switch (name) {
+    case "run_shell":
+      return <PreviewBlock text={String(args?.command ?? "")} />;
+    case "run_python":
+      return <PreviewBlock text={String(args?.code ?? "")} />;
+    case "edit_workbook":
+    case "edit_presentation":
+      return <OfficeEditPreview name={name} args={args} />;
+    case "write_document":
+    case "write_presentation":
+    case "write_workbook":
+      return <PreviewBlock text={plain(args?.blocks ?? args?.slides ?? args?.sheets ?? args?.rows)} mono={false} />;
+    case "edit_document":
+    case "revise_document":
+      return (
+        <div className="approval-revisions" data-testid="approval-revisions">
+          {(Array.isArray(args?.edits) ? args.edits : []).map((e: any, i: number) => (
+            <div key={i} className="approval-revision">
+              <span className="approval-revision-idx">¶{Number(e?.index) + 1}</span>
+              <span className="approval-revision-text">{String(e?.text ?? "")}</span>
+              {e?.reason ? <span className="approval-revision-why">— {String(e.reason)}</span> : null}
+            </div>
+          ))}
+          {name === "revise_document" && (
+            <div className="approval-revision-more">{tr("Tracked changes you accept or reject in Word.")}</div>
+          )}
+        </div>
+      );
+    case "send_file":
+      return (
+        <>
+          <span className="approval-filechip">
+            <span className="ico">
+              <Icon name="file" size={13} />
+            </span>
+            {String(args?.path ?? "").split("/").pop() || "file"}
+            {args?.as_screenshot ? " · as a PNG screenshot" : ""}
+          </span>
+          {args?.comment && <MessagePreview text={String(args.comment)} label="With the message" />}
+        </>
+      );
+    case "send_message":
+      return args?.text ? <MessagePreview text={String(args.text)} /> : null;
+    case "generate_image":
+      return args?.prompt ? <MessagePreview text={String(args.prompt)} label="From this description" /> : null;
+    // MimiWork cannot fence in another program, so the card says what it may do and who pays.
+    case "start_agent":
+      return <DelegatePreview args={args} />;
+    case "run_agent_system":
+      return <AgentRunPreview args={args} />;
+    // SKILLS-SPEC §5.2: the arguments ARE the review surface.
+    case "save_skill":
+      return <SaveSkillPreview args={args} />;
+    case "create_scheduled_task":
+    case "update_scheduled_task":
+    case "delete_scheduled_task":
+      return <AutomationPreview args={args} />;
+    case "save_script_key":
+      return null; // the title names the key; its value stays off the screen
+    default: {
+      const named = humanizeApprovalTitle(name, args).obj; // the title says this one already
+      return (
+        <PreviewBlock mono={false} text={Object.entries(args ?? {}).filter(([, v]) => v != null && v !== "" && v !== named)
+          .map(([key, v]) => described(key, v)).join("\n")} />
+      );
+    }
+  }
+}
+
 function Buttons({
   item,
   onApprove,
@@ -303,7 +475,7 @@ function Buttons({
       {offerStanding && (
         <button
           className="btn"
-          title={`Always allow ${item.name} → ${item.standingTarget} for “${runTask?.title || "this automation"}” — revoke any time on its Automations page`}
+          title={`Always allow ${TOOL_VERBS[item.name]?.toLowerCase() || item.name} → ${item.standingTarget} for “${runTask?.title || "this automation"}” — revoke any time on its Automations page`}
           onClick={() => onApprove("always_task")}
         >
           Allow every time
@@ -319,7 +491,7 @@ function Buttons({
       {!connector && !offerStanding && item.name !== "run_shell" && item.name !== "save_skill" && (
         <button
           className="btn"
-          title={`Always allow ${TOOL_VERBS[item.name]?.toLowerCase() || item.name} for this session (a)`}
+          title={`Always allow ${TOOL_VERBS[item.name]?.toLowerCase() || "steps like this"} for this session (a)`}
           onClick={() => onApprove("always_tool")}
         >
           Yes, always
@@ -355,11 +527,7 @@ export function ApprovalCard({
 }) {
   const [peek, setPeek] = useState(false);
   const title = approvalTitle(item.name, item.args);
-  const control = item.name.startsWith("computer_") || item.name.startsWith("browser_");
-  const email = item.name === "email_send" || item.name === "email_save_draft" || isGmailWrite(item.name);
-  const officeEdit = item.name === "edit_workbook" || item.name === "edit_presentation";
   const scope = scopeNote(item.name, item.args, item.category);
-  const grants = item.name === "create_scheduled_task" ? permissionLines(item.args) : [];
   // "requires approval" is the engine's default boilerplate — only surface a real reason.
   const reason = item.reason && item.reason !== "requires approval" ? item.reason : "";
   const offerStanding = !!(runTask && item.standingTarget);
@@ -367,8 +535,8 @@ export function ApprovalCard({
 
   // §35 compact row: routine workspace writes — one line, preview expands inline from the
   // tool args. Standing/grant flows keep the full card (they carry §25 consent weight).
-  const content = typeof item.args?.content === "string" ? item.args.content : "";
-  if (FILE_WRITES.has(item.name) && !offerStanding && !grants.length && !item.resolved) {
+  const content = changeText(item.args);
+  if (FILE_WRITES.has(item.name) && !offerStanding && !item.resolved) {
     return (
       <div className={"approval approval-row" + dock} data-testid="approval-row">
         <div className="approval-row-line">
@@ -399,77 +567,7 @@ export function ApprovalCard({
         <span className={"approval-scope" + (scope.external ? " out" : "")}>{scope.text}</span>
       </div>
 
-      {/* Tool-shaped previews — the proposal, not an args dump. */}
-      {control && <ControlPreview args={item.args} />}
-      {email && <EmailPreview args={item.args} gmail={isGmailWrite(item.name)} />}
-      {officeEdit && <OfficeEditPreview item={item} />}
-      {item.name === "run_shell" && item.args?.command && (
-        <PreviewBlock text={String(item.args.command)} />
-      )}
-      {item.name === "revise_document" && Array.isArray(item.args?.edits) && (
-        <div className="approval-revisions" data-testid="approval-revisions">
-          {item.args.edits.slice(0, 3).map((e: any, i: number) => (
-            <div key={i} className="approval-revision">
-              <span className="approval-revision-idx">¶{Number(e?.index) + 1}</span>
-              <span className="approval-revision-text">{String(e?.text ?? "")}</span>
-              {e?.reason ? <span className="approval-revision-why">— {String(e.reason)}</span> : null}
-            </div>
-          ))}
-          {item.args.edits.length > 3 && (
-            <div className="approval-revision-more">
-              +{item.args.edits.length - 3} more — all as tracked changes you accept or reject in Word
-            </div>
-          )}
-        </div>
-      )}
-      {FILE_WRITES.has(item.name) && content && <PreviewBlock text={content} />}
-      {item.name === "send_file" && (
-        <>
-          <span className="approval-filechip">
-            <span className="ico">
-              <Icon name="file" size={13} />
-            </span>
-            {String(item.args?.path ?? "").split("/").pop() || "file"}
-            {item.args?.as_screenshot ? " · as a PNG screenshot" : ""}
-          </span>
-          {item.args?.comment && (
-            <MessagePreview text={String(item.args.comment)} label="With the message" />
-          )}
-        </>
-      )}
-      {item.name === "send_message" && item.args?.text && (
-        <MessagePreview text={String(item.args.text)} />
-      )}
-      {item.name === "generate_image" && item.args?.prompt && (
-        <MessagePreview text={String(item.args.prompt)} label="From this description" />
-      )}
-      {/* MimiWork cannot fence in another program, so the card says what it may do and who pays. */}
-      {item.name === "start_agent" && <DelegatePreview args={item.args} />}
-      {/* save_skill (SKILLS-SPEC §5.2): the arguments ARE the review surface. */}
-      {item.name === "save_skill" && <SaveSkillPreview args={item.args} />}
-
-      {grants.length > 0 && (
-        <div className="approval-grants" data-testid="approval-grants">
-          {grants.map((g, i) => (
-            <div className="approval-grant" key={i} data-access={g.access}>
-              <span className={"grant-mark" + (g.access === "write" ? " write" : "")}>
-                {g.access === "write" ? "✓" : "·"}
-              </span>
-              <span className="grant-line">
-                {TOOL_VERBS[g.tool] || g.tool} <code className="approval-tool">{g.target}</code>
-                <span className="grant-note">
-                  {g.access === "write" ? " — always allowed once you approve" : " — read-only"}
-                </span>
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-      {/* Long-tail tools: no bespoke preview — fall back to the compact args line. */}
-      {!control && !officeEdit && !email && !FILE_WRITES.has(item.name) &&
-        !["run_shell", "send_message", "send_file", "save_skill", "generate_image", "start_agent"].includes(item.name) &&
-        !grants.length &&
-        shortArgs(item.args) && <div className="approval-rest">{shortArgs(item.args)}</div>}
+      <ApprovalBody name={item.name} args={item.args} />
       {reason && <div className="approval-reason">{reason}</div>}
 
       {item.resolved ? (

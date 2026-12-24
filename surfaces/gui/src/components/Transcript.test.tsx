@@ -61,7 +61,7 @@ describe("TurnGroup (Transcript §33)", () => {
     expect(screen.getByTestId("turn-narration").textContent).toContain("Looking at the repo");
     // The running step is never folded away — it is the "which stage" answer.
     expect(screen.getByTestId("step-running")).toBeTruthy();
-    expect(screen.getByText(/Searched the code for/)).toBeTruthy();
+    expect(screen.getByText(/Searching the code for/)).toBeTruthy();
     expect(screen.queryByTestId("turn-live-line")).toBeNull();
     // Folding it by hand puts the last narration on the header as the live line.
     fireEvent.click(container.querySelector("summary.stepgroup-head")!);
@@ -75,7 +75,7 @@ describe("TurnGroup (Transcript §33)", () => {
       status, progress: "Codex · backend: Running: pytest -q\nClaude Code · docs: Write: docs/api.md",
     });
     const { rerender } = render(<Transcript items={[step("…")]} onApprove={vi.fn()} />);
-    expect(screen.getByText(/Watched the agents work/)).toBeTruthy();
+    expect(screen.getByText(/Watching the agents work/)).toBeTruthy();
     const board = screen.getByTestId("step-progress");
     expect(Array.from(board.children).map((d) => d.textContent)).toEqual([
       "Codex · backend: Running: pytest -q",
@@ -101,6 +101,20 @@ describe("TurnGroup (Transcript §33)", () => {
     ];
     render(<Transcript items={items} onApprove={vi.fn()} />);
     expect(screen.getByTestId("turn-head").textContent).toBe("Worked for 1m 24s");
+  });
+
+  it("a step that has not ended is not told as if it had, least of all while it waits for a yes", () => {
+    const step = (status: string, resolved?: "once"): Item[] => [
+      { kind: "user", text: "How many files?" },
+      { kind: "tool", id: "t0", name: "run_shell", args: { command: "pwd" }, status: "ok" },
+      { kind: "tool", id: "t1", name: "run_shell", args: { command: "ls" }, status },
+      { kind: "approval", name: "run_shell", args: { command: "ls" }, reason: "", resolved },
+    ];
+    const last = () => screen.getAllByTestId("turn-step").pop()!.textContent;
+    const { rerender } = render(<Transcript items={step("…")} running onApprove={vi.fn()} />);
+    expect(last()).toBe("Wants to run ls");
+    rerender(<Transcript items={step("…", "once")} running onApprove={vi.fn()} />);
+    expect(last()).toBe("Running ls✓ approved");
   });
 
   it("declined approvals keep their own 'Wanted to' row and surface on the folded line", () => {
@@ -308,10 +322,23 @@ describe("humanizeTool", () => {
     expect(line.post).toContain("list yesterday's merges");
   });
 
-  it("falls back to 'Used <tool> — <short args>' for unknown tools", () => {
+  it("falls back to 'Used <tool, as words> — <short args>' for unknown tools", () => {
     const line = humanizeTool("gmail_search_messages", { query: "from:ci" });
-    expect(line.pre).toBe("Used gmail_search_messages");
+    expect(line.pre).toBe("Used gmail search messages");
     expect(line.post).toContain("query=from:ci");
+    expect(humanizeTool("mcp__canva__list-folder-items", {}).pre).toBe("Used canva: list folder items");
+  });
+
+  it("names the file, app or team a step worked on, and never shows an id", () => {
+    const said = (name: string, args: object) => {
+      const line = humanizeTool(name, args);
+      return line.pre + (line.obj ?? "") + (line.post ?? "");
+    };
+    expect(said("write_document", { path: "/Users/me/Work/report.docx", content: "..." })).toBe("Wrote report.docx");
+    expect(said("create_app", { title: "Expense tracker", icon: "chart", html: "<p>" })).toBe("Built an app: Expense tracker");
+    expect(said("create_agent_system", { system: { title: "Reply desk", nodes: [] } })).toBe("Designed a team of agents: Reply desk");
+    expect(said("run_agent_system", { system: "sys-3f2a91bc", input: "Can I check in late?" })).toBe("Ran your agents");
+    expect(said("run_python", { code: "print(1)" })).toBe("Ran Python code");
   });
 
   it("summarizes todo_write by its single item and status", () => {

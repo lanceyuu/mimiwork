@@ -14,8 +14,9 @@ How an agent's result picks the next edges:
                   ORIGINAL request (the router sorts, it does not rewrite).
     has a loop    a checker. First line PASS: what it checked moves on. Otherwise the
                   loop edge carries the feedback back, while rounds remain.
-    review        Approve: the draft moves on. Send back: the "revise" edge carries the
-                  comment back; with no rounds left (or no such edge) the run stops.
+    review        Approve: the draft moves on. Send back: the comment and the draft return
+                  along the loop drawn from the review, or, when none is drawn, to the
+                  agent that wrote the draft. A person may do that as often as they like.
     otherwise     every outgoing flow edge fires: one is a sequence, several are parallel.
 
 A node with several incoming edges waits until no upstream agent that could still
@@ -31,10 +32,10 @@ import re
 import secrets
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from typing import Any, Callable
 
-from .models import REVISE, AgentSystem
+from .models import AgentSystem
 
 MAX_STEPS = 40
 _PARALLEL = 4
@@ -44,8 +45,9 @@ Worker = tuple[dict[str, Any], Callable[[str], str]]
 # (node, prompt, workers) -> reply text. `workers` is non-empty only for a lead agent.
 CallAgent = Callable[[dict[str, Any], str, list[Worker]], str]
 CallCoding = Callable[[dict[str, Any], str], str]
-# (node, draft) -> ("approve" | "revise" | "stop", comment)
-AskPerson = Callable[[dict[str, Any], str], tuple[str, str]]
+# (node, draft, key) -> ("approve" | "revise" | "stop", comment). The key names this one
+# question, so an answer given after the app was closed finds the draft it was about.
+AskPerson = Callable[[dict[str, Any], str, str], tuple[str, str]]
 
 
 class RunStopped(Exception):
@@ -104,6 +106,30 @@ class Runner:
     def _loops(self, node_id: str) -> list[dict[str, Any]]:
         return [e for e in self._out(node_id) if e["max_rounds"]]
 
+    def _writers(self, node_id: str) -> list[str]:
+        """Who wrote the work that reaches this agent: the agents just before it, looking
+        past the steps that only pass work on (a router, another review) and past a checker
+        to the agent it corrects."""
+        found: list[str] = []
+        todo, seen = [node_id], {node_id}
+        while todo:
+            at = todo.pop()
+            for src in [e["from"] for e in self.flow if e["to"] == at and not e["max_rounds"]]:
+                if src in seen:
+                    continue
+                seen.add(src)
+                if self.by_id[src]["kind"] in ("router", "review"):
+                    todo.append(src)
+                else:
+                    found += [e["to"] for e in self._loops(src)] or [src]
+        return found
+
+    def _took_part(self, run: dict[str, Any], node_id: str) -> bool:
+        """False for a branch the router did not choose. An agent that only ever gets work
+        sent back to it has not run yet the first time, and still counts."""
+        return node_id in run["outputs"] or not any(
+            e["to"] == node_id and not e["max_rounds"] for e in self.flow)
+
     def _upstream_of_pending(self, pending: set[str]) -> set[str]:
         seen, todo = set(pending), list(pending)
         while todo:
@@ -119,12 +145,14 @@ class Runner:
         return any(e["from"] in reach for e in self.flow if e["to"] == node_id and not e["max_rounds"])
 
     # -- run --------------------------------------------------------------------------
-    def run(self, task: str) -> dict[str, Any]:
+    def run(self, task: str, before: dict[str, Any] | None = None) -> dict[str, Any]:
+        """`before` is a run the app was closed on: it goes on from the step it was at, so a
+        draft that waited for a person overnight is not written, and paid for, twice."""
         # What each agent last received from upstream. A loop sends back only feedback;
         # without this, a drafter re-run by its checker loses the facts it was drafting
         # from and fills the reply with placeholders (live run, 2026-11-01).
         self._kept: dict[str, list[tuple[str, str]]] = {}
-        run: dict[str, Any] = {
+        run: dict[str, Any] = before or {
             "run_id": f"run-{secrets.token_hex(4)}",
             "system_id": self.system.id,
             "title": self.system.title,
@@ -139,14 +167,22 @@ class Runner:
             "started_at": time.time(),
         }
         inbox: dict[str, list[tuple[str, str]]] = {self.system.entry: [("", task)]}
+        if before:
+            at = before["at"]
+            inbox, self._kept = (
+                {nid: [(src, text) for src, text in parts] for nid, parts in at[key].items()}
+                for key in ("inbox", "kept"))
+            run["steps"], run["rounds"] = at["steps"], at["rounds"]
         try:
             self._loop(run, inbox)
+        except CancelledError:
+            return run  # the app is closing; what is saved stays as it is, to go on from later
         except RunStopped as stop:
             run["status"] = "stopped"
             run["notes"].append(str(stop))
         except Exception as e:  # an agent or CLI failure must still leave a readable run
             run["status"] = "failed"
-            run["notes"].append(f"{type(e).__name__}: {e}")
+            run["notes"].append(str(e) or type(e).__name__)
         else:
             run["status"] = "done"
         for nid, state in run["node_states"].items():
@@ -155,6 +191,7 @@ class Runner:
             elif run["status"] in ("failed", "stopped") and state in ("working", "waiting_for_person"):
                 run["node_states"][nid] = run["status"]
         run["result"] = self._result(run)
+        run.pop("at", None)
         run["finished_at"] = time.time()
         self._save(run)
         return run
@@ -171,10 +208,15 @@ class Runner:
                     raise RunStopped("The agents are waiting on each other.")
                 if run["steps"] + len(ready) > MAX_STEPS:
                     raise RunStopped(f"Stopped after {MAX_STEPS} agent runs, the limit for one run.")
+                # Where to go on from if the app is closed during this step. ponytail: the whole
+                # step runs again, so an agent working beside a waiting review does its part twice.
+                run["at"] = {"inbox": dict(inbox), "kept": dict(self._kept),
+                             "steps": run["steps"], "rounds": dict(run["rounds"])}
                 batch = {nid: inbox.pop(nid) for nid in ready}
                 for nid in batch:
                     run["node_states"][nid] = "working"
-                    self.report(f"{self.by_id[nid]['name']}: working")
+                    review = self.by_id[nid]["kind"] == "review"
+                    self.report(f"{self.by_id[nid]['name']}: {'waiting for you' if review else 'working'}")
                 # Reserve the whole batch before a fast lead can spend its
                 # own slot again on a helper.
                 run["steps"] += len(batch)
@@ -219,14 +261,15 @@ class Runner:
         was handed over without the task header: what a checker or reviewer passes on."""
         node = self.by_id[nid]
         kind = node["kind"]
-        looped_in = {e["from"] for e in self.flow if e["to"] == nid and e["max_rounds"]}
-        fresh = [p for p in parts if p[0] not in looped_in]
+        # Everything else is feedback: a loop, or a person sending the work back.
+        upstream = {""} | {e["from"] for e in self.flow if e["to"] == nid and not e["max_rounds"]}
+        fresh = [p for p in parts if p[0] in upstream]
         if fresh:
             self._kept[nid] = fresh
         else:
             parts = self._kept.get(nid, []) + parts
         prompt = self._input(run, parts)
-        work = "\n\n".join(text for src, text in parts if src not in looped_in) if fresh else parts[-1][1]
+        work = "\n\n".join(text for _src, text in fresh) if fresh else parts[-1][1]
         if kind == "review":
             return self._review(run, node, work)
         if kind == "coding":
@@ -288,15 +331,26 @@ class Runner:
     def _review(self, run: dict[str, Any], node: dict[str, Any], draft: str) -> tuple[str, list[tuple[str, str]]]:
         run["node_states"][node["id"]] = "waiting_for_person"
         self._save(run)
-        decision, comment = self.ask_person(node, draft)
+        decision, comment = self.ask_person(
+            node, draft, f"{run['run_id']}-{node['id']}-{run['steps']}-{run.get('asked_anew', 0)}")
         run["node_states"][node["id"]] = "working"
+        if decision != "stop":
+            # The chat that started the run saw none of this. Without it, it took out what the
+            # user had just asked for here, as something nobody had said (live run, 2026-12-24).
+            run.setdefault("reviews", []).append(comment or "approved")
         if decision == "approve":
-            return draft, [(e["to"], draft) for e in self._forward(node["id"]) if e["label"].lower() != REVISE]
-        back = [e for e in self._out(node["id"]) if e["label"].lower() == REVISE and e["max_rounds"]]
-        if decision == "revise" and back:
-            sends = self._send_back(run, node, back[0], f"The reviewer sent this back:\n{comment}\n\nThe draft:\n{draft}")
-            if sends:
-                return draft, sends
+            return draft, [(e["to"], draft) for e in self._forward(node["id"])]
+        if decision == "revise":
+            # The round limit on a drawn loop is for agents checking agents. A person decides
+            # when the draft is good enough, and MAX_STEPS still ends a run that never is.
+            drawn = [e["to"] for e in self._loops(node["id"])]
+            back = [n for n in drawn if self._took_part(run, n)] or [
+                n for n in self._writers(node["id"]) if self._took_part(run, n)]
+            if back:
+                self.report(f"{node['name']}: sent back with a comment")
+                text = ("The user read this draft and wants a change. Whatever they state here is confirmed, so "
+                        f"do not mark it as something to check:\n{comment}\n\nThe draft:\n{draft}")
+                return draft, [(n, text) for n in dict.fromkeys(back)]
         raise RunStopped(f"{node['name']} stopped the run" + (f": {comment}" if comment else "."))
 
     def _result(self, run: dict[str, Any]) -> str:
@@ -336,6 +390,15 @@ def answer_to_decision(answer: Any) -> tuple[str, str]:
 
 def run_summary(run: dict[str, Any], *, limit: int = 12000) -> dict[str, Any]:
     out = {k: run[k] for k in ("run_id", "system_id", "status", "node_states", "steps") if k in run}
+    # A run that was stopped or failed has no result the person approved.
+    if (said := run.get("reviews")) and run.get("status") == "done":
+        asked = "; ".join(f'"{words}"' for words in said if words != "approved")
+        out["already_decided"] = (
+            "The user reviewed the draft during this run"
+            + (f", asked for this: {asked}," if asked else "")
+            + (" and then approved it." if said[-1] == "approved" else ".")
+            + " So the review is over and what they said is confirmed. Show the result as it is. Do not say that it "
+            "waits for approval, do not ask for approval again, and do not question their words.")
     out["result"] = (run.get("result") or "")[:limit]
     if run.get("notes"):
         out["notes"] = run["notes"]

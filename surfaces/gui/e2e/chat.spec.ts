@@ -45,6 +45,24 @@ test("approval: tool request suspends the turn; Allow once resumes it", async ({
   await expect(page.getByText("The command ran; 1 file found.")).toBeVisible();
 });
 
+test("approval: a letter pressed on another page does not answer the card left in the chat", async ({ page }) => {
+  await page.goto("/");
+  await page.getByPlaceholder(/Ask Mimi/).fill("please run a tool");
+  await page.getByRole("button", { name: "Send" }).click();
+  const yes = page.getByRole("button", { name: "Yes", exact: true });
+  await expect(yes.last()).toBeVisible();
+
+  await page.getByTestId("nav-mail").click();
+  await expect(page.getByTestId("mail-row").first()).toBeVisible();
+  await page.keyboard.press("y");
+  await page.keyboard.press("n");
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(yes.last()).toBeVisible();
+  // In the chat, with the card on screen, the same key does answer it.
+  await page.keyboard.press("y");
+  await expect(page.getByText("The command ran; 1 file found.")).toBeVisible();
+});
+
 test("approval: Deny skips the tool and the agent says so", async ({ page }) => {
   await page.goto("/");
   const box = page.getByPlaceholder(/Ask Mimi/);

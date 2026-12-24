@@ -16,6 +16,7 @@ error can never tempt a retry into double-sending.
 
 from __future__ import annotations
 
+import codecs
 import email as email_lib
 import imaplib
 import mimetypes
@@ -25,7 +26,7 @@ import ssl
 import time
 from dataclasses import dataclass
 from email.errors import HeaderParseError
-from email.header import decode_header
+from email.header import Header, decode_header
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from pathlib import Path
@@ -51,14 +52,31 @@ class EmailServers:
     smtp_port: int = 587  # 587 → STARTTLS, 465 → implicit TLS
 
 
+# Each of these answered at this address with a valid certificate on 24 December 2026.
 _PRESETS: dict[str, EmailServers] = {
-    "gmail.com": EmailServers("imap.gmail.com", 993, "smtp.gmail.com", 587),
-    "googlemail.com": EmailServers("imap.gmail.com", 993, "smtp.gmail.com", 587),
-    "icloud.com": EmailServers("imap.mail.me.com", 993, "smtp.mail.me.com", 587),
-    "me.com": EmailServers("imap.mail.me.com", 993, "smtp.mail.me.com", 587),
-    "mac.com": EmailServers("imap.mail.me.com", 993, "smtp.mail.me.com", 587),
-    "fastmail.com": EmailServers("imap.fastmail.com", 993, "smtp.fastmail.com", 465),
+    domain: servers
+    for domains, servers in (
+        ("gmail.com googlemail.com", EmailServers("imap.gmail.com", 993, "smtp.gmail.com", 587)),
+        ("icloud.com me.com mac.com", EmailServers("imap.mail.me.com", 993, "smtp.mail.me.com", 587)),
+        ("fastmail.com fastmail.fm", EmailServers("imap.fastmail.com", 993, "smtp.fastmail.com", 465)),
+        (
+            "yahoo.com yahoo.fr yahoo.de yahoo.es yahoo.it yahoo.co.uk yahoo.com.br ymail.com",
+            EmailServers("imap.mail.yahoo.com", 993, "smtp.mail.yahoo.com", 465),
+        ),
+        ("aol.com", EmailServers("imap.aol.com", 993, "smtp.aol.com", 465)),
+        ("gmx.net gmx.de gmx.at gmx.ch", EmailServers("imap.gmx.net", 993, "mail.gmx.net", 587)),
+        ("gmx.com", EmailServers("imap.gmx.com", 993, "mail.gmx.com", 587)),
+        ("web.de", EmailServers("imap.web.de", 993, "smtp.web.de", 587)),
+        ("orange.fr wanadoo.fr", EmailServers("imap.orange.fr", 993, "smtp.orange.fr", 465)),
+        ("zoho.com", EmailServers("imap.zoho.com", 993, "smtp.zoho.com", 465)),
+        ("qq.com foxmail.com", EmailServers("imap.qq.com", 993, "smtp.qq.com", 465)),
+        ("163.com", EmailServers("imap.163.com", 993, "smtp.163.com", 465)),
+        ("126.com", EmailServers("imap.126.com", 993, "smtp.126.com", 465)),
+    )
+    for domain in domains.split()
 }
+# outlook.com, hotmail.fr, live.no: personal Microsoft mailboxes, whatever the country.
+_MICROSOFT = re.compile(r"(outlook|hotmail|live|msn)\.[a-z.]+")
 
 
 def resolve_servers(profile: dict[str, Any]) -> tuple[Optional[EmailServers], str]:
@@ -81,9 +99,14 @@ def resolve_servers(profile: dict[str, Any]) -> tuple[Optional[EmailServers], st
         preset.smtp_host if preset else ""
     )
     if not imap_host or not smtp_host:
+        if _MICROSOFT.fullmatch(domain):
+            return None, (
+                f"Microsoft does not let other apps open a mailbox at {domain} with a password, so it "
+                "cannot be connected here. For Microsoft 365 mail in a chat, use the Outlook connector."
+            )
         return None, (
-            f"no server preset for '{domain or address}' — fill in the IMAP and SMTP "
-            "host fields in the connector settings"
+            f"Mimi does not know the mail servers for {domain or address or 'this address'}. Fill in the "
+            "IMAP and SMTP hosts under Advanced settings. Your mail provider lists them in its help pages."
         )
     return (
         EmailServers(
@@ -110,14 +133,46 @@ def _auth_hint(servers: EmailServers) -> str:
     if _is_gmail(servers):
         return (
             " For Gmail, check that 2-Step Verification is on and that this is an app "
-            "password from myaccount.google.com/apppasswords — not your account password."
+            "password from myaccount.google.com/apppasswords, not your account password."
         )
-    return " Check the address and app password in the connector settings."
+    return (
+        " Check the address. Most providers want an app password here, which you create in "
+        "your account's security settings, not the password you sign in with."
+    )
+
+
+def connection_problem(exc: Exception, host: str, servers: EmailServers) -> str:
+    """Why a mail server did not let Mimi in, in words the mailbox's owner can act on."""
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return (
+            f"{host} could not prove that it is the right mail server, so your password was not "
+            "sent. Check the name of the server with your mail provider."
+        )
+    if isinstance(exc, UnicodeEncodeError):
+        return (
+            "The address or the app password holds a character that a mail server cannot read, such as "
+            "an accent or a long dash. Copy both again."
+        )
+    if isinstance(exc, smtplib.SMTPResponseException):
+        said, signing_in = exc.smtp_error, isinstance(exc, smtplib.SMTPAuthenticationError)
+    elif isinstance(exc, smtplib.SMTPNotSupportedError):
+        said, signing_in = str(exc), False
+    elif isinstance(exc, (OSError, imaplib.IMAP4.abort)):
+        return f"Could not reach {host}. Check your internet connection and the name of the server."
+    else:
+        said, signing_in = (exc.args[0] if exc.args else ""), True
+    said = said.decode(errors="replace") if isinstance(said, bytes) else str(said)
+    said = " ".join(said.split()).rstrip(".")
+    if not signing_in:
+        return f"{host} refused the connection. It said: {said}."
+    return f"{host} did not accept this address and password. It said: {said}.{_auth_hint(servers)}"
 
 
 # -- connections ----------------------------------------------------------------
 def _default_imap_factory(host: str, port: int) -> imaplib.IMAP4_SSL:
-    return imaplib.IMAP4_SSL(host, port, timeout=_TIMEOUT)
+    # Without a context of its own, imaplib accepts any certificate, and the password
+    # would go to whoever answers.
+    return imaplib.IMAP4_SSL(host, port, timeout=_TIMEOUT, ssl_context=ssl.create_default_context())
 
 
 def _default_smtp_factory(host: str, port: int) -> smtplib.SMTP:
@@ -130,38 +185,106 @@ def _default_smtp_factory(host: str, port: int) -> smtplib.SMTP:
     return smtp
 
 
+def _credentials(profile) -> tuple[str, str]:
+    # A web page shows an app password in groups that can be held apart by non-breaking spaces.
+    return profile["address"], profile["app_password"].replace("\xa0", " ")
+
+
 def _imap_login(profile, servers, factory) -> imaplib.IMAP4:
     imap = factory(servers.imap_host, servers.imap_port)
-    imap.login(profile["address"], profile["app_password"])
+    imap.login(*_credentials(profile))
+    if "ID" in imap.capabilities:
+        # 163.com and 126.com open no folder for a program that has not said what it is.
+        try:
+            imap.xatom("ID", '("name" "MimiWork")')
+        except imaplib.IMAP4.error:
+            pass  # only a courtesy anywhere else
     return imap
 
 
 def _smtp_login(profile, servers, factory) -> smtplib.SMTP:
     smtp = factory(servers.smtp_host, servers.smtp_port)
-    smtp.login(profile["address"], profile["app_password"])
+    smtp.login(*_credentials(profile))
     return smtp
 
 
 # -- MIME helpers ----------------------------------------------------------------
-def decode_mime_header(raw: Any) -> str:
-    if not raw:
-        return ""
+# What a label means in practice. Mail marked with one of these is written in the larger
+# set beside it, and every mail app reads it that way.
+_READ_AS = {
+    "gb2312": "gb18030", "gbk": "gb18030", "iso8859-1": "cp1252",
+    "euc_kr": "cp949", "shift_jis": "cp932",
+}
+_PAIRS = re.compile(rb"(?:[\xa1-\xfe]{2})+")
+_ONE_PAIR_IN_A_WORD = re.compile(rb"[A-Za-z][\xa1-\xfe]{2}(?![\xa1-\xfe])|(?<![\xa1-\xfe])[\xa1-\xfe]{2}[A-Za-z]")
+
+
+def decode_bytes(raw: bytes, label: Optional[str] = None) -> str:
+    """Mail text in the encoding it says it is in, or, when it does not say or is plainly
+    wrong, in the one it looks like: UTF-8, else Chinese (GB 18030), else Western."""
     try:
-        pieces = decode_header(str(raw))
+        name = codecs.lookup(label or "").name
+        if name not in ("ascii", "utf-8"):
+            return raw.decode(_READ_AS.get(name, name), errors="replace")
+    except (LookupError, ValueError):
+        pass  # no label, or one that names nothing
+    text = raw.decode("utf-8", errors="replace")
+    lost = text.count("\ufffd") - raw.count(b"\xef\xbf\xbd")
+    if lost * 10 <= sum(ch > "\x7f" for ch in text):
+        return text  # a character cut in half here and there is still UTF-8
+    # ponytail: a guess from the bytes alone, so unlabelled Cyrillic or Greek reads as
+    # Chinese. Ask the message's other parts for their label if that is ever reported.
+    pairs = _PAIRS.findall(raw)
+    chinese = 2 * sum(map(len, pairs)) >= sum(byte > 127 for byte in raw)
+    # Two accented letters side by side ("cr\xe9\xe9e") look like one Chinese character.
+    if chinese and all(len(pair) == 2 for pair in pairs) and _ONE_PAIR_IN_A_WORD.search(raw):
+        chinese = False
+    return raw.decode("gb18030" if chinese else "cp1252", errors="replace")
+
+
+def header_text(raw: Any) -> str:
+    """A header as it was written, with characters sent as plain 8-bit bytes read. Encoded
+    words stay encoded, so a list of addresses can still be taken apart safely."""
+    if isinstance(raw, Header):
+        return "".join(decode_bytes(piece) for piece, _ in decode_header(raw))
+    return str(raw or "")
+
+
+def decode_mime_header(raw: Any) -> str:
+    text = header_text(raw)
+    try:
+        pieces = decode_header(text)
     except HeaderParseError:
         # A header that says it is encoded and is not. It is shown as it came: one broken
         # subject must not stop a message being listed, read or answered.
-        return str(raw)
+        return text
     parts = []
     for part, charset in pieces:
-        if isinstance(part, bytes):
-            try:
-                parts.append(part.decode(charset or "utf-8", errors="replace"))
-            except LookupError:  # bogus charset label in the wild
-                parts.append(part.decode("utf-8", errors="replace"))
-        else:
+        if isinstance(part, str):
             parts.append(part)
+            continue
+        try:
+            # Plain text beside an encoded word comes back as bytes, escaped this way.
+            parts.append(decode_bytes(part, charset) if charset else part.decode("raw-unicode-escape"))
+        except UnicodeDecodeError:
+            parts.append(decode_bytes(part))
     return "".join(parts)
+
+
+def attachment_name(part: email_lib.message.Message) -> str:
+    """The file name an attachment was sent with, "" when it has none."""
+    name = part.get_param("filename", header="content-disposition") or part.get_param("name") or ""
+    if isinstance(name, tuple):
+        name = decode_bytes(name[2].encode("raw-unicode-escape"), name[0])
+    elif "\ufffd" in name:
+        # Sent as plain 8-bit bytes, which the library drops. They are still in the header.
+        plain = email_lib.message.Message()
+        for header, value in part.raw_items():
+            if header.lower() in ("content-disposition", "content-type"):
+                plain[header] = decode_bytes(value.encode("utf-8", "surrogateescape"))
+        name = plain.get_filename() or name
+    # A long name is folded over two header lines; the line break is not part of it.
+    return " ".join(decode_mime_header(name).split())
 
 
 def _strip_html(html: str) -> str:
@@ -183,14 +306,7 @@ def _strip_html(html: str) -> str:
 
 
 def _decode_payload(part: email_lib.message.Message) -> str:
-    payload = part.get_payload(decode=True)
-    if not payload:
-        return ""
-    charset = part.get_content_charset() or "utf-8"
-    try:
-        return payload.decode(charset, errors="replace")
-    except LookupError:
-        return payload.decode("utf-8", errors="replace")
+    return decode_bytes(part.get_payload(decode=True) or b"", part.get_content_charset())
 
 
 def extract_text_body(msg: email_lib.message.Message) -> str:
@@ -219,14 +335,13 @@ def list_attachment_parts(
         return out
     for part in msg.walk():
         disposition = str(part.get("Content-Disposition", ""))
-        filename = part.get_filename()
+        filename = attachment_name(part)
         if "attachment" not in disposition and not (
             filename and "inline" in disposition
         ):
             continue
         if filename:
-            # A long name is folded over two header lines; the line break is not part of it.
-            out.append((" ".join(decode_mime_header(filename).split()), part))
+            out.append((filename, part))
     return out
 
 
@@ -467,7 +582,7 @@ def open_imap(profile, servers, imap_factory):
     try:
         return _imap_login(profile, servers, imap_factory), None
     except Exception as exc:
-        return None, {"error": f"IMAP login failed: {exc}.{_auth_hint(servers)}"}
+        return None, {"error": connection_problem(exc, servers.imap_host, servers)}
 
 
 def _logout(imap) -> None:
@@ -1123,32 +1238,23 @@ def validate_email_account(creds: dict[str, Any]) -> tuple[bool, str, str]:
     servers, err = resolve_servers(creds)
     if servers is None:
         return False, "", err
-    address = str(creds.get("address") or "")
-    inbox_count = ""
+    address = str(creds.get("address") or "").strip()
+    login = {"address": address, "app_password": str(creds.get("app_password") or "")}
     try:
-        imap = _default_imap_factory(servers.imap_host, servers.imap_port)
+        imap = _imap_login(login, servers, _default_imap_factory)
         try:
-            imap.login(address, creds.get("app_password", ""))
-            status, data = imap.select('"INBOX"', readonly=True)
-            if status == "OK" and data and data[0]:
-                inbox_count = data[0].decode(errors="replace")
+            if imap.select('"INBOX"', readonly=True)[0] != "OK":
+                return False, "", f"{servers.imap_host} let Mimi in, and then would not open the inbox."
         finally:
-            try:
-                imap.logout()
-            except Exception:
-                pass
+            _logout(imap)
     except Exception as exc:
-        return False, "", f"IMAP check failed: {exc}.{_auth_hint(servers)}"
+        return False, "", connection_problem(exc, servers.imap_host, servers)
     try:
-        smtp = _default_smtp_factory(servers.smtp_host, servers.smtp_port)
-        try:
-            smtp.login(address, creds.get("app_password", ""))
-        finally:
-            try:
-                smtp.quit()
-            except Exception:
-                pass
+        smtp = _smtp_login(login, servers, _default_smtp_factory)
     except Exception as exc:
-        return False, "", f"SMTP check failed: {exc}.{_auth_hint(servers)}"
-    identity = address + (f" · INBOX: {inbox_count} messages" if inbox_count else "")
-    return True, identity, ""
+        return False, "", connection_problem(exc, servers.smtp_host, servers)
+    try:
+        smtp.quit()
+    except Exception:
+        pass
+    return True, address, ""
