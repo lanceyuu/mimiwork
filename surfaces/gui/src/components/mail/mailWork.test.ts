@@ -173,6 +173,28 @@ describe("useMailDraft", () => {
     expect(result.current.draft!.id).toBe("d2");
   });
 
+  it("starts a message to an address in the email, apart from the reply here, or says why it could not", async () => {
+    const { result } = renderHook(() => useMailDraft("", async () => true, vi.fn(), vi.fn()));
+    const asked = { to: "eve@example.com", cc: "", subject: "Leave", body: "" };
+    const saving = held();
+    api.updateMailDraft.mockImplementation(saving.call);
+    let made: unknown;
+    await act(async () => { void result.current.writeTo(asked).then((draft) => { made = draft; }); });
+    expect(api.createMailDraft.mock.calls).toEqual([[undefined]]);
+    expect(saving.call.mock.calls).toEqual([["d1", asked]]);
+    // Busy until it is saved, or a second press would start a second message.
+    expect(result.current.busy).toBe("starting");
+    await act(async () => saving.answer(0, OK));
+    expect(result.current.busy).toBe("");
+    expect(made).toEqual(DRAFT);
+    expect(result.current.draft).toBeNull();
+
+    api.updateMailDraft.mockResolvedValue({ ok: false, error: "The subject is too long." });
+    await act(async () => { made = await result.current.writeTo(asked); });
+    expect(made).toBeNull();
+    expect(result.current.error).toBe("The subject is too long.");
+  });
+
   it("does not leave an empty reply behind when Mimi could not write it", async () => {
     api.writeMailReply.mockResolvedValue({ ok: false, error: "Mimi could not write the reply. No model is set up." });
     const onSent = vi.fn();

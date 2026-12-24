@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMailbox } from "./mailbox";
 import {
   type MailComment,
+  type MailDraft,
+  type MailDraftFields,
   type MailEnvelope,
   type MailMessage,
   type MailThread,
@@ -23,7 +25,8 @@ import { OFFLINE, useMailComments, useMailDraft, type OnSent } from "./mailWork"
 export type Opened =
   | { kind: "thread"; key: string; row?: string }
   | { kind: "message"; folder: string; uid: number }
-  | { kind: "draft"; id: string };
+  /** `asked`: the user just started it from an email, so the cursor goes into it. */
+  | { kind: "draft"; id: string; asked?: boolean };
 
 const messageId = (m: { folder: string; uid: number }) => `${m.folder}/${m.uid}`;
 
@@ -39,6 +42,7 @@ function MessageCard({
   onSelect,
   onComment,
   onForward,
+  onWrite,
   chosen,
   onLoaded,
 }: {
@@ -59,6 +63,8 @@ function MessageCard({
   onComment?: (messageId: string, quote: string) => void;
   /** Given for an earlier message of a conversation: the newest is forwarded from above. */
   onForward?: () => void;
+  /** Start the message a link in this one asks for; absent while none can be started. */
+  onWrite?: (asked: MailDraftFields) => void;
   /** The Message-ID of the message holding the selection to comment on, or null. */
   chosen: string | null;
   onLoaded?: (message: MailMessage) => void;
@@ -148,6 +154,7 @@ function MessageCard({
           quotes={quotes}
           onSelect={select}
           onComment={onComment && ((quote) => onComment(id, quote))}
+          onWrite={onWrite}
           chosen={chosen === id}
         />
       )}
@@ -167,7 +174,7 @@ export function MailReader({
   onUnread,
   onChanged,
   onDrafts,
-  onForward,
+  onStarted,
   onSent,
   onSendFailed,
 }: {
@@ -183,8 +190,9 @@ export function MailReader({
   onChanged: () => void;
   /** A draft was started or discarded, so the Drafts tab is out of date. */
   onDrafts: () => void;
-  /** A message that passes this one on was started: open it. */
-  onForward: (draft: string) => void;
+  /** A message of its own was started from here, a forward or one to an address in the
+   *  email: open it. */
+  onStarted: (draft: string) => void;
   /** The reply went. `note` is "" unless there is something to add ("no copy in Sent"). */
   onSent: OnSent;
   /** A send failed after this reader was left; here is why. */
@@ -264,12 +272,13 @@ export function MailReader({
     setAsked(true);
     void work.start(answer, all).then((made) => made && onDrafts());
   };
-  const forward = (message: { folder: string; uid: number }) =>
-    void work.forward(message).then((made) => {
-      if (!made) return;
-      onDrafts();
-      onForward(made.id);
-    });
+  const started = (made: MailDraft | null) => {
+    if (!made) return;
+    onDrafts();
+    onStarted(made.id);
+  };
+  const forward = (message: { folder: string; uid: number }) => void work.forward(message).then(started);
+  const writeTo = work.busy === "" ? (asked: MailDraftFields) => void work.writeTo(asked).then(started) : undefined;
   const inInbox = !!thread?.in_inbox;
   useMailKeys({
     r: canReply && (() => start(false)),
@@ -328,6 +337,7 @@ export function MailReader({
                 onSelect={select}
                 onComment={canComment ? comment : undefined}
                 onForward={m === newest ? undefined : () => forward(m)}
+                onWrite={writeTo}
                 chosen={picked?.messageId ?? null}
               />
             ))
@@ -342,6 +352,7 @@ export function MailReader({
               comments={notes.comments}
               onSelect={select}
               onComment={canComment ? comment : undefined}
+              onWrite={writeTo}
               chosen={picked?.messageId ?? null}
               onLoaded={setAlone}
             />

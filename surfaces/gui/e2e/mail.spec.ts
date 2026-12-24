@@ -165,6 +165,47 @@ test("a wide email is drawn to fit, in the whole pane, and a link far down says 
   await page.screenshot({ path: testInfo.outputPath("mail-wide-end.png") });
 });
 
+test("a link's card stays while it is in use: to copy the address, from the keyboard, for a slow press", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.open = (url) => (document.title = `went to ${url}`) && null;
+  });
+  await openMail(page);
+  await page.getByTestId("mail-row").first().click();
+  await expect(page.getByTestId("mail-frame")).toBeVisible();
+  const card = page.getByTestId("mail-link-card");
+  const open = page.getByTestId("mail-link-open");
+  // Each of these takes the focus out of the email. Then the app looks at the email again.
+  const aWhile = () => page.waitForTimeout(600);
+
+  await clickInFrame(page, "#agenda");
+  await page.getByTestId("mail-link-address").click({ clickCount: 3 });
+  await aWhile();
+  expect(await page.evaluate(() => String(getSelection()).trim())).toBe("https://example.com/agenda");
+  await open.focus();
+  await aWhile();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveTitle("went to https://example.com/agenda");
+  await expect(card).toHaveCount(0);
+
+  await page.evaluate(() => (document.title = "back in the email"));
+  await clickInFrame(page, "#agenda");
+  await open.hover();
+  await page.mouse.down();
+  await aWhile();
+  await page.mouse.up();
+  await expect(page).toHaveTitle("went to https://example.com/agenda");
+  await expect(card).toHaveCount(0);
+  // It was a look at the link, not a wish to comment on it.
+  await aWhile();
+  await expect(page.getByTestId("mail-comment-here")).toHaveCount(0);
+
+  // A click anywhere else puts the card away too.
+  await clickInFrame(page, "#agenda");
+  await page.getByTestId("mail-link-address").click();
+  await page.getByTestId("mail-subject").click();
+  await expect(card).toHaveCount(0);
+});
+
 test("a clicked link is not followed: the app shows where it goes and offers to open it", async ({ page }, testInfo) => {
   await openMail(page);
   await page.getByTestId("mail-row").first().click();

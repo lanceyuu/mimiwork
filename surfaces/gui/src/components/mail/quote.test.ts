@@ -144,6 +144,18 @@ describe("where the reader clicked", () => {
     expect(selectionSpot(doc)).toEqual({ x: 90, top: 22, bottom: 40, caret: true });
   });
 
+  it("is nowhere after a click on a link, which is a look at where it goes, but words selected in one count", () => {
+    const doc = shown("<p>Ask <a data-mail-href='mailto:ana@example.com'><b id='a'>Ana Lopez</b></a> first.</p>");
+    const selection = caretIn(doc, "a");
+    const lines = [{ right: 90, top: 2, bottom: 20, height: 18 }];
+    const layOut = () => { selection.getRangeAt(0).getClientRects = () => lines as unknown as DOMRectList; };
+    layOut();
+    expect(selectionSpot(doc)).toBeNull();
+    selection.selectAllChildren(doc.getElementById("a")!);
+    layOut();
+    expect(selectionSpot(doc)).toEqual({ x: 90, top: 2, bottom: 20, caret: false });
+  });
+
   it("takes the whole paragraph after a plain click, and only the selection when there is one", () => {
     const doc = shown("<p id='a'>Shall we meet on Friday?</p><p id='b'>The plan is attached.</p>");
     const selection = caretIn(doc, "b");

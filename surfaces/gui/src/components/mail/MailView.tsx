@@ -573,6 +573,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
             <MailDraftPane
               key={openedId(opened)}
               id={opened.id}
+              asked={opened.asked}
               onSent={sent}
               onSendFailed={sendFailed}
               onClosed={() => {
@@ -596,7 +597,7 @@ function Mailbox({ onOpenConnectors, onAsk, onSwitch }: MailViewProps & { onSwit
               onUnread={(key) => void change(key, () => markMailThread(key, false))}
               onChanged={reload}
               onDrafts={loadDrafts}
-              onForward={(id) => setOpened({ kind: "draft", id })}
+              onStarted={(id) => setOpened({ kind: "draft", id, asked: true })}
               onSent={sent}
               onSendFailed={sendFailed}
             />

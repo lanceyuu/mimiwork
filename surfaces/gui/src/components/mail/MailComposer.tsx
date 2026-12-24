@@ -146,6 +146,7 @@ export function MailComposer({
           className="tmpl-input"
           data-testid="mail-draft-subject"
           disabled={locked}
+          autoFocus={focus && !!draft.to && !draft.subject}
           value={draft.subject}
           onChange={(event) => onEdit({ subject: event.target.value })}
         />
@@ -167,7 +168,7 @@ export function MailComposer({
         rows={10}
         disabled={locked}
         aria-label={t("Message")}
-        autoFocus={focus && !!draft.to}
+        autoFocus={focus && !!draft.to && !!draft.subject}
         value={draft.body}
         onChange={(event) => onEdit({ body: event.target.value })}
         onPaste={(event) => {
@@ -328,11 +329,15 @@ const nothingToSave = async () => true;
  *  conversation is no longer in the inbox. */
 export function MailDraftPane({
   id,
+  asked = false,
   onSent,
   onSendFailed,
   onClosed,
 }: {
   id: string;
+  /** The user just started it, so the cursor goes into it. One opened from the list waits,
+   *  unless nobody is named in it yet. */
+  asked?: boolean;
   onSent: OnSent;
   onSendFailed: (reason: string) => void;
   /** The draft was discarded. */
@@ -361,7 +366,7 @@ export function MailDraftPane({
           attaching={work.attaching}
           onAttach={(files) => void work.attach(files)}
           onDetach={(file) => void work.detach(file)}
-          focus={!work.draft.to}
+          focus={asked || !work.draft.to}
           onSend={() => void work.send()}
           onDiscard={() => void work.discard().then((gone) => gone && onClosed())}
           // The comments made on the conversation are still kept, so the reply can be rewritten.

@@ -306,6 +306,21 @@ export function useMailDraft(
   /** Start a message that passes this one on. It is a draft of its own, not the one here. */
   const forward = ({ folder, uid }: { folder: string; uid: number }) => create({ folder, uid, forward: true });
 
+  /** Start a message to an address in the email, with what its link asks for. It too is a
+   *  draft of its own. */
+  const writeTo = async (asked: MailDraftFields): Promise<MailDraft | null> => {
+    const made = await create(undefined);
+    if (!made) return null;
+    setBusy("starting");
+    const saved = await updateMailDraft(made.id, asked).catch(offline);
+    if (!saved.ok) {
+      fail(saved.error);
+      return null;
+    }
+    setBusy("");
+    return made;
+  };
+
   const dismissQuestion = async () => {
     if (!draft || !pending || busy) return;
     setBusy("starting");
@@ -443,6 +458,7 @@ export function useMailDraft(
     edit,
     start,
     forward,
+    writeTo,
     write,
     restore,
     send,

@@ -85,10 +85,27 @@ test("a link looks like a link, and so does an address written out in the text",
     expect(look, selector).toMatchObject({ line: "underline", cursor: "pointer" });
     expect(look!.color).not.toBe(look!.around);
   }
-  // An email address is not for the browser.
+});
+
+test("an email address in an email starts a new message to it here, not in another app", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    window.open = (url) => (document.title = `left for ${url}`) && null;
+  });
+  const asked = await openHostile(page);
   await clickInFrame(page, "#written [data-mail-href^=mailto]");
-  await expect(page.getByTestId("mail-link-address")).toHaveText("mailto:win@tracker.invalid");
-  await expect(page.getByTestId("mail-link-open")).toHaveText("Open in default app");
+  // Where it goes is seen first, as with every link.
+  await expect(page.getByTestId("mail-link-address")).toHaveText("win@tracker.invalid");
+  await page.screenshot({ path: testInfo.outputPath("mail-address-card.png") });
+  await page.getByTestId("mail-link-card").getByRole("button", { name: "New message" }).click();
+
+  await expect(page.getByTestId("mail-draft-to")).toHaveValue("win@tracker.invalid");
+  await expect(page.getByTestId("mail-draft-subject")).toBeFocused();
+  await page.screenshot({ path: testInfo.outputPath("mail-address-message.png") });
+  // The email is one click away in the list, and the message is kept under Drafts.
+  await expect(page.getByTestId("mail-tab-all")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("mail-tab-drafts")).toContainText("1");
+  await expect(page).not.toHaveTitle(/left for/);
+  expect(asked).toEqual([]);
 });
 
 test("clicking a link in an email requests nothing and shows the address instead", async ({ page }) => {

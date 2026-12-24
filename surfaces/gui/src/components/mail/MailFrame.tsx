@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { MailDraftFields } from "../../api";
 import { useT } from "../../i18n";
 import { openExternal } from "../../tauri";
 import { Icon } from "../Icon";
@@ -26,14 +27,30 @@ const BUTTON_WIDTH = 120;
 const REMOTE_IMAGE = /<img[^>]+src\s*=\s*["']?https?:|url\(\s*["']?https?:/i;
 const HIDDEN_MARKS = /[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
-/** How a link's address is shown, and whether the app will hand it to the browser. An
- *  address is shown as the browser itself reads it, so characters that reorder text or
- *  look like other letters cannot make it pass for another site. Only web and mail
- *  addresses can be opened; anything else is shown, with no button. */
-export function linkTarget(address: string): { shown: string; openable: boolean } {
+/** The message a link to an email address asks for: who it goes to, and the subject and
+ *  text that some bring (an unsubscribe link works by them). Only what the editor shows is
+ *  taken, so a link cannot add a hidden copy or a file. */
+function messageFor(url: URL): MailDraftFields {
+  const to = `to=${url.pathname.replace(/&/g, "%26")}`;
+  // Read like a web form, except that here a plus sign stands for itself.
+  const given = [...new URLSearchParams(`${to}&${url.search.slice(1)}`.replace(/\+/g, "%2B"))];
+  const all = (field: string, between: string) =>
+    given
+      .filter(([name, value]) => name.toLowerCase() === field && value)
+      .map(([, value]) => value.split(/\r\n?|\n/).map((line) => line.replace(HIDDEN_MARKS, "")).join("\n"))
+      .join(between);
+  return { to: all("to", ", "), cc: all("cc", ", "), subject: all("subject", " "), body: all("body", "\n") };
+}
+
+/** How a link's address is shown, and what the app offers for it: a web address can be
+ *  handed to the browser, an email address starts the message in `write`, anything else is
+ *  only shown. An address is shown as the browser itself reads it, so characters that
+ *  reorder text or look like other letters cannot make it pass for another one. */
+export function linkTarget(address: string): { shown: string; openable: boolean; write?: MailDraftFields } {
   try {
     const url = new URL(address);
-    if (["http:", "https:", "mailto:"].includes(url.protocol)) return { shown: url.href, openable: true };
+    if (url.protocol === "mailto:") return { shown: url.pathname || url.href, openable: false, write: messageFor(url) };
+    if (["http:", "https:"].includes(url.protocol)) return { shown: url.href, openable: true };
   } catch {
     // Not a full address (a bare "#top", say): shown as written, never opened.
   }
@@ -47,6 +64,7 @@ export function MailFrame({
   quotes = [],
   onSelect,
   onComment,
+  onWrite,
   chosen = false,
 }: {
   html: string;
@@ -61,6 +79,8 @@ export function MailFrame({
   /** Given, a Comment button follows the reader's click or selection in the email, and
    *  this is told the passage when it is pressed. */
   onComment?: (quote: string) => void;
+  /** Given while a new message can be started: start the one a link in the email asks for. */
+  onWrite?: (asked: MailDraftFields) => void;
   /** This email holds the selection the reader will comment on. When another email takes
    *  it over, this one lets go of its own. */
   chosen?: boolean;
@@ -87,6 +107,7 @@ export function MailFrame({
   // The email, and the width of the pane, that the size on screen was worked out for.
   const sized = useRef<{ safe: string | null; room: number }>({ safe: null, room: 0 });
   const [link, setLink] = useState("");
+  const card = useRef<HTMLDivElement>(null);
   // Where the Comment button goes: just under where the reader clicked or stopped selecting.
   const [spot, setSpot] = useState<{ left: number; top: number } | null>(null);
   const ready = safe !== null && checked === safe;
@@ -126,7 +147,10 @@ export function MailFrame({
       el.style.height = `${wanted}px`;
       setHeight(wanted);
     }
-    setLink(focusedAddress(doc));
+    // Using the card takes the focus out of the email, which would close the card under a
+    // press that has not ended yet. So it stays for as long as the focus is in it.
+    const address = focusedAddress(doc);
+    if (address || !card.current?.contains(document.activeElement)) setLink(address);
   }, [safe, scale, wide]);
   // `scale` and `wide` are what this answers to; `look` changes with them.
   useLayoutEffect(look, [look]);
@@ -245,27 +269,38 @@ export function MailFrame({
   }
 
   const target = ready && link ? linkTarget(link) : null;
+  const closeCard = () => {
+    // Letting go of the link is what closes the card, so clicking the same link again
+    // shows it again.
+    const doc = frame.current?.contentDocument;
+    if (doc) releaseFocus(doc);
+    setLink("");
+  };
   return (
     <div className={"mail-frame-wrap" + (wide ? " wide" : "")}>
       {target && (
-        <div className="mail-link-card" role="status" data-testid="mail-link-card">
+        // Focusable, because WebKit gives a pressed button no focus: the card takes it then.
+        <div ref={card} tabIndex={-1} className="mail-link-card" role="status" data-testid="mail-link-card">
           <span className="mail-link-label">{t("This link goes to")}</span>
           <span className="mail-link-address" data-testid="mail-link-address">{target.shown}</span>
-          {target.openable && (
-            <button className="btn sm" data-testid="mail-link-open" onClick={() => openExternal(target.shown)}>
-              {t(target.shown.startsWith("mailto:") ? "Open in default app" : "Open in browser")}
+          {target.write && (
+            <button className="btn sm" data-testid="mail-link-write" disabled={!onWrite} onClick={() => onWrite?.(target.write!)}>
+              {t("New message")}
             </button>
           )}
-          <button
-            className="btn sm"
-            onClick={() => {
-              // Letting go of the link is what closes the card, so clicking the same link
-              // again shows it again.
-              const doc = frame.current?.contentDocument;
-              if (doc) releaseFocus(doc);
-              setLink("");
-            }}
-          >
+          {target.openable && (
+            <button
+              className="btn sm"
+              data-testid="mail-link-open"
+              onClick={() => {
+                openExternal(target.shown);
+                closeCard();
+              }}
+            >
+              {t("Open in browser")}
+            </button>
+          )}
+          <button className="btn sm" onClick={closeCard}>
             {t("Close")}
           </button>
         </div>

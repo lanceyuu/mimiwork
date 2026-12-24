@@ -13,6 +13,7 @@ const MARK_STYLE = "background: #fde68a; color: #1f2937;";
 const UNSEEN = new Set(["style", "script", "title", "textarea", "noframes", "noembed", "desc"]);
 const SVG = "http://www.w3.org/2000/svg";
 
+const kindOf = own<number>(Node.prototype, "nodeType");
 const tagOf = own<string>(Element.prototype, "localName");
 const spaceOf = own<string | null>(Element.prototype, "namespaceURI");
 // Not in every webview (it arrived in Safari 17.4). Where it is missing, hidden text is
@@ -54,11 +55,14 @@ export function selectedText(doc: Document): string {
 
 /** Where the reader is in a shown email: the end of what they selected, or the caret a
  *  plain click left behind. In the frame's own coordinates. Null when there is neither, or
- *  the click fell where there is no text. */
+ *  the click fell where there is no text, or on a link: that is a look at where it goes. */
 export function selectionSpot(doc: Document): { x: number; top: number; bottom: number; caret: boolean } | null {
   const selection = Document.prototype.getSelection.call(doc);
   if (!selection || selection.rangeCount === 0) return null;
   const range = selection.getRangeAt(0);
+  const at = range.startContainer;
+  const el = kindOf(at) === Node.ELEMENT_NODE ? (at as Element) : parentOf(at);
+  if (selection.isCollapsed && el && Element.prototype.closest.call(el, "[data-mail-href]")) return null;
   // The last line's box, so a button placed here sits where the selection ends.
   const boxes = range.getClientRects?.();
   const box = boxes?.length ? boxes[boxes.length - 1] : range.getBoundingClientRect?.();

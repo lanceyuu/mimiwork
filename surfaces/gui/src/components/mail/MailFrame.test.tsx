@@ -51,7 +51,25 @@ describe("MailFrame", () => {
 describe("linkTarget", () => {
   it("shows a web address the way the browser reads it, and lets it be opened", () => {
     expect(linkTarget("HTTPS://Example.com/a b")).toEqual({ shown: "https://example.com/a%20b", openable: true });
-    expect(linkTarget("mailto:ana@example.com").openable).toBe(true);
+  });
+
+  it("turns an email address into the message its link asks for, and nothing the editor would not show", () => {
+    const nothing = { to: "", cc: "", subject: "", body: "" };
+    for (const [address, shown, asked] of [
+      ["mailto:ana@example.com", "ana@example.com", { to: "ana@example.com" }],
+      // An unsubscribe link works by the words it brings. A plus sign in one is a plus sign.
+      ["mailto:leave+7@list.example?Subject=Leave%20it&body=Code%201+1%0D%0AThanks", "leave+7@list.example",
+        { to: "leave+7@list.example", subject: "Leave it", body: "Code 1+1\nThanks" }],
+      ["mailto:ana@example.com,ben@example.com?to=eve@example.com&cc=team@example.com", "ana@example.com,ben@example.com",
+        { to: "ana@example.com,ben@example.com, eve@example.com", cc: "team@example.com" }],
+      ["mailto:?subject=For%20a%20friend", "mailto:?subject=For%20a%20friend", { subject: "For a friend" }],
+      ["mailto:ana@example.com?bcc=spy@evil.example&attach=/etc/passwd", "ana@example.com", { to: "ana@example.com" }],
+      // Marks that turn text around are seen on the card and never reach the editor.
+      ["mailto:\u202emoc.elpmaxe@evil.example", "%E2%80%AEmoc.elpmaxe@evil.example", { to: "moc.elpmaxe@evil.example" }],
+      ["mailto:100%&more@example.com", "100%&more@example.com", { to: "100%&more@example.com" }],
+    ] as const) {
+      expect(linkTarget(address), address).toEqual({ shown, openable: false, write: { ...nothing, ...asked } });
+    }
   });
 
   it("shows a look-alike host for what it is", () => {

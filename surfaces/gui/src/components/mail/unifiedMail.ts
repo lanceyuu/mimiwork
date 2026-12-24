@@ -21,7 +21,8 @@ export type UnifiedRow = MailRow & Selection;
 // IMAP UIDs, thread keys and even draft IDs can coincide across mailboxes.
 // Never pass a combined ID to an account API, or resolve it through the default.
 export function selection(account: string, opened: Opened): Selection {
-  return { account, opened, id: JSON.stringify([account, opened]) };
+  // `asked` says how a draft was opened, not which one it is: its row in the list has none.
+  return { account, opened, id: JSON.stringify([account, { ...opened, asked: undefined }]) };
 }
 
 export async function collectMail(previous: MailboxSummary[], refresh = false) {

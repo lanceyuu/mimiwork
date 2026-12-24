@@ -334,12 +334,12 @@ export function UnifiedMailbox({ onSwitch, onOpenConnectors, onAsk }: MailViewPr
             <MailboxContext.Provider key={selected.id} value={box}>
               <div className="mail-selected-account" data-testid="mail-open-account" data-no-translate>{box.account}</div>
               {opened.kind === "draft"
-                ? <MailDraftPane id={opened.id} onSent={sent} onSendFailed={sendFailed} onClosed={closeReader} />
+                ? <MailDraftPane id={opened.id} asked={opened.asked} onSent={sent} onSendFailed={sendFailed} onClosed={closeReader} />
                 : <MailReader opened={opened} canArchive={box.status.can_archive} canBin={box.status.can_bin}
                     onArchive={(key) => void change(() => box.client.archiveMailThread(key), "Archived.")}
                     onBin={(key) => void change(() => box.client.binMailThread(key), "Moved to the bin.")}
                     onUnread={(key) => void change(() => box.client.markMailThread(key, false))}
-                    onForward={(id) => setSelected(selection(box.account, { kind: "draft", id }))}
+                    onStarted={(id) => setSelected(selection(box.account, { kind: "draft", id, asked: true }))}
                     onChanged={reload} onDrafts={reload} onSent={sent} onSendFailed={sendFailed} />}
             </MailboxContext.Provider>
           ) : !choose && !panel && !notice && <div className="mail-placeholder">{t("Select a conversation to read it.")}</div>}
