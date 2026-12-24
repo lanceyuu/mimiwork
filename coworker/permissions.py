@@ -248,7 +248,6 @@ def destructive_reason(command: str, cwd: Optional[str] = None) -> Optional[str]
         return _CONTROL_REASON.format("this command changes project or agent settings, which")
     return f"this command {why} — it always asks, in every mode" if why else None
 
-from .secrets import state_dir
 from .risk import (  # re-exported for back-compat (manager.py imports WRITE_TOOLS);
     #                       redundant aliases mark them as intentional re-exports)
     SHELL_TOOL as SHELL_TOOL,
@@ -271,6 +270,7 @@ from .risk import (
 from .risk import (
     is_consequential as is_consequential,
 )
+from .secrets import state_dir
 
 
 class Mode(str, Enum):

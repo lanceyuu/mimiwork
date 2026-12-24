@@ -34,6 +34,19 @@ test("routine write → compact row: humanized title, inline preview, Allow reso
   await expect(page.getByText(/Done via write_file/)).toBeVisible();
 });
 
+test("a step that always asks takes no standing yes, from the button or the key", async ({ page }) => {
+  await page.goto("/");
+  await page.getByPlaceholder(/Ask Mimi/).fill("please change the project settings");
+  await page.getByRole("button", { name: "Send" }).click();
+
+  const row = page.getByTestId("approval-row");
+  await expect(row).toContainText("it always asks, in every mode");
+  await expect(row.getByRole("button", { name: "Yes, always", exact: true })).toHaveCount(0);
+  await page.keyboard.press("a"); // would allow every later file write as well
+  await page.keyboard.press("y");
+  await expect(page.getByText("Done via write_file [decision=once]")).toBeVisible();
+});
+
 test("run_shell → full card: description title, command preview, stays-on-this-Mac note", async ({
   page,
 }) => {

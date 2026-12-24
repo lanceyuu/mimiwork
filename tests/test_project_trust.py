@@ -6,7 +6,6 @@ import json
 from types import SimpleNamespace
 
 import pytest
-
 from helpers import ScriptedProvider
 
 from coworker.engine import ApprovalOutcome, TurnEngine

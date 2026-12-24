@@ -16,7 +16,6 @@ from typing import Optional
 
 from .secrets import state_dir
 
-
 # What a project may ask for: command allowances and programs to start.
 CONFIG_FILES = ("config.toml", "mcp.json")
 

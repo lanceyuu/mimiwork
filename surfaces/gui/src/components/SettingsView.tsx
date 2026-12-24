@@ -737,6 +737,7 @@ function AlertsCard() {
 }
 
 function TrustedWorkspacesCard() {
+  const tr = useT();
   const [workspaces, setWorkspaces] = useState<WorkspaceCommandTrust[] | null>(null);
 
   const refresh = () =>
@@ -771,9 +772,12 @@ function TrustedWorkspacesCard() {
               <div className="min-w-0 flex-1">
                 <div className="text-[12.5px] text-ink break-all">{workspace.workspace}</div>
                 <div className="text-[11.5px] text-muted mt-0.5">
-                  {`${workspace.requested_commands.length} commands, ${workspace.requested_programs.length} programs`}
-                  {!workspace.trusted ? " · Changed since you agreed, so it will ask again" : ""}
-                  {!workspace.exists ? " · Folder unavailable" : ""}
+                  {[
+                    `${tr("Commands")}: ${workspace.requested_commands.length}`,
+                    `${tr("Programs")}: ${workspace.requested_programs.length}`,
+                    !workspace.trusted && tr("Changed since you agreed, so it will ask again"),
+                    !workspace.exists && tr("Folder unavailable"),
+                  ].filter(Boolean).join(" · ")}
                 </div>
               </div>
               <button

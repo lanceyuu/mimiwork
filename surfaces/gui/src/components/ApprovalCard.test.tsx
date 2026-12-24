@@ -252,6 +252,8 @@ describe("The question names the action, and hides nothing it is about", () => {
   it("says so when a step leaves this computer", () => {
     expect(card("qualitati_proofread", { path: "paper.docx" })).toContain("the file goes to QualiTaTi");
     expect(card("mcp__canva__create_design", { title: "Poster" }, "mcp")).toMatch(/acts on a connected service.*Title: Poster/);
+    expect(card("web_fetch", { url: "https://new.example.net/page" }))
+      .toMatch(/Open a web page.*sends this address to the site.*https:\/\/new\.example\.net\/page.*Yes, always/);
     cleanup();
     render(<InboxItemCard onResolve={vi.fn()} item={{ id: "i", session_id: "s", kind: "approval", title: "Send an email?", state: "pending",
       data: { tool: "email_send", category: "connector", arguments: { to: "ana@example.com", subject: "Hello", body: "Thursday works." } } } as any} />);

@@ -141,7 +141,7 @@ export function scopeNote(
     const names: Record<string, string> = { slack: "Slack", telegram: "Telegram" };
     return { text: `leaves this computer → ${names[platform] || platform || "a connected chat"}`, external: true };
   }
-  if (name === "web_fetch") return { text: "sends this address to the site", external: true };
+  if (name === "web_fetch") return { text: tr("sends this address to the site"), external: true };
   if (name === "start_agent") return { text: "runs on its own · your own account", external: true };
   if (name === "run_agent_system") return { text: tr("uses your credits"), external: false };
   // The picture is saved here, but the words describing it are what QualiTaTi draws from.

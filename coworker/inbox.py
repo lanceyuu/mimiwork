@@ -489,6 +489,7 @@ _ASKS = {
     "delete_scheduled_task": "Delete an automation", "save_script_key": "Keep a key for your scripts",
     "qualitati_proofread": "Proofread on QualiTaTi", "qualitati_annotate": "Annotate on QualiTaTi",
     "start_agent": "Start a coding agent", "run_agent_system": "Run your agents",
+    "web_fetch": "Open a web page", "browser_read_url": "Read a web page",
 }
 
 

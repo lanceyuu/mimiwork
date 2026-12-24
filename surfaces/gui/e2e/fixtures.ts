@@ -847,6 +847,17 @@ export async function mockApi(page: import("@playwright/test").Page) {
           send("permission_required", { name: "write_file", arguments: args, reason: "" });
           return; // suspended on the approval
         }
+        // A file that decides what runs later: the engine asks for it every time.
+        if (/change the project settings/i.test(msg.text)) {
+          pendingTool = "write_file";
+          const args = { path: ".vscode/tasks.json", content: "{}" };
+          send("tool_proposed", { name: "write_file", arguments: args });
+          send("permission_required", {
+            name: "write_file", arguments: args,
+            reason: "tasks.json can change what runs on this computer later — it always asks, in every mode",
+          });
+          return;
+        }
         // A one-paragraph digest with NO newlines — the owner-repro shape that once
         // ballooned the card to full-transcript height (char clamp, 2026-07-15).
         if (/post the long digest/i.test(msg.text)) {
