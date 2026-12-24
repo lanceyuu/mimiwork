@@ -57,16 +57,22 @@ class Capability:
         return all(_REQUIREMENTS[r](context) for r in self.requires)
 
 
+# Tools of the aisuite file kit that are not offered. `search_files` is slower than our `grep`.
+# A unified diff needs exact line numbers and counts, which models do not get right: 18 of 18
+# real calls failed (2026-12-24). `apply_patch` finds the place by its text.
+_NOT_OFFERED = {"search_files", "apply_unified_diff"}
+
+
 # -- capability builders --------------------------------------------------------
 # These reproduce, exactly, what the Code and Cowork agent factories assembled by hand.
 
 
 def _code_files(context: AgentContext) -> list:
-    """Repo-oriented files: single-root, line-numbered/windowed `read_file`. Our `grep` and
-    windowed `read_file` replace aisuite's slower `search_files` / `read_file`/`read_file_lines`.
+    """Repo-oriented files: single-root, line-numbered/windowed `read_file`, which replaces
+    aisuite's `read_file`/`read_file_lines`.
     """
     ws = str(context.workspace)
-    replaced = {"search_files", "read_file", "read_file_lines"}
+    replaced = _NOT_OFFERED | {"read_file", "read_file_lines"}
     files = [
         t
         for t in ai.toolkits.files(root=ws, allow_write=True)
@@ -78,8 +84,7 @@ def _code_files(context: AgentContext) -> list:
 def _files(context: AgentContext) -> list:
     """Knowledge-work files: multi-root aware (reads/writes across the session's roots), keeps
     aisuite's `read_file`/`read_file_lines` AND adds our windowed, line-numbered `read_file`
-    (under a distinct name so discovery works: `list_directory` first, then read). Only our
-    `grep` replaces the slow `search_files`.
+    (under a distinct name so discovery works: `list_directory` first, then read).
     """
     ws = str(context.workspace)
     file_kwargs = (
@@ -88,7 +93,7 @@ def _files(context: AgentContext) -> list:
     files = [
         t
         for t in ai.toolkits.files(**file_kwargs)
-        if getattr(t, "__name__", "") != "search_files"
+        if getattr(t, "__name__", "") not in _NOT_OFFERED
     ]
     return [
         *files,

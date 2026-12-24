@@ -36,7 +36,7 @@ features, refactors, renames, or files. If you spot an unrelated problem, mentio
 than fixing it silently.
 - Edit tools: `replace_in_file` for exact text swaps; `apply_patch` (Codex-style: *** Begin \
 Patch / *** Update File / @@ / +/- lines / *** End Patch) for targeted multi-line edits; \
-`apply_unified_diff` for standard unified diffs; `write_file` for new files or full rewrites.
+`write_file` for new files or full rewrites.
 
 Verify:
 - `run_shell` is a persistent shell (cd and env persist). After changes, run the narrowest \
@@ -49,7 +49,9 @@ set `run_in_background` and poll `shell_task_output`; stop them with `shell_task
 
 Plan multi-step work:
 - For anything beyond a few steps, maintain a task list with `todo_write`: keep exactly one \
-item `in_progress`, and mark items `done` as soon as they're finished.
+item `in_progress`, and mark items `done` as soon as they're finished. Send each update in the \
+same message as the next step's tool calls, and leave the last item in progress when you \
+answer: the app ticks it off.
 
 Safety:
 - You can run git via `run_shell`, but do NOT commit, push, or change git config unless the \

@@ -7,6 +7,7 @@ import threading
 import time
 
 import aisuite as ai
+import pytest
 from helpers import ScriptedProvider
 
 from coworker.engine import ApprovalOutcome, PermissionRequest, TurnEngine
@@ -425,6 +426,32 @@ def test_outbound_replaces_images_for_non_vision_models(tmp_path):
     assert all(p["type"] != "image_url" for p in parts)
     assert "not viewable" in parts[-1]["text"]
     assert engine.messages[-1]["content"][1]["type"] == "image_url"  # history untouched
+
+
+# -- a step that was announced must also happen -------------------------------------------
+
+
+def test_a_step_announced_without_its_tool_call_is_asked_for(tmp_path):
+    """Mimi wrote that it was creating the summary, made no tool call, and the turn ended as
+    done without a file (one of four test tasks, 2026-12-24)."""
+    turns = [
+        _text_turn("Creating the summary…"),
+        _tool_turn("write_file", {"path": "summary.md", "content": "# Summary"}),
+        _text_turn("Saved: [Summary](artifact:summary.md)"),
+    ]
+    engine, _ = _engine(tmp_path, turns, approver=_approve_all)
+    events = _collect(engine, "write the summary")
+    assert (tmp_path / "summary.md").read_text() == "# Summary"
+    assert [m["steering"] for m in engine.messages if m.get("steering")] == ["announced"]
+    assert not any(e.type == EventType.NOTICE for e in events)  # nothing the person needs to read
+
+
+@pytest.mark.parametrize("texts", [["On it…", "Still on it..."], ["All done."]])
+def test_an_announcement_is_asked_about_once_and_an_answer_never(tmp_path, texts):
+    engine, _ = _engine(tmp_path, [_text_turn(text) for text in texts])
+    events = _collect(engine, "go")
+    assert events[-1].type == EventType.TURN_END and events[-1].data["status"] == "completed"
+    assert sum(m.get("steering") == "announced" for m in engine.messages) == len(texts) - 1
 
 
 # -- a final answer must not link a file that was never saved ------------------------------

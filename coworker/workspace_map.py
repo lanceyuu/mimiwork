@@ -1,10 +1,10 @@
 """Workspace map: a compact ranked snapshot of the workspace for the system prompt.
 
-Inspired by coding agents' "repo map": instead of the model exploring with list_dir
+Inspired by coding agents' "repo map": instead of the model exploring with list_directory
 calls at the start of every task, hand it a small pre-built picture — the folder
 skeleton plus the files most likely to matter, most-recently-touched first. Injected
-once at session start next to environment_context(); the model is told it may be
-stale and to verify with list_dir before relying on it.
+once at session start next to environment_context(); the model is told to work from it
+and to list a folder only for what it does not show.
 
 Budgeted hard at ``budget_chars`` and pruned aggressively while walking, so a huge
 workspace costs bounded time (entry cap) and bounded context.
@@ -175,8 +175,9 @@ def build_workspace_map(workspace: str | Path, budget_chars: int = 3000) -> str:
         body_len += len(line) + 1
 
     text = (
-        "Workspace map (auto-built at session start; may be stale or incomplete — "
-        "verify with list_dir before relying on it):\n<workspace_map>\n"
+        "Workspace map (built when this conversation started; may be stale or incomplete "
+        "later on): read what you need directly, and use `list_directory` only for what it "
+        "does not show.\n<workspace_map>\n"
         + "\n".join(lines)
         + "\n</workspace_map>"
     )

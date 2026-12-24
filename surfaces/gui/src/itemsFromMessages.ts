@@ -51,7 +51,8 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
         continue;
       }
       // Charts handed back to Mimi to check; the user already has them in the artifacts panel.
-      if (m.steering === "figures") continue;
+      // And the request to do a step it had only announced: the step itself follows.
+      if (m.steering === "figures" || m.steering === "announced") continue;
       if (m.source?.connector) {
         items.push({ kind: "connector", source: m.source });
         continue;

@@ -87,6 +87,11 @@ _MISSING_LINK_TEXT = (
     "Only link files you can verify."
 )
 
+_ANNOUNCED_TEXT = (
+    "You announced a step but made no tool call, so it has not happened. Do it now. If the "
+    "work is already finished, give the user your final answer instead."
+)
+
 _FAILED_CHECK_TEXT = (
     "Your answer presents {paths} as ready, but reopening it found: {issues}. Fix the file, "
     "or tell the user plainly what is still unfinished in it. Renaming a placeholder does "
@@ -247,6 +252,7 @@ class TurnEngine:
         # user never sees duplicated text. Tests shrink the delays to zero.
         self.retry_delays: tuple[float, ...] = (1.0, 3.0, 8.0, 15.0, 30.0, 30.0)
         self._wrap_up_sent = False
+        self._announced = False
         self._links_checked = False
         self._checks_nudged = False
         self._facts_nudged = False
@@ -1141,6 +1147,19 @@ class TurnEngine:
                     self._inject_steering()
                     yield Event(EventType.NOTICE, {"kind": "steering", "text": "Following your updated instruction."})
                     continue
+                announced_only = (turn.text or "").rstrip().endswith(("…", "..."))
+                if announced_only and not self._announced and iterations < self.max_iterations:
+                    # Narration ends in "…" (see _NARRATION_GUIDANCE). "Creating the summary…"
+                    # without a call would end the turn as done, with no file (2026-12-24).
+                    # Asked once per turn, and silently: the person just sees the step happen.
+                    self._announced = True
+                    self.messages.append({
+                        "role": "user",
+                        "content": _ANNOUNCED_TEXT,
+                        "ts": time.time(),
+                        "steering": "announced",
+                    })
+                    continue
                 missing = self._missing_artifact_links(turn.text or "")
                 if missing and not self._links_checked and iterations < self.max_iterations:
                     # A weak model once ended a run linking a report it had only pasted into
@@ -1490,7 +1509,7 @@ class TurnEngine:
             from .providers.base import StreamChunk
             from .skills.slide_brief import pending_slide_brief
 
-            brief = pending_slide_brief(self.messages)
+            brief = pending_slide_brief(self.messages, self.permissions._resolved_roots)
             if brief is not None:
                 yield StreamChunk(turn=AssistantTurn(tool_calls=[brief]))
                 return
@@ -2537,6 +2556,7 @@ class TurnEngine:
 
     def _begin_turn(self) -> None:
         self._evidence = ResearchEvidence()
+        self._announced = False
         self._links_checked = False
         self._checks_nudged = False
         self._facts_nudged = False

@@ -1228,6 +1228,10 @@ export function App() {
         case "turn_done":
           setItems(clearComputerPrompts);
           if (wasRunning && d.completed === true) alertUser("done", "Mimi finished", "Your task is done. Open MimiWork to see the result.");
+          // Mimi answers with the last step still in progress: a message only to tick it off
+          // would keep the person waiting.
+          if (d.completed === true)
+            setTodo((list) => list.some((it) => it.status === "pending") ? list : list.map((it) => ({ ...it, status: "done" })));
           wasRunning = false;
           setRunning(false);
           setStopping(false);
