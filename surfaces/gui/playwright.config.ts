@@ -28,7 +28,7 @@ export default defineConfig({
       ? [{
           name: "webkit",
           use: { ...devices["Desktop Safari"] },
-          testMatch: /\/(mail|mail-safety|mail-comments|agents|apps|app-templates|ask-upgrades|automations-(manage|quickstart|run-settings)|session-history-race|companion-style)\.spec\.ts$/,
+          testMatch: /\/(mail|mail-safety|mail-comments|agents|apps|app-templates|ask-upgrades|automations-(manage|quickstart|run-settings)|session-history-race|companion-style|question-page)\.spec\.ts$/,
         }]
       : []),
   ],

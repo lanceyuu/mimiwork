@@ -1,0 +1,32 @@
+{
+  "question": "Before I plan your course",
+  "intro": "I use your answers to plan the weeks, the exercises and the exam. Skip what does not matter to you.",
+  "questions": [
+    { "section": "Your students", "question": "Which level is the course?", "options": ["Bachelor", "Master", "PhD", "Executive"] },
+    { "section": "Your students", "question": "How many students do you expect?", "options": ["Up to 20", "20 to 40", "40 to 80", "More than 80"] },
+    { "section": "Your students", "question": "What have they done before?", "multi": true, "options": ["Read a qualitative article", { "label": "Interviewed someone", "description": "With a guide, and recorded" }, "Coded a transcript", "None of these"] },
+    { "section": "Your students", "question": "What do they study?", "multi": true, "options": ["Marketing", "Management", "Information systems", "Public health"] },
+    { "section": "Your students", "question": "Which language do you teach in?", "options": ["English", "Norwegian", "French"] },
+    { "section": "Your students", "question": "How do they feel about qualitative research?", "options": ["Curious", { "label": "Sceptical", "description": "They ask how ten interviews can prove anything" }, "They have not met it yet"] },
+    { "section": "Your students", "question": "What should they be able to do when the course ends?" },
+    { "section": "Your students", "question": "Is there anything about this group I should know?" },
+    { "section": "How you teach", "question": "What should a normal week look like?", "options": [{ "label": "A short lecture, then practice", "description": "About 45 minutes each, with a break in between", "recommended": true }, { "label": "Mostly discussion", "description": "Students read before they come to class" }, { "label": "Mostly lecture", "description": "They practise at home" }] },
+    { "section": "How you teach", "question": "Which methods should they practise themselves?", "multi": true, "options": [{ "label": "In-depth interviews", "recommended": true }, "Focus groups", "Observation", "Diaries", "Document analysis"] },
+    { "section": "How you teach", "question": "Do they work in groups?", "options": [{ "label": "Yes, the same group all term", "description": "Each group runs one small study from start to finish", "recommended": true }, "Yes, new groups every time", "No, each on their own"] },
+    { "section": "How you teach", "question": "Should they collect their own data?", "options": [{ "label": "Yes, two interviews each", "recommended": true }, "Yes, one interview per group", "No, I give them transcripts"] },
+    { "section": "How you teach", "question": "How should they code the interviews?", "options": [{ "label": "By hand first, then with software", "description": "They see what a code is before a program suggests one", "recommended": true }, "With software from the start", "By hand only"] },
+    { "section": "How you teach", "question": "What may they use AI for?", "multi": true, "options": ["Transcribing interviews", { "label": "Suggesting codes", "description": "They check every code themselves" }, "Writing parts of the report", "Nothing"] },
+    { "section": "How you teach", "question": "How much should they read each week?", "options": ["One article", "Two articles", "A book chapter and an article"] },
+    { "section": "How you teach", "question": "Which texts must be on the reading list?" },
+    { "section": "How you teach", "question": "How much theory do you want?", "options": [{ "label": "A little every week", "recommended": true }, "One session at the start", "As little as possible"] },
+    { "section": "How you teach", "question": "Do you want a guest speaker?", "options": ["Yes", "No"], "allow_text": false },
+    { "section": "Practical matters", "question": "How many weeks does the course run?", "options": ["6", "10", "12", "15"] },
+    { "section": "Practical matters", "question": "How long is each session?", "options": ["90 minutes", "Two hours", "Three hours"] },
+    { "section": "Practical matters", "question": "When is the first session?" },
+    { "section": "Practical matters", "question": "How are the students graded?", "options": [{ "label": "A group report and an individual reflection", "description": "60 and 40 percent", "recommended": true }, "An individual report", "A written exam"] },
+    { "section": "Practical matters", "question": "Do student interviews need ethics approval?", "options": ["Yes", "No", { "label": "I am not sure", "description": "I put it on your to-do list, with the deadline" }], "allow_text": false },
+    { "section": "Practical matters", "question": "Which room do you have?", "options": ["Tables we can move", "A lecture hall", "Online"] },
+    { "section": "Practical matters", "question": "What must stay as it was last year?" },
+    { "section": "Practical matters", "question": "What should the plan look like?", "options": [{ "label": "One table, a row for each week", "recommended": true }, "A syllabus in Word", "Both"] }
+  ]
+}

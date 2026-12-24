@@ -7,6 +7,7 @@ own name, what was skipped is named, and a restart in the middle costs nothing."
 import asyncio
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 from helpers import CapturingProvider
 from test_durable_resume import _answer, _run_until_pending, _text, _tool
@@ -194,13 +195,41 @@ def test_thirty_answers_given_after_a_restart_all_reach_the_next_model_message(t
     assert result["unanswered"] == ["Question number 29?"]
 
 
-# -- nothing is cut on the way -------------------------------------------------
-
-
 def _until(ws, kind: str) -> dict:
     while (event := ws.receive_json())["type"] != kind:
         assert event["type"] != "turn_done", f"the turn ended before {kind}"
     return event["data"]
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_message_written_instead_of_sending_the_page_does_not_cost_the_answers(tmp_path, restarted):
+    """A message ends the questions that wait. The window sends what is filled in so far first and
+    the message right behind it; both have to reach Mimi, also when the app was closed in between."""
+    provider = CapturingProvider([_tool("ask_user", _page(30), "call_page"), _text("Let me explain.")])
+    mgr = SessionManager(workspace=tmp_path, provider=provider)
+    if restarted:
+        engine = mgr.get_engine("live", agent="cowork", workspace=str(tmp_path))
+        asyncio.run(_run_until_pending(mgr, "live", engine))
+    with TestClient(create_app(mgr)) as client, client.websocket_connect("/ws/session/live") as ws:
+        ws.receive_json()
+        if not restarted:
+            ws.send_json({"type": "user_message", "text": "Plan my course. First ask me everything."})
+            _until(ws, "question_requested")
+        answers = json.dumps({"Question number 0?": "Choice A", "Question number 7?": "Choice B"})
+        item = mgr.inbox.pending("live")[0]
+        assert client.post(f"/v1/inbox/{item.id}/resolve", json={"resolution": answers}).json() == {"ok": True}
+        ws.send_json({"type": "user_message", "text": "What do you mean by question 8?"})
+        _until(ws, "turn_done")
+
+    # The last request about the conversation; naming the chat is a request of its own.
+    request = [call for call in provider.calls if any(m["role"] == "tool" for m in call)][-1]
+    at = next(i for i, m in enumerate(request) if m["role"] == "tool")
+    result = json.loads(request[at]["content"])
+    assert result["answers"] == json.loads(answers) and len(result["unanswered"]) == 28
+    assert any(m["role"] == "user" and "question 8" in str(m["content"]) for m in request[at:])
+
+
+# -- nothing is cut on the way -------------------------------------------------
 
 
 def _largest_page() -> dict:

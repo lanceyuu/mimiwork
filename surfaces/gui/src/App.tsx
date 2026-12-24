@@ -62,7 +62,8 @@ import { itemsFromMessages } from "./itemsFromMessages";
 import { addTurnUsage, emptyUsage, usageFromMessages } from "./usage";
 import { streamMode } from "./streamGate";
 import { isGmailWrite } from "./components/ApprovalCard";
-import { InboxItemCard } from "./components/InboxItemCard";
+import { answersSoFar, InboxItemCard, isQuestionPage } from "./components/InboxItemCard";
+import { saveAnswers } from "./components/QuestionPage";
 import { isTauri, platformOS, startWindowDrag } from "./tauri";
 import { Icon } from "./components/Icon";
 import { nextPose } from "./mimiPose";
@@ -585,12 +586,18 @@ export function App() {
   };
   const resolveSessionInbox = async (id: string, resolution: string) => {
     const target = visit.current;
-    await resolveInboxItem(id, resolution);
+    const { ok } = await resolveInboxItem(id, resolution);
     if (visit.current === target) {
+      if (ok) {
+        // The live copy of the same question, and the polled one (see dropSessionInbox).
+        setItems((p) => p.map((it) => (it.kind === "question" && it.id === id ? { ...it, resolved: resolution } : it)));
+        setSessionInbox((cur) => cur.filter((it) => it.id !== id));
+      }
       const pending = await getInbox(sessionId, "pending").catch(() => []);
       if (visit.current === target) setSessionInbox(pending);
     }
     refreshSessions(); // attention badge should drop right away
+    return ok;
   };
   // Shows a working-area chip / project grouping. Persona's needs_workspace; fallback before load.
   const needsWorkspace = (a: string) => personaOf(a)?.needs_workspace ?? needsWorkspaceFallback(a);
@@ -1107,7 +1114,9 @@ export function App() {
             ...p,
             {
               kind: "question",
+              id: d.id,
               question: d.question || "",
+              body: d.body || "",
               options: d.options || [],
               allow_text: d.allow_text !== false,
               multi: !!d.multi,
@@ -1120,9 +1129,13 @@ export function App() {
           setItems((p) => setToolProgress(p, d.name, String(d.text || "")));
           break;
         case "tool_finished":
+          // However the question ended (answered in the Inbox, overtaken by a message), its card
+          // goes with it.
+          if (d.name === "ask_user") setSessionInbox((cur) => cur.filter((it) => it.kind !== "question"));
           setItems((p) =>
             updateLastTool(
-              String(d.name).startsWith("computer_") ? clearComputerPrompts(p) : p,
+              d.name === "ask_user" ? resolveLastQuestion(p, "closed")
+                : String(d.name).startsWith("computer_") ? clearComputerPrompts(p) : p,
               d.name,
               d.status,
               d.result_preview || d.reason,
@@ -1363,24 +1376,71 @@ export function App() {
     return () => { active = false; clearInterval(t); };
   }, [surface, sessionId, browserRefreshKey, markUnattended]);
 
+  // An attended approval is ALSO a pending item in this session's Inbox (visibility
+  // "inline"), and the transcript already shows it as a live card. Docking that item above
+  // the composer too showed every permission request twice (owner report 2026-10-18).
+  const inlineApproval = !unattended && items.some((it) => it.kind === "approval" && !it.resolved);
+  const dockedInbox = sessionInbox.find((it) => !(inlineApproval && it.kind === "approval"));
+  const pendingQuestion = [...items].reverse().find((i) => i.kind === "question" && !i.resolved);
+  // Live ask_user in an attended session: answered inline, on the same card as in the Inbox.
+  const liveQuestion: InboxItem | null = !unattended && pendingQuestion?.kind === "question" ? {
+    id: pendingQuestion.id || "live-question",
+    session_id: sessionId,
+    kind: "question",
+    title: pendingQuestion.question,
+    body: pendingQuestion.body || "",
+    state: "pending",
+    resolution: null,
+    inbox: "default",
+    created_at: "",
+    resolved_at: null,
+    options: pendingQuestion.options,
+    allow_text: pendingQuestion.allow_text,
+    multi: pendingQuestion.multi,
+    header: pendingQuestion.header,
+    questions: pendingQuestion.questions,
+  } : null;
+  const waitingQuestion = liveQuestion ?? dockedInbox;
+  // A message or Stop ends the questions that wait in this conversation. What is already filled in
+  // on their page goes to Mimi first and the rest right behind it, so that no answer is lost.
+  const afterAnswers = (then: () => void) => {
+    const answers = waitingQuestion ? answersSoFar(waitingQuestion) : "";
+    if (!waitingQuestion || !answers) return then();
+    const { id } = waitingQuestion;
+    void resolveSessionInbox(id, answers)
+      .then((ok) => { if (ok) saveAnswers(id, {}); })
+      .catch(() => {})
+      .finally(then);
+  };
+
   const send = (text: string, attachments?: Attachment[], skill?: string, autoCredits = false, selected = model, page: PageRequest = {}) => {
-    const offer = allowanceRequest(running ? "" : selected, siteOfModel(selected) === allowance.site ? freeTier : null);
-    if (!offer || (!running && manualCreditsRequired(selected, offer) && !autoCredits)) {
+    const answers = waitingQuestion ? answersSoFar(waitingQuestion) : "";
+    // After a restart nothing runs while a page of questions waits. Files and skills need a task
+    // of their own, and starting one here would throw the answers away.
+    if (answers && !running && (attachments?.length || skill)) {
+      setAppNotice("Send your answers to Mimi first, then this message.");
+      return false;
+    }
+    // Answers that go ahead of the message set Mimi to work, so the message joins that task.
+    const busy = running || !!answers;
+    const offer = allowanceRequest(busy ? "" : selected, siteOfModel(selected) === allowance.site ? freeTier : null);
+    if (!offer || (!busy && manualCreditsRequired(selected, offer) && !autoCredits)) {
       setAppNotice(!offer ? "Check the free allowance before sending." : "Choose Auto or allow credits for this task.");
       refreshFreeTier();
       return false;
     }
-    if (!sessionRef.current || pendingManual.current?.session === sessionRef.current) return false;
+    const session = sessionRef.current;
+    if (!session || pendingManual.current?.session === session) return false;
     // Force-run shows exactly what the user typed: "/name rest". Must match the server's
     // `display` sidecar formula so the turn_start dedupe recognizes the local echo.
     const shown = page.display || (skill ? `/${skill}${text ? ` ${text}` : ""}` : text);
     visit.current.firstTurn ??= shown;
     const item = { kind: "user" as const, text: shown, attachments, ts: Date.now() / 1000 };
-    if (!running && manualCreditsRequired(selected, offer)) pendingManual.current = { session: sessionRef.current, item };
+    if (!busy && manualCreditsRequired(selected, offer)) pendingManual.current = { session, item };
     setItems((p) => [...p, item]);
     // The visible model rides along with the message (single source of truth per turn).
-    sessionRef.current?.userMessage(text, attachments, selected, skill, autoCredits, offer,
-      running && /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(selected), page);
+    afterAnswers(() => session.userMessage(text, attachments, selected, skill, autoCredits, offer,
+      busy && /^qualitati(_cn)?:mimi-(wolf|werewolf)$/.test(selected), page));
     followLatest(); // sending always re-engages stream-following, wherever the user had scrolled
     return true;
   };
@@ -1467,11 +1527,6 @@ export function App() {
     dropSessionInbox("directory");
     sessionRef.current?.respondDirectory(granted, path, writable);
   };
-  // An attended approval is ALSO a pending item in this session's Inbox (visibility
-  // "inline"), and the transcript already shows it as a live card. Docking that item above
-  // the composer too showed every permission request twice (owner report 2026-10-18).
-  const inlineApproval = !unattended && items.some((it) => it.kind === "approval" && !it.resolved);
-  const dockedInbox = sessionInbox.find((it) => !(inlineApproval && it.kind === "approval"));
   const answerQuestion = (answer: string) => {
     setItems((p) => resolveLastQuestion(p, answer));
     dropSessionInbox("question");
@@ -1482,10 +1537,12 @@ export function App() {
     if (!session) return;
     setStopping(true);
     setStopError("");
-    void session.interrupt(force).catch((error: unknown) => {
+    const stop = () => void session.interrupt(force).catch((error: unknown) => {
       if (sessionRef.current !== session) return;
       setStopError(error instanceof Error ? error.message : "Could not reach MimiWork. Try Force stop again.");
     });
+    if (force) stop();
+    else afterAnswers(stop);
   };
   const retryOffer = allowanceRequest(model, freeTier);
   const retryNeedsCredits = manualCreditsRequired(model, retryOffer);
@@ -1849,7 +1906,6 @@ export function App() {
   quickApproveRef.current = canQuickApprove ? quickApprove : null;
   const pendingDirReq = [...items].reverse().find((i) => i.kind === "dirreq" && !i.resolved);
   const pendingPlan = [...items].reverse().find((i) => i.kind === "planreq" && !i.resolved);
-  const pendingQuestion = [...items].reverse().find((i) => i.kind === "question" && !i.resolved);
   // Facts subtitle (§22): the session's FIXED facts, not controls — model (+ the
   // workspace folder for project-scoped sessions). Renders only once the session has history;
   // until then the model is still choosable in the composer, so there's no locked fact to state.
@@ -2511,27 +2567,12 @@ export function App() {
                   <PlanCard item={pendingPlan} onRespond={respondPlan} />
                 ) : !unattended && pendingDirReq?.kind === "dirreq" ? (
                   <DirectoryRequestCard item={pendingDirReq} onRespond={respondDirectory} />
-                ) : !unattended && pendingQuestion?.kind === "question" ? (
-                  // Live ask_user in an attended session — answer inline (reuses the Inbox card UI).
+                ) : liveQuestion ? (
                   <InboxItemCard
-                    item={{
-                      id: "live-question",
-                      session_id: sessionId,
-                      kind: "question",
-                      title: pendingQuestion.question,
-                      body: "",
-                      state: "pending",
-                      resolution: null,
-                      inbox: "default",
-                      created_at: "",
-                      resolved_at: null,
-                      options: pendingQuestion.options,
-                      allow_text: pendingQuestion.allow_text,
-                      multi: pendingQuestion.multi,
-                      header: pendingQuestion.header,
-                      questions: pendingQuestion.questions,
-                    }}
-                    onResolve={(_id, answer) => answerQuestion(answer)}
+                    item={liveQuestion}
+                    // A page goes by its item's id: over the socket it would vanish without a
+                    // word when the connection is down.
+                    onResolve={(id, answer) => (isQuestionPage(liveQuestion) ? resolveSessionInbox(id, answer) : answerQuestion(answer))}
                     compact
                   />
                 ) : dockedInbox ? (

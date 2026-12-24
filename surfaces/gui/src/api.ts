@@ -1537,7 +1537,7 @@ export interface InboxItem {
   visibility?: "inline" | "inbox";
   // Question metadata (ask_user): quick-reply choices + a free-text escape. Options may be rich
   // {label, description, recommended, preview} objects (OPE-51); `questions` is the grouped form
-  // (stepper), whose resolution is a JSON object string keyed by header-or-question.
+  // (a stepper up to four, a page above that), whose resolution is a JSON object string by `key`.
   options?: QuestionOption[];
   allow_text?: boolean;
   multi?: boolean;
