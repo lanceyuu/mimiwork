@@ -7,6 +7,7 @@ exit codes, timeout-and-recover, truncation) is identical across both.
 
 from __future__ import annotations
 
+import shutil
 import sys
 import threading
 import time
@@ -294,7 +295,10 @@ def test_python_and_pip_work_where_only_python3_exists(tmp_path, monkeypatch):
     programs = tmp_path / "bin"
     programs.mkdir()
     (programs / "python3").symlink_to(sys.executable)
-    monkeypatch.setenv("PATH", f"{programs}:/bin")
+    # Only these: on many Linux systems /bin is /usr/bin, with a python and a pip of its own.
+    for name in ("bash", "cat"):
+        (programs / name).symlink_to(shutil.which(name))
+    monkeypatch.setenv("PATH", str(programs))
     ex = LocalExecutor(cwd=tmp_path, default_timeout=10)
     try:
         assert ex.run("python -c 'print(6 * 7)' | cat")["output"].strip() == "42"
