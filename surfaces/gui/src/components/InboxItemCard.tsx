@@ -419,7 +419,7 @@ function QuestionPageCard({ item, onResolve, chip, compact }: {
     <>
       <div className="text-[15px] font-semibold leading-snug" data-no-translate dir="auto">{title}</div>
       {item.body && (
-        <div className="text-[13px] text-muted mt-1 whitespace-pre-wrap" data-no-translate dir="auto">{item.body}</div>
+        <div className="text-[13px] text-muted mt-1 whitespace-pre-wrap text-pretty" data-no-translate dir="auto">{item.body}</div>
       )}
       {chip}
       <div className="flex items-center flex-wrap gap-x-3 gap-y-2 mt-3">

@@ -316,6 +316,15 @@ describe("working on the page with the keyboard", () => {
 });
 
 describe("in another language", () => {
+  it("lets a typed answer decide its own direction, and an empty field follow the app", () => {
+    show();
+    open();
+    const field = group("How many students?").getByRole("textbox");
+    expect(field.getAttribute("dir")).toBeNull(); // "auto" on an empty field is left to right, also in Arabic
+    type("How many students?", "35");
+    expect(field.getAttribute("dir")).toBe("auto");
+  });
+
   it("translates the app's words and leaves Mimi's alone", () => {
     show(page({ questions: [{ key: "Close", question: "Close", options: ["Continue", "Send"] }, ...QUESTIONS] }));
     act(() => setLang("no"));

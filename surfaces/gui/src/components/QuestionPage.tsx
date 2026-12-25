@@ -83,8 +83,8 @@ function GrowingText({ label, rows, value, onChange }: {
     <textarea
       ref={ref}
       rows={rows}
-      dir="auto"
-      className="block w-full mt-2 resize-none rounded-lg border border-line bg-paper px-3 py-2 text-[14px] leading-relaxed text-ink placeholder:text-muted/80 outline-none focus:border-accent"
+      dir={value ? "auto" : undefined /* empty, "auto" would put an Arabic placeholder on the left */}
+      className="block w-full mt-2 resize-none rounded-lg border border-line bg-paper px-3 py-2 text-[14px] leading-[22px] text-ink placeholder:text-muted/85 outline-none focus:border-accent"
       placeholder={label}
       aria-label={label}
       value={value}
@@ -112,13 +112,13 @@ const Question = memo(function Question({ spec, number, answer, onChange }: {
   const write = (text: string) => onChange(key, { picked: multi ? picked : [], text });
 
   return (
-    <fieldset className="relative min-w-0 ps-8 mb-9 scroll-mt-6">
-      <legend className="text-[15px] font-medium leading-snug text-ink">
+    <fieldset className="relative min-w-0 ps-8 mb-9">
+      <legend className="text-[15px] font-medium leading-[22px] text-ink">
         <span className="absolute start-0 text-muted font-normal tabular-nums">{number}.</span>
         <span data-no-translate dir="auto">{spec.question}</span>
       </legend>
       {multi && options.length > 0 && (
-        <p className="text-[13px] text-muted mt-1">{t("Choose as many as you like.")}</p>
+        <p className="text-[13px] leading-5 text-muted mt-1">{t("Choose as many as you like.")}</p>
       )}
       {options.length > 0 && (
         <div className="mt-2">
@@ -127,15 +127,17 @@ const Question = memo(function Question({ spec, number, answer, onChange }: {
               <input
                 type={multi ? "checkbox" : "radio"}
                 name={name}
-                className="accent-accent w-4 h-4 mt-[3px] shrink-0 cursor-pointer"
+                // 17px: at 16 the Mac's web engine cuts the right edge off a radio button.
+                className={"accent-accent w-[17px] h-[17px] mt-[3px] shrink-0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent "
+                  + (multi ? "rounded" : "rounded-full")}
                 checked={picked.includes(o.label)}
                 onChange={() => pick(o.label)}
               />
-              <span className="min-w-0 text-[14px] leading-relaxed text-ink">
+              <span className="min-w-0 text-[14px] leading-[22px] text-ink">
                 <span data-no-translate dir="auto">{o.label}</span>
-                {o.recommended && <> <RecommendedTag /></>}
+                {o.recommended && <> <span className="leading-none align-[1px]"><RecommendedTag /></span></>}
                 {o.description && (
-                  <span className="block text-[13px] text-muted" data-no-translate dir="auto">{o.description}</span>
+                  <span className="block text-[13px] leading-5 text-muted" data-no-translate dir="auto">{o.description}</span>
                 )}
                 {o.preview && (
                   <pre className="mt-1.5 rounded-lg border border-line bg-paper p-3 text-[12px] font-mono overflow-auto max-h-72">{o.preview}</pre>
@@ -225,19 +227,19 @@ export function QuestionPage({ title, intro, specs, answers, onChange, onSend, o
   return createPortal(
     <div className="fixed inset-0 z-[60]" role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="question-page">
       <div className="absolute inset-0 bg-black/30 backdrop-blur-[1px]" onClick={onClose} />
-      <div className="absolute inset-x-0 inset-y-[4vh] mx-auto w-[760px] max-w-[94vw] flex flex-col rounded-xl2 border border-line bg-panel shadow-2xl overflow-hidden">
-        <div className="flex items-start gap-3 px-7 py-4 border-b border-line">
-          <h2 id={titleId} className="flex-1 min-w-0 text-[17px] font-semibold text-ink" data-no-translate dir="auto">{title}</h2>
+      <div className="absolute inset-x-0 inset-y-[4vh] mx-auto w-[618px] max-w-[94vw] flex flex-col rounded-xl2 border border-line bg-panel shadow-2xl overflow-hidden">
+        <div className="flex items-start gap-3 px-6 sm:px-12 py-4 border-b border-line">
+          <h2 id={titleId} className="flex-1 min-w-0 pt-0.5 text-[17px] leading-7 font-semibold text-ink" data-no-translate dir="auto">{title}</h2>
           <button className="btn sm shrink-0" onClick={onClose}>{t("Close")}</button>
         </div>
         <div
           ref={scroller}
           tabIndex={-1}
-          className="flex-1 min-h-0 overflow-y-auto hairline-scroll motion-safe:scroll-smooth outline-none [overflow-wrap:anywhere]"
+          className="flex-1 min-h-0 overflow-y-auto scroll-py-6 hairline-scroll motion-safe:scroll-smooth outline-none [overflow-wrap:anywhere]"
         >
-          <div className="max-w-[68ch] mx-auto px-7 py-7">
+          <div className="ms-6 sm:ms-12 w-[520px] max-w-[calc(100%-3rem)] py-8">
             {intro && (
-              <p className="text-[14px] leading-relaxed text-muted whitespace-pre-wrap mb-8" data-no-translate dir="auto">{intro}</p>
+              <p className="text-[15px] leading-6 text-muted whitespace-pre-wrap text-pretty mb-9" data-no-translate dir="auto">{intro}</p>
             )}
             {specs.map((spec, i) => (
               <div key={spec.key} onFocus={() => { at.current = i; }} onClick={() => { at.current = i; }}>
@@ -251,7 +253,7 @@ export function QuestionPage({ title, intro, specs, answers, onChange, onSend, o
             ))}
           </div>
         </div>
-        <div className="flex items-center flex-wrap gap-x-4 gap-y-2 px-7 py-3 border-t border-line">
+        <div className="flex items-center flex-wrap gap-x-4 gap-y-2 px-6 sm:px-12 py-3 border-t border-line">
           {state === "failed" && (
             <p role="alert" className="w-full text-[13px] text-danger">
               {t("Mimi did not get them. Your answers are still here, so you can try again.")}

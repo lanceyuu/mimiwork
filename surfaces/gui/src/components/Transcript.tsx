@@ -496,7 +496,7 @@ function AnsweredQuestions({ sections, answered, open }: Answered) {
   if (total <= QUICK_QUESTIONS) return list;
   return (
     <details className="group">
-      <summary className="stepgroup-head flex items-center gap-2 py-0.5 cursor-pointer select-none text-[12.5px] text-faint hover:text-muted">
+      <summary className="stepgroup-head flex items-center gap-2 py-0.5 cursor-pointer select-none text-[13px] text-muted hover:text-ink">
         <span className="chev inline-block transition-transform group-open:rotate-90">›</span>
         <span>{t("You answered {n} of {total} questions").replace("{n}", String(answered)).replace("{total}", String(total))}</span>
       </summary>
