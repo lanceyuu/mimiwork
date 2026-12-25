@@ -147,7 +147,11 @@ export type Item =
   | {
       // A live ask_user prompt (attended sessions answer inline; unattended ones route to the Inbox).
       kind: "question";
+      // The Inbox item behind it: a page of questions keeps half-finished answers under this id
+      // and sends them to it.
+      id?: string;
       question: string;
+      body?: string;
       options?: QuestionOption[];
       allow_text?: boolean;
       multi?: boolean;
@@ -175,10 +179,14 @@ export type QuestionOption =
   | string
   | { label: string; description?: string; recommended?: boolean; preview?: string };
 
-// One step of a grouped ask_user call (up to 4, rendered as a stepper). The answer map is keyed
-// by `header` (falling back to `question`).
+// One question of a grouped ask_user call: a step on the small card up to four, a line on the
+// question page above that. The answer map is keyed by `key`, which the server makes unique; items
+// stored before it existed fall back to `header`, then `question`.
 export interface GroupedQuestion {
   question: string;
+  key?: string;
+  /** The heading it stands under on the page; the same one on neighbours keeps them together. */
+  section?: string;
   header?: string;
   options?: QuestionOption[];
   allow_text?: boolean;

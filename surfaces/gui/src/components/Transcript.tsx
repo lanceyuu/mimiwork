@@ -6,6 +6,8 @@ import { formatElapsed, humanizeAsk, humanizeRunning, humanizeTool, summarizeSte
 import { Markdown } from "./Markdown";
 import { ConnectorMessageCard } from "./ConnectorMessageCard";
 import { Icon } from "./Icon";
+import { QUESTION_SKIPPED } from "./InboxItemCard";
+import { QUICK_QUESTIONS } from "./QuestionPage";
 import { ReportProblem } from "./ReportProblem";
 
 // Long user pastes swallow the transcript (owner ask 2026-07-30): clamp past a generous
@@ -446,6 +448,79 @@ function TurnGroup({
   );
 }
 
+// -- questions Mimi asked, with the answers -----------------------------------
+
+interface Answered {
+  sections: { title: string; rows: { question: string; answer: string[] }[] }[];
+  answered: number;
+  open: string[];
+}
+
+/** What the person answered in a finished ask_user step; null when there is nothing to read back
+ *  (skipped, or ended by a message). The same words live and in a conversation opened again. */
+function answersIn(item: Item): Answered | null {
+  if (item.kind !== "tool" || item.name !== "ask_user" || !item.preview) return null;
+  let result: any;
+  try {
+    result = JSON.parse(item.preview);
+  } catch {
+    return null;
+  }
+  const asked: any[] = Array.isArray(item.args?.questions) ? item.args.questions : [];
+  const answers: Record<string, string | string[]> = result?.answers
+    ?? (result?.answer && !result.error && result.answer !== QUESTION_SKIPPED ? { [item.args?.question ?? ""]: result.answer } : {});
+  const sections: Answered["sections"] = [];
+  for (const [key, answer] of Object.entries(answers)) {
+    // The names an answer comes back under: see _set_keys in coworker/tools/ask.py.
+    const q = asked.find((q) => q && [q.question, q.header, `${q.section}: ${q.question}`].includes(key));
+    const title = String(q?.section ?? "");
+    if (!sections.length || sections[sections.length - 1].title !== title) sections.push({ title, rows: [] });
+    sections[sections.length - 1].rows.push({ question: String(q?.question ?? key), answer: [answer].flat().map(String) });
+  }
+  return sections.length ? { sections, answered: Object.keys(answers).length, open: result.unanswered ?? [] } : null;
+}
+
+function AnsweredQuestions({ sections, answered, open }: Answered) {
+  const t = useT();
+  const total = answered + open.length;
+  const heading = "text-[14px] font-semibold text-ink mt-5 mb-2 first:mt-0";
+  const list = (
+    <div className="max-w-[68ch] border-s-2 border-line ps-4 text-[14px] leading-relaxed [overflow-wrap:anywhere]">
+      {sections.map((section, i) => (
+        <div className="mt-5 first:mt-0" key={i}>
+          {section.title && <h4 className={heading} data-no-translate dir="auto">{section.title}</h4>}
+          <dl className="space-y-3" data-no-translate>
+            {section.rows.map((row, j) => (
+              <div key={j}>
+                <dt className="text-[13px] text-muted" dir="auto">{row.question}</dt>
+                {row.answer.map((a, k) => <dd className="text-ink whitespace-pre-wrap" dir="auto" key={k}>{a}</dd>)}
+              </div>
+            ))}
+          </dl>
+        </div>
+      ))}
+      {open.length > 0 && (
+        <>
+          <h4 className={heading}>{t("Not answered")}</h4>
+          <ul className="text-[13px] text-muted space-y-1" data-no-translate>
+            {open.map((question) => <li key={question} dir="auto">{question}</li>)}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+  if (total <= QUICK_QUESTIONS) return list;
+  return (
+    <details className="group">
+      <summary className="stepgroup-head flex items-center gap-2 py-0.5 cursor-pointer select-none text-[13px] text-muted hover:text-ink">
+        <span className="chev inline-block transition-transform group-open:rotate-90">›</span>
+        <span>{t("You answered {n} of {total} questions").replace("{n}", String(answered)).replace("{total}", String(total))}</span>
+      </summary>
+      <div className="ms-1.5 mt-3">{list}</div>
+    </details>
+  );
+}
+
 interface Props {
   items: Item[];
   onApprove: (decision: ApprovalDecision, approvalId?: string) => void;
@@ -529,7 +604,8 @@ export function Transcript({ items, onApprove, runTask, unattended, running, sin
   items.forEach((item, i) => {
     // A pending approval stays in the run too: its card renders at the point it happened,
     // like Claude Code (owner ask 2026-09-17), and the run's narration keeps its place.
-    if (item.kind === "tool" || item.kind === "assistant" || item.kind === "approval")
+    // What a person answered is their part of the conversation, not one more step of the work.
+    if ((item.kind === "tool" && !answersIn(item)) || item.kind === "assistant" || item.kind === "approval")
       run.push(item);
     else if (
       // Other PENDING interactive items render in the composer head and nothing here — if
@@ -613,6 +689,8 @@ export function Transcript({ items, onApprove, runTask, unattended, running, sin
                 <BubbleMeta text={item.text} ts={item.ts} align="right" />
               </div>
             );
+          case "tool":
+            return <AnsweredQuestions {...answersIn(item)!} key={bi} />;
           case "assistant":
             // Thinking-only item (stopped mid-reasoning): just the disclosure, no bubble.
             if (!item.text && item.reasoning)

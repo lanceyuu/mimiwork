@@ -2210,7 +2210,11 @@ def create_app(manager: SessionManager) -> FastAPI:
                         {
                             "type": "question_requested",
                             "data": {
+                                # The window keeps half-finished answers under the id and
+                                # sends them to it.
+                                "id": item.id,
                                 "question": item.title,
+                                "body": item.body,
                                 "options": item.options,
                                 "allow_text": item.allow_text,
                                 "multi": item.multi,

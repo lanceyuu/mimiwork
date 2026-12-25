@@ -90,10 +90,11 @@ class InboxItem:
     )
     multi: bool = False  # allow choosing more than one option
     header: str = ""  # short chip label for the card ("Region")
-    # Grouped form (OPE-51): up to 4 {question, header, options, allow_text, multi} entries
-    # rendered as a stepper. When non-empty the singular title/options fields above still hold
-    # the FIRST question (so old surfaces and channel mirrors degrade to something sensible),
-    # and the resolution is a JSON object string keyed by header-or-question.
+    # Grouped form (OPE-51): {key, question, header, section, options, allow_text, multi}
+    # entries, a small card up to four and a page above that (see tools/ask.py). On a small card
+    # the singular title/options fields above still hold the FIRST question (so old surfaces and
+    # channel mirrors degrade to something sensible); a page has a title and a body of its own.
+    # The resolution is a JSON object string, one entry per question's key.
     questions: list[dict] = field(default_factory=list)
     # Kind-specific payload (directory: suggested path/writable; plan: the plan text; …).
     data: dict[str, Any] = field(default_factory=dict)
@@ -490,6 +491,7 @@ _ASKS = {
     "qualitati_proofread": "Proofread on QualiTaTi", "qualitati_annotate": "Annotate on QualiTaTi",
     "start_agent": "Start a coding agent", "run_agent_system": "Run your agents",
     "web_fetch": "Open a web page", "browser_read_url": "Read a web page",
+    "read_app": "Read what you saved in an app",
 }
 
 

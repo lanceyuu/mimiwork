@@ -93,8 +93,9 @@ export function InboxView({
   }, []);
 
   const resolve = async (id: string, resolution: string) => {
-    await resolveInboxItem(id, resolution);
+    const { ok } = await resolveInboxItem(id, resolution);
     load();
+    return ok;
   };
 
   // Personas that actually have pending items drive the filter chips (no empty chips).

@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Transcript } from "./Transcript";
 import { humanizeTool } from "../humanize";
+import { itemsFromMessages } from "../itemsFromMessages";
 import type { Item } from "../types";
+import { QUESTION_SKIPPED } from "./InboxItemCard";
 
 afterEach(cleanup);
 
@@ -299,6 +301,98 @@ describe("bubble hover affordances (FB-005)", () => {
 
 // MEMORY-SPEC §5.1 — the save notice lives IN the conversation (a corner toast vanished
 // before it could be read or undone, owner-hit 2026-07-28) and stays until acted on.
+// What a person answered is their own words, so it stands in the conversation where it was asked
+// and not as one more step inside the folded activity.
+describe("questions Mimi asked and the answers", () => {
+  const LIST = {
+    question: "Before I plan your course",
+    questions: [
+      { section: "Your students", question: "How many students?", options: ["Up to 20", "20 to 40"] },
+      { section: "Your students", question: "What have they done before?", multi: true, options: ["Interviews", "Coding, by hand"] },
+      { section: "Practical matters", question: "Which room do you have?" },
+      { section: "Practical matters", question: "When is the exam?" },
+      { section: "Practical matters", question: "What must stay?" },
+    ],
+  };
+  const ANSWERS = {
+    answers: {
+      "How many students?": "20 to 40",
+      "What have they done before?": ["Interviews", "Coding, by hand"],
+      "When is the exam?": "In June,\nafter the last session",
+    },
+    unanswered: ["Which room do you have?", "What must stay?"],
+  };
+  const conversation = (args: object, result: object): Item[] => [
+    { kind: "user", text: "Plan my course", ts: 100 },
+    { kind: "assistant", text: "A few questions first.", ts: 105 },
+    { kind: "tool", id: "q1", name: "ask_user", args, status: "ok", preview: JSON.stringify(result) },
+    { kind: "tool", id: "t1", name: "read_file", args: { path: "plan.md" }, status: "ok" },
+    { kind: "assistant", text: "Here is the plan.", ts: 900 },
+  ];
+  const reloaded = itemsFromMessages([
+    { role: "user", content: "Plan my course", ts: 100 },
+    { role: "assistant", content: "A few questions first.", ts: 105, tool_calls: [{ id: "q1", function: { name: "ask_user", arguments: JSON.stringify(LIST) } }] },
+    { role: "tool", tool_call_id: "q1", content: JSON.stringify(ANSWERS) },
+    { role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "read_file", arguments: '{"path": "plan.md"}' } }] },
+    { role: "tool", tool_call_id: "t1", content: "…" },
+    { role: "assistant", content: "Here is the plan.", ts: 900 },
+  ]);
+
+  it.each([
+    ["right after they were sent", conversation(LIST, ANSWERS)],
+    ["when the conversation is opened again", reloaded],
+  ])("fold a long list into one line that opens to every question and answer, %s", (_when, items) => {
+    render(<Transcript items={items} onApprove={vi.fn()} />);
+    const line = screen.getByText("You answered 3 of 5 questions");
+    const list = line.closest("details")!;
+    expect(list.open).toBe(false);
+    expect(within(list).getAllByRole("heading", { hidden: true }).map((h) => h.textContent)).toEqual([
+      "Your students", "Practical matters", "Not answered",
+    ]);
+    expect([...list.querySelectorAll("dt, dd, li")].map((el) => el.textContent)).toEqual([
+      "How many students?", "20 to 40",
+      "What have they done before?", "Interviews", "Coding, by hand",
+      "When is the exam?", "In June,\nafter the last session",
+      "Which room do you have?", "What must stay?",
+    ]);
+    for (const own of ["20 to 40", "How many students?", "What must stay?"])
+      expect(within(list).getByText(own).closest("[data-no-translate]")).toBeTruthy();
+    // Between what Mimi said before and the work that follows, whose clock does not count the
+    // time a person takes to answer.
+    const text = document.querySelector(".transcript")!.textContent!;
+    expect(text.indexOf("A few questions first.")).toBeLessThan(text.indexOf("You answered"));
+    expect(text.indexOf("You answered")).toBeLessThan(text.indexOf("Here is the plan."));
+    expect(screen.getByTestId("turn-head").textContent).toBe("1 step");
+  });
+
+  it("show a few at once, under the full question rather than its short name", () => {
+    render(<Transcript onApprove={vi.fn()} items={conversation(
+      { questions: [{ question: "Which chart do you want?", header: "Chart" }, { question: "Where does it go?", header: "Place" }] },
+      { answers: { Chart: "Bars", Place: "Slide 3" } },
+    )} />);
+    expect([...document.querySelectorAll("dt, dd")].map((el) => el.textContent)).toEqual([
+      "Which chart do you want?", "Bars", "Where does it go?", "Slide 3",
+    ]);
+    expect(document.querySelector("dl")!.closest("details")).toBeNull();
+  });
+
+  it("show a single one too", () => {
+    render(<Transcript items={conversation({ question: "Which format?" }, { answer: "Word" })} onApprove={vi.fn()} />);
+    expect(screen.getByText("Which format?")).toBeTruthy();
+    expect(screen.getByText("Word")).toBeTruthy();
+  });
+
+  it.each([
+    ["was closed", { question: "Which format?" }, { answer: QUESTION_SKIPPED }],
+    ["was overtaken by a message", { question: "Which format?" }, { answer: "", error: "interrupted by user" }],
+    ["was skipped as a whole list", LIST, { answers: {}, unanswered: ["How many students?"], answer: QUESTION_SKIPPED }],
+  ])("leave a question that %s as a step", (_why, args, result) => {
+    const { container } = render(<Transcript items={conversation(args, result)} onApprove={vi.fn()} />);
+    expect(container.querySelector("summary.stepgroup-head")!.textContent).toContain("2 steps");
+    expect(container.querySelector("dl")).toBeNull();
+  });
+});
+
 describe("memory save notice", () => {
   it("announces the save inline and offers Undo", () => {
     const onUndo = vi.fn();
@@ -379,6 +473,7 @@ describe("humanizeTool", () => {
     expect(said("create_app", { title: "Expense tracker", icon: "chart", html: "<p>" })).toBe("Built an app: Expense tracker");
     expect(said("create_agent_system", { system: { title: "Reply desk", nodes: [] } })).toBe("Designed a team of agents: Reply desk");
     expect(said("run_agent_system", { system: "sys-3f2a91bc", input: "Can I check in late?" })).toBe("Ran your agents");
+    expect(said("read_app", { id: "app-1a2b3c4d" })).toBe("Looked at what you saved in an app");
     expect(said("run_python", { code: "print(1)" })).toBe("Ran Python code");
   });
 

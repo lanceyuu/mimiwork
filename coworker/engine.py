@@ -56,6 +56,7 @@ from .research_evidence import ResearchEvidence
 from .risk import SHELL_TOOL, WRITE_PATH_ARGUMENTS, classify, is_consequential
 from .timesaved import TimeSaved, looks_like_question
 from .tools import RecoveryPolicy, ToolRegistry
+from .tools.ask import normalize_questions
 from .tools.cancellation import tool_stop
 from .tools.context import (
     tool_boxed,
@@ -2810,15 +2811,18 @@ class TurnEngine:
         # Grouped form (OPE-51): `questions` alone is a valid call — the singular field may be
         # empty. The asker normalizes/validates the entries; here only "is anything asked?".
         if not question:
-            for entry in args.get("questions") or []:
-                if isinstance(entry, dict) and str(entry.get("question", "")).strip():
-                    question = str(entry["question"]).strip()
-                    break
+            question = next((q["question"] for q in normalize_questions(args.get("questions"))), "")
         if self.question_asker is None or not question:
             result: dict[str, Any] = {
                 "answer": "",
                 "error": (
-                    "no question was asked"
+                    # A long page can hit the model's reply limit, like a long document
+                    # (see ToolRegistry.execute). Told only "no question was asked", the
+                    # model sends the same list again.
+                    "The questions were cut off before they were complete, so the user saw "
+                    "nothing. Ask fewer in one call, for example one section at a time."
+                    if "_raw" in args
+                    else "no question was asked"
                     if not question
                     else "asking isn't available here"
                 ),
@@ -2849,7 +2853,9 @@ class TurnEngine:
             {
                 "name": tool_call.name, "id": tool_call.id,
                 "status": status,
-                "result_preview": _preview(result),
+                # Whole, not a 300-character preview: the conversation shows people their own
+                # answers from this.
+                "result_preview": json.dumps(result),
             },
         )
 

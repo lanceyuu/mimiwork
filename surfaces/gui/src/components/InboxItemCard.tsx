@@ -1,6 +1,16 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useT } from "../i18n";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Markdown } from "./Markdown";
+import {
+  givenAnswers,
+  loadAnswers,
+  QUICK_QUESTIONS,
+  QuestionPage,
+  RecommendedTag,
+  saveAnswers,
+  type Answer,
+} from "./QuestionPage";
 import type { InboxItem } from "../api";
 import type { QuestionOption } from "../types";
 import {
@@ -17,7 +27,8 @@ import {
 // Questions (ask_user) mirror Claude Code's AskUserQuestion: optional quick-reply options + an
 // always-available free-text escape, with optional multi-select. OPE-51 adds rich options
 // ({label, description, recommended, preview}) and grouped questions (a stepper) — plain-string
-// options and single questions render exactly as before.
+// options and single questions render exactly as before. More than four questions open as a page
+// (QuestionPage).
 
 // Shared styles (mock parity — same language as SourcesDrawer/PersonaView).
 const SEC = "text-[11px] text-faint font-semibold";
@@ -45,6 +56,9 @@ const ROW_BASE = "w-full text-left rounded-lg border px-3 py-2 transition-colors
 const ROW_OFF = "border-line bg-paper hover:border-accent hover:bg-accentSoft/50";
 const ROW_ON = "border-accent bg-accentSoft";
 
+/** `false` means the answer did not arrive; a page of answers then stays open. */
+type OnResolve = (id: string, resolution: string) => void | Promise<boolean>;
+
 // -- question normalization ---------------------------------------------------
 
 interface NormOption {
@@ -64,8 +78,11 @@ const normOption = (o: QuestionOption): NormOption =>
         preview: o.preview || "",
       };
 
-interface QSpec {
+export interface QSpec {
+  /** What the answer is filed under. */
+  key: string;
   question: string;
+  section: string;
   header: string;
   options: NormOption[];
   allowText: boolean;
@@ -77,7 +94,9 @@ function specsFor(item: InboxItem): QSpec[] {
   const grouped = item.questions || [];
   if (grouped.length)
     return grouped.map((q) => ({
+      key: q.key || q.header || q.question,
       question: q.question,
+      section: q.section || "",
       header: q.header || "",
       options: (q.options || []).map(normOption),
       allowText: q.allow_text !== false,
@@ -85,7 +104,9 @@ function specsFor(item: InboxItem): QSpec[] {
     }));
   return [
     {
+      key: item.title,
       question: item.title,
+      section: "",
       header: item.header || "",
       options: (item.options || []).map(normOption),
       allowText: item.allow_text !== false,
@@ -117,12 +138,6 @@ function QuestionBlock({ spec, onAnswer }: { spec: QSpec; onAnswer: (a: string) 
     hoverIdx ?? (selIdx >= 0 && options[selIdx].preview ? selIdx : options.findIndex((o) => o.preview));
   const preview = previewIdx >= 0 ? options[previewIdx].preview : "";
 
-  const recommendedTag = (
-    <span className="text-[10px] font-semibold text-ok bg-okSoft border border-okLine rounded-full px-1.5 py-px shrink-0">
-      Recommended
-    </span>
-  );
-
   const optionRows = (
     <div className={hasPreview ? "flex flex-col gap-2 min-w-0 sm:w-[46%] shrink-0" : "flex flex-col gap-2 mt-2.5"}>
       {options.map((o, i) => {
@@ -144,7 +159,7 @@ function QuestionBlock({ spec, onAnswer }: { spec: QSpec; onAnswer: (a: string) 
             >
               {multi && on && <span className="text-accent text-[11px] leading-none">✓</span>}
               <span className="min-w-0 truncate">{o.label}</span>
-              {o.recommended && recommendedTag}
+              {o.recommended && <RecommendedTag />}
             </span>
             {o.description && (
               <span className="block text-[12px] text-muted mt-0.5 leading-snug">{o.description}</span>
@@ -277,7 +292,7 @@ function QuestionCard({
   chip,
 }: {
   item: InboxItem;
-  onResolve: (id: string, resolution: string) => void;
+  onResolve: OnResolve;
   chip?: ReactNode;
 }) {
   const specs = specsFor(item);
@@ -291,16 +306,12 @@ function QuestionCard({
       respond={(answer) => onResolve(item.id, answer)} />;
   }
   const next = step + 1 < specs.length ? specs[step + 1] : null;
-  // The answer map is keyed by header (falling back to the question text) — the same key the
-  // server's answer_result() hands the agent.
-  const keyFor = (s: QSpec) => s.header || s.question;
-
   const submit = (a: string) => {
     if (!grouped) {
       onResolve(item.id, a);
       return;
     }
-    const all = { ...answers, [keyFor(spec)]: a };
+    const all = { ...answers, [spec.key]: a };
     setAnswers(all);
     if (step + 1 < specs.length) setStep(step + 1);
     else onResolve(item.id, JSON.stringify(all));
@@ -357,6 +368,105 @@ function QuestionCard({
   );
 }
 
+// -- more than a few questions: a card that opens the page --------------------
+
+export const isQuestionPage = (item: InboxItem) =>
+  item.kind === "question" && (item.questions?.length ?? 0) > QUICK_QUESTIONS;
+
+/** What the person has filled in so far on a page that is still open, ready to send; "" when
+ *  there is nothing to send. */
+export function answersSoFar(item: InboxItem): string {
+  const given = isQuestionPage(item) ? givenAnswers(specsFor(item), loadAnswers(item.id)) : {};
+  return Object.keys(given).length ? JSON.stringify(given) : "";
+}
+
+function QuestionPageCard({ item, onResolve, chip, compact }: {
+  item: InboxItem;
+  onResolve: OnResolve;
+  chip?: ReactNode;
+  compact?: boolean;
+}) {
+  const t = useT();
+  const specs = specsFor(item);
+  const [answers, setAnswers] = useState(() => loadAnswers(item.id));
+  const [open, setOpen] = useState(false);
+  const [skipping, setSkipping] = useState(false);
+  // Kept at every change: closing the page, another conversation or a restart costs nothing.
+  useEffect(() => saveAnswers(item.id, answers), [item.id, answers]);
+  const change = useCallback(
+    (key: string, answer: Answer) => setAnswers((a) => ({ ...a, [key]: answer })),
+    [setAnswers],
+  );
+  const close = useCallback(() => setOpen(false), [setOpen]);
+  const given = givenAnswers(specs, answers);
+  const answered = Object.keys(given).length;
+  // Without a title of its own the item carries the first question, which stands on the page anyway.
+  const title = item.title === specs[0].question ? t("Questions from Mimi") : item.title;
+
+  const finish = async (resolution: string) => {
+    try {
+      if ((await onResolve(item.id, resolution)) === false) return false;
+    } catch {
+      return false;
+    }
+    saveAnswers(item.id, {}); // this card may be gone before its own effect runs
+    setAnswers({});
+    setOpen(false);
+    return true;
+  };
+
+  return (
+    <>
+      <div className="text-[15px] font-semibold leading-snug" data-no-translate dir="auto">{title}</div>
+      {item.body && (
+        <div className="text-[13px] text-muted mt-1 whitespace-pre-wrap text-pretty" data-no-translate dir="auto">{item.body}</div>
+      )}
+      {chip}
+      <div className="flex items-center flex-wrap gap-x-3 gap-y-2 mt-3">
+        <button className={BTN_PRIMARY} onClick={() => setOpen(true)}>{answered ? t("Continue") : t("Answer")}</button>
+        <span className="text-[13px] text-muted tabular-nums">
+          {t("{n} of {total} answered").replace("{n}", String(answered)).replace("{total}", String(specs.length))}
+        </span>
+        <button
+          className={BTN_QUIET + " ms-auto"}
+          onClick={() => (answered ? setSkipping(true) : void finish(QUESTION_SKIPPED))}
+        >
+          {t("Skip all")}
+        </button>
+      </div>
+      {answered > 0 && (
+        <p className="text-[12.5px] text-muted mt-2">
+          {t("Your answers are kept on this computer until you send them.")}
+          {compact && " " + t("If you send a message instead, they go with it.")}
+        </p>
+      )}
+      {open && (
+        <QuestionPage
+          title={title}
+          intro={item.body}
+          specs={specs}
+          answers={answers}
+          onChange={change}
+          onSend={() => finish(JSON.stringify(given))}
+          onClose={close}
+        />
+      )}
+      {skipping && (
+        <ConfirmDialog
+          title={t("Skip all questions?")}
+          body={t("What you have answered so far will not be sent.")}
+          confirmLabel={t("Skip all")}
+          onConfirm={() => {
+            setSkipping(false);
+            void finish(QUESTION_SKIPPED);
+          }}
+          onCancel={() => setSkipping(false)}
+        />
+      )}
+    </>
+  );
+}
+
 export function InboxItemCard({
   item,
   onResolve,
@@ -364,7 +474,7 @@ export function InboxItemCard({
   compact,
 }: {
   item: InboxItem;
-  onResolve: (id: string, resolution: string) => void;
+  onResolve: OnResolve;
   chip?: ReactNode; // optional "go to session" affordance (shown in the Inbox list, not inline)
   compact?: boolean;
 }) {
@@ -435,6 +545,8 @@ export function InboxItemCard({
             {item.data?.tool ? approvalActionLabels(item.data.tool).deny : "Deny"}
           </button>
         </div>
+      ) : isQuestionPage(item) ? (
+        <QuestionPageCard key={item.id} item={item} onResolve={onResolve} chip={chip} compact={compact} />
       ) : isQuestion ? (
         <QuestionCard item={item} onResolve={onResolve} chip={chip} />
       ) : item.kind === "directory" ? (

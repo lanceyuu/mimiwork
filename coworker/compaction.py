@@ -287,8 +287,21 @@ def extract_user_messages(
     """Every user message in the span, chronological, trimmed of pasted bulk. Preserved
     mechanically — the summarizer is also asked to list them, but user words are the
     ground truth of intent and must not depend on an LLM remembering to include them."""
+    asked = {
+        call.get("id")
+        for msg in span
+        for call in msg.get("tool_calls") or []
+        if (call.get("function") or {}).get("name") == "ask_user"
+    }
     out: list[str] = []
     for msg in span:
+        if msg.get("role") == "tool" and msg.get("tool_call_id") in asked:
+            # What they filled in on a question page is their own words too, only it arrives
+            # as a tool result. Without it Mimi asks 70 questions a second time.
+            answers = _answers_of(msg.get("content"), clip)
+            if answers:
+                out.append(f"(answers to your questions): {answers}")
+            continue
         # Engine nudges (checkpoints, chart reviews) ride as role "user" but are not intent.
         if msg.get("role") != "user" or msg.get("steering"):
             continue
@@ -297,6 +310,18 @@ def extract_user_messages(
             continue
         out.append(text[: clip - 1] + "…" if len(text) > clip else text)
     return out
+
+
+def _answers_of(content: Any, clip: int) -> str:
+    """The answers in an `ask_user` result, each trimmed like a message, or "" without any."""
+    try:
+        answers = json.loads(content)["answers"]
+        trimmed = {
+            q: a if len(str(a)) <= clip else str(a)[: clip - 1] + "…" for q, a in answers.items()
+        }
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return ""
+    return json.dumps(trimmed, ensure_ascii=False) if trimmed else ""
 
 
 def _cap_user_messages(

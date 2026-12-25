@@ -345,6 +345,9 @@ class PermissionEngine:
     # shell's folder) → None when it can, otherwise the reason for the question. Set only
     # where the computer has such a box.
     closed_box: Optional[Callable[[str, dict[str, Any], Optional[str]], Optional[str]]] = None
+    # Which app `read_app` has to ask about, by name; None for one this conversation built
+    # (see apps/tools.py). Unset, reading any app asks.
+    app_to_ask_about: Optional[Callable[[Any], Optional[str]]] = None
     # User-local risk override resolver (Phase 2). None → use the base classification.
     risk_overrides: Optional[RiskOverrides] = None
     # Shared, possibly-mutable list of roots (RootDir-like / dicts). When omitted, the single
@@ -391,6 +394,15 @@ class PermissionEngine:
         is_write = risk is RiskClass.WRITE_LOCAL
         is_shell = risk is RiskClass.EXEC
         consequential = is_consequential(risk)
+
+        # What the user keeps in an app is private to it, except to the conversation that built it.
+        # The call only carries an id, so the question names the app.
+        question = "requires approval"
+        if tool_name == "read_app" and self.app_to_ask_about is not None:
+            app = self.app_to_ask_about(arguments.get("id"))
+            if app is None:
+                return Decision(True, "nothing to ask about this app")
+            question = app
 
         # Discuss / plan modes: read-only.
         if self.mode in READ_ONLY_MODES and consequential:
@@ -469,7 +481,7 @@ class PermissionEngine:
             reason = why
 
         # Otherwise: ask the user.
-        return Decision(False, reason or "requires approval", needs_user=True)
+        return Decision(False, reason or question, needs_user=True)
 
     # -- session memory ---------------------------------------------------------
     def allow_tool_for_session(self, tool_name: str) -> None:
