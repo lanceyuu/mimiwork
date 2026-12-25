@@ -109,6 +109,27 @@ describe("MailComposer", () => {
     expect(screen.getByTestId("mail-review-files").textContent).toContain("plan.pdf");
   });
 
+  it("takes a file dropped anywhere in the window, and says so while it is dragged", () => {
+    const onAttach = vi.fn();
+    const file = new File(["x"], "photo.png", { type: "image/png" });
+    const files = { dataTransfer: { files: [file], types: ["Files"] } };
+    const view = render(<MailComposer draft={REPLY} busy="" onEdit={vi.fn()} onSend={vi.fn()} onDiscard={vi.fn()} onAttach={onAttach} />);
+    fireEvent.dragOver(document.body, { dataTransfer: { files: [], types: ["text/plain"] } });
+    expect(screen.queryByTestId("mail-drop")).toBeNull();
+    fireEvent.dragOver(document.body, files);
+    expect(screen.getByTestId("mail-drop").textContent).toBe("Drop files here");
+    fireEvent.drop(document.body, files);
+    expect(onAttach.mock.calls).toEqual([[[file]]]);
+    expect(screen.queryByTestId("mail-drop")).toBeNull();
+    // Nothing is taken once the message is on its way, or closed.
+    view.rerender(<MailComposer draft={REPLY} busy="sending" onEdit={vi.fn()} onSend={vi.fn()} onDiscard={vi.fn()} onAttach={onAttach} />);
+    fireEvent.dragOver(document.body, files);
+    expect(screen.queryByTestId("mail-drop")).toBeNull();
+    view.unmount();
+    fireEvent.drop(document.body, files);
+    expect(onAttach).toHaveBeenCalledTimes(1);
+  });
+
   it("waits with sending while a file is on its way", () => {
     render(<MailComposer draft={REPLY} busy="" attaching onEdit={vi.fn()} onSend={vi.fn()} onDiscard={vi.fn()} onAttach={vi.fn()} />);
     expect(screen.getByTestId("mail-send")).toHaveProperty("disabled", true);

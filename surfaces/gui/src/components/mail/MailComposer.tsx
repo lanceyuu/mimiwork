@@ -21,6 +21,48 @@ const GAP =
 // Other words in brackets, "[number of people]" say, may be meant: they are pointed out.
 const BRACKETS = /\[[^\]\n\d][^\]\n]{3,180}\](?!\()/;
 
+/** Files dragged over any part of the window go to the open message: true while they are. */
+function useDroppedFiles(active: boolean, take: (files: FileList) => void): boolean {
+  const [over, setOver] = useState(false);
+  const taking = useRef(take);
+  taking.current = take;
+  useEffect(() => {
+    if (!active) return;
+    let timer = 0;
+    const end = () => {
+      window.clearTimeout(timer);
+      setOver(false);
+      document.body.classList.remove("files-over");
+    };
+    const hover = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      setOver(true);
+      // An email on screen is a page of its own and would keep the drag to itself.
+      document.body.classList.add("files-over");
+      // This is repeated for as long as the files are over the window. "Left" is reported
+      // at the edge of every element, so silence is the surer sign that they are gone.
+      window.clearTimeout(timer);
+      timer = window.setTimeout(end, 800);
+    };
+    const drop = (event: DragEvent) => {
+      end();
+      if (!event.dataTransfer?.files.length) return;
+      event.preventDefault();
+      taking.current(event.dataTransfer.files);
+    };
+    window.addEventListener("dragover", hover);
+    window.addEventListener("drop", drop);
+    return () => {
+      end();
+      window.removeEventListener("dragover", hover);
+      window.removeEventListener("drop", drop);
+    };
+  }, [active]);
+  return over;
+}
+
 /** Why the last thing asked of a draft did not happen. */
 export function MailDraftError({ error, report }: { error: string; report: boolean }) {
   const t = useT();
@@ -85,9 +127,6 @@ export function MailComposer({
   const [review, setReview] = useState<MailDraft | null>(null);
   const box = useRef<HTMLElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const [over, setOver] = useState(false);
-  // It opens beneath the conversation, which can be below the bottom of the window.
-  useEffect(() => box.current?.scrollIntoView?.({ block: "nearest" }), []);
   const reviewing = review === draft;
   const locked = busy !== "" || reviewing;
   const gap = GAP.test(draft.body);
@@ -97,7 +136,11 @@ export function MailComposer({
   const files = draft.files ?? [];
   const blank = !draft.body.trim();
   const canSend = !locked && !attaching && !question && !unfinished && !!draft.to.trim();
-  const take = (list: FileList) => !locked && !attaching && onAttach?.(Array.from(list));
+  const take = (list: FileList) => { if (!locked && !attaching) onAttach?.(Array.from(list)); };
+  const over = useDroppedFiles(!!onAttach && !locked && !attaching, take);
+  // It opens beneath the conversation, which can be below the bottom of the window. Files
+  // that are dragged in bring it back into view.
+  useEffect(() => box.current?.scrollIntoView?.({ block: "nearest" }), [over]);
   const address = (name: "to" | "cc", label: string, first = false) => (
     <MailAddressField label={label} testId={`mail-draft-${name}`} disabled={locked} value={draft[name]}
       autoFocus={first} onChange={(value) => onEdit({ [name]: value })} />
@@ -106,7 +149,7 @@ export function MailComposer({
   return (
     <section
       ref={box}
-      className={"mail-composer" + (over ? " drop" : "")}
+      className="mail-composer"
       data-testid="mail-composer"
       aria-label={draft.reply ? t("Reply") : t("New message")}
       onKeyDown={(event) => {
@@ -115,13 +158,8 @@ export function MailComposer({
           setReview(draft);
         }
       }}
-      onDragOver={(event) => onAttach && event.dataTransfer.types.includes("Files") && setOver(true)}
-      onDragLeave={() => setOver(false)}
-      onDrop={(event) => {
-        setOver(false);
-        take(event.dataTransfer.files);
-      }}
     >
+      {over && <div className="mail-drop" data-testid="mail-drop">{t("Drop files here")}</div>}
       {draft.interrupted && (
         <div className="mail-error" role="alert" data-testid="mail-draft-interrupted">
           {t("A send was interrupted. Check Sent before sending again.")}

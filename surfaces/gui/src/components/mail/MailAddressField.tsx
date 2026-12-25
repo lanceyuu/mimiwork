@@ -11,20 +11,27 @@ export function lastEntry(value: string): number {
   return Math.max(bare.lastIndexOf(","), bare.lastIndexOf(";")) + 1;
 }
 
-/** The people who match what is typed, those with a word that begins with it first. */
+/** Small letters without their accents, so "jose" finds José and "bjorn" Bjørn. */
+const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/ø/g, "o");
+
+/** The people who match every word typed, those with words that begin with them first. */
 export function matchPeople(people: string[], value: string): string[] {
   const cut = lastEntry(value);
-  const typed = value.slice(cut).trim().toLowerCase();
-  if (!typed) return [];
+  const typed = plain(value.slice(cut)).split(/\s+/).filter(Boolean);
+  if (!typed.length) return [];
   const already = value.slice(0, cut).toLowerCase();
-  const begins = (text: string) => {
-    const at = text.toLowerCase().indexOf(typed);
-    return at === 0 || !/[\p{L}\p{N}]/u.test(text[at - 1]);
-  };
+  const begins = (text: string) => typed.every((word) => {
+    for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + 1))
+      if (at === 0 || !/[\p{L}\p{N}]/u.test(text[at - 1])) return true;
+    return false;
+  });
   return people
-    .filter((person) => person.toLowerCase().includes(typed) && !already.includes(addressOf(person).toLowerCase()))
-    .sort((a, b) => Number(begins(b)) - Number(begins(a)))
-    .slice(0, SHOWN);
+    .map((person) => ({ person, text: plain(person) }))
+    .filter(({ person, text }) => typed.every((word) => text.includes(word)) && !already.includes(addressOf(person).toLowerCase()))
+    .map(({ person, text }) => ({ person, first: begins(text) }))
+    .sort((a, b) => Number(b.first) - Number(a.first))
+    .slice(0, SHOWN)
+    .map(({ person }) => person);
 }
 
 const addressOf = (person: string) => person.match(/<([^>]*)>\s*$/)?.[1] ?? person;

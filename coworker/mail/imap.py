@@ -329,6 +329,14 @@ class MailConnection:
             )
         return out
 
+    def recipients(self, folder: str, uids: list[int]) -> list[tuple[str, str]]:
+        """The To and Cc of these messages, and nothing else of them."""
+        found = self._run(
+            folder,
+            lambda imap: _parse_headers(_fetch(imap, _uid_set(uids), "(UID BODY.PEEK[HEADER.FIELDS (TO CC)])")),
+        )
+        return [(item["headers"].get("To", ""), item["headers"].get("Cc", "")) for item in found]
+
     def flags(self, folder: str, low_uid: int) -> dict[int, str]:
         """Flags of every message from `low_uid` up, asked as one range, not a list."""
 

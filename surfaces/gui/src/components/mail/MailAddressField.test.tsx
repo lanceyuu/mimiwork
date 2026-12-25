@@ -22,6 +22,16 @@ describe("matchPeople", () => {
     expect(matchPeople(PEOPLE, "Ana Lopez <ana@example.com>, ")).toEqual([]);
   });
 
+  it("finds a name typed without its accents, and its words in any order", () => {
+    const people = ["José Müller <jm@example.com>", "Juan Andersson <j@example.com>", "Bjørn Dahl <bd@example.com>"];
+    expect(matchPeople(people, "muller jose")).toEqual([people[0]]);
+    expect(matchPeople(people, "JOSÉ")).toEqual([people[0]]);
+    expect(matchPeople(people, "bjorn")).toEqual([people[2]]);
+    expect(matchPeople(people, "jose dahl")).toEqual([]);
+    // "an" is inside Juan and also begins Andersson.
+    expect(matchPeople(["Hanna <h@example.com>", people[1]], "an")[0]).toBe(people[1]);
+  });
+
   it("puts a word that begins with it first, and leaves out who is there already", () => {
     expect(matchPeople(PEOPLE, "an")).toEqual(["Ana Lopez <ana@example.com>", "Juan Perez <juan@example.com>"]);
     expect(matchPeople(PEOPLE, "ANA@example.com, an")).toEqual(["Juan Perez <juan@example.com>"]);

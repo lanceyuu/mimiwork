@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import re
 import threading
@@ -11,6 +12,7 @@ import time
 import pytest
 from mail_fakes import ADDRESS, GMAIL_FOLDERS, FakeMailServer, FakeSMTP, connected_secrets, mail
 
+from coworker.mail.imap import MailError
 from coworker.mail.service import MailService
 from coworker.mail.sync import _Stopped
 from coworker.secrets import SecretStore
@@ -785,6 +787,38 @@ def test_people_already_written_to_come_first_and_machines_are_left_out(tmp_path
     server.add("Sent", mail("e", sender=ADDRESS, to='"Lopez, Ana" <ana@example.com>', days_ago=3), seen=True)
     _synced(service)
     assert service.people()["people"] == ['"Lopez, Ana" <ana@example.com>', "Bo <bo@example.com>", "Cy <cy@example.com>"]
+
+
+def test_people_written_to_long_ago_are_offered_too(tmp_path):
+    # The cache holds two months of mail. Someone last written to in spring was not offered.
+    server, service = _service(tmp_path)
+    for n in range(3):
+        server.add("Sent", mail("old", sender=ADDRESS, to="Émile Roy <emile@example.org>", days_ago=200 + n), seen=True)
+    server.add("Sent", mail("old", sender=ADDRESS, to="Kai <kai@example.org>", days_ago=300,
+                            headers={"Cc": "no-reply@shop.example"}), seen=True)
+    server.add("Sent", mail("new", sender=ADDRESS, to="Ana <ana@example.com>", days_ago=1), seen=True)
+    service._conn.window = functools.partial(service._conn.window, newest=1)
+    _synced(service)
+    everyone = ["Ana <ana@example.com>", "Émile Roy <emile@example.org>", "Kai <kai@example.org>"]
+    assert service.people()["people"] == everyone
+    asked = len(server.commands("FETCH"))
+    _synced(service)
+    assert service.people()["people"] == everyone
+    assert not [c for c in server.commands("FETCH")[asked:] if "(TO CC)" in c[-1]]  # not again at each pass
+    service.forget()
+    assert service.people()["people"] == []
+
+
+def test_trouble_with_old_mail_does_not_stop_a_sync(tmp_path):
+    server, service = _service(tmp_path)
+    server.add("Sent", mail("old", sender=ADDRESS, to="Kai <kai@example.org>", days_ago=300), seen=True)
+
+    def fail(*args):
+        raise MailError("The mail server could not read these messages")
+
+    service._conn.recipients = fail
+    service._sync._loop()
+    assert service.status()["last_error"] == ""
 
 
 def test_the_list_shows_how_a_message_begins_once_its_text_is_here(tmp_path):

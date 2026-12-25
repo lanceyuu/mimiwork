@@ -58,6 +58,8 @@ _SORT_PER_PASS, _SORT_BATCH, _SORT_TRIES, _SORT_MAX_BYTES = 60, 20, 3, 2_000_000
 # of this many of the newest inbox messages, so opening one does not wait for the mail
 # server. A message larger than the second number is downloaded when it is opened.
 _AHEAD, _AHEAD_MAX_BYTES = 100, 2_000_000
+# How many sent messages are looked through for people to offer, and how many are offered.
+_LOOK_BACK, _PEOPLE = 5_000, 3_000
 # Keeping the mailbox up to date while the app is open: how often, how soon after launch,
 # and the longest wait between tries at a mailbox that keeps failing.
 _KEEP_EVERY, _KEEP_FIRST, _KEEP_SLOWEST = 120.0, 5.0, 1800.0
@@ -443,8 +445,9 @@ class MailService:
         return {"ok": True, "messages": [_public(row) for row in self._store.binned(self._account())]}
 
     def people(self) -> dict[str, Any]:
-        """Who the user may be about to write to: everyone in the synced mail, those they
-        have written to themselves first, then the most frequent."""
+        """Who the user may be about to write to: everyone in the synced mail and everyone
+        they wrote to before it, those they have written to themselves first, then the most
+        frequent."""
         account = self._account()
         sent, seen = self._store.folder_for(account, "sent"), {}
         for row in self._store.headers(account):
@@ -458,8 +461,17 @@ class MailService:
                 entry["times"] += 1
                 if name and entry["text"] == address:
                     entry["text"] = _address(name, address)
-        found = sorted(seen.values(), key=lambda entry: (entry["sent"], entry["times"]), reverse=True)
-        return {"ok": True, "people": [entry["text"] for entry in found[:500]]}
+        for key, (text, times) in json.loads(self._store.get("wrote_to") or "{}").items():
+            if key == account.casefold() or triage.automated(key):
+                continue
+            entry = seen.setdefault(key, {"text": text, "sent": 0, "times": 0})
+            entry["before"] = times
+            if "<" not in entry["text"]:
+                entry["text"] = text
+        found = sorted(
+            seen.values(), key=lambda entry: (entry["sent"], entry.get("before", 0), entry["times"]), reverse=True
+        )
+        return {"ok": True, "people": [entry["text"] for entry in found[:_PEOPLE]]}
 
     # -- sorting ---------------------------------------------------------------------
     def _sorting(self) -> bool:
@@ -547,6 +559,32 @@ class MailService:
         self._download_ahead(account, check)
         self._sort(account, check)
         self._draft_ahead(account, check)
+        self._look_back(account, check)
+
+    def _look_back(self, account: str, check: Callable[[], None]) -> None:
+        """Note who the user wrote to before the mail that is kept here, so To and Cc can
+        offer them. Once a month, well before today's mail leaves the cache."""
+        sent, now = self._store.folder_for(account, "sent"), time.time()
+        if not sent or now < float(self._store.get("wrote_to_next") or 0):
+            return
+        # Said first: a server that refuses this is asked again tomorrow, not at each pass.
+        self._store.put("wrote_to_next", str(now + 86_400))
+        people: dict[str, list[Any]] = {}
+        try:
+            _, uids = self._conn.window(sent, days=3650, newest=1, cap=_LOOK_BACK)
+            for end in range(len(uids), 0, -200):  # newest first, so the newest name is kept
+                check()
+                for headers in self._conn.recipients(sent, uids[max(0, end - 200) : end]):
+                    for name, address in _people(*headers):
+                        entry = people.setdefault(address.casefold(), [address, 0])
+                        entry[1] += 1
+                        if name and entry[0] == address:
+                            entry[0] = _address(name, address)
+        except MailError:
+            return
+        check()
+        self._store.put("wrote_to", json.dumps(people, ensure_ascii=False))
+        self._store.put("wrote_to_next", str(now + 30 * 86_400))
 
     def _download_ahead(self, account: str, check: Callable[[], None]) -> None:
         """Download the text of the newest inbox mail that is not in the cache yet, newest
