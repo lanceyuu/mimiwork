@@ -108,3 +108,32 @@ def test_the_export_says_what_the_list_lacks_and_what_the_registry_has_otherwise
     assert out["cited_not_listed"] == ["Longoni et al. (2019)"]
     assert out["differs_from_the_print"][0]["entry"] == "Go, E. (2019). Cues."
     assert "2019" in " ".join(out["differs_from_the_print"][0]["notes"])
+
+
+def test_pages_the_registry_lacks_come_from_the_printed_entry(export, monkeypatch, tmp_path):
+    # Zotero got a paper without volume and pages, though the list prints them (2026-12-25).
+    row = {**ROWS[0], "text": "Luo, X. (2019). Machines. Marketing Science, 38(6), 937\u2013947. https://doi.org/10.1/go", "codes": []}
+    monkeypatch.setattr(refcheck, "check_file", lambda *a, **k: {"ok": True, "counts": {"total": 1}, "entries": [row], "unread": 0, "not_checked": 0})
+    monkeypatch.setattr(scholarly, "ris", lambda doi: {"ok": True, "text": "TY  - JOUR\nTI  - Machines\nER  -"})
+    (only,) = export("paper.docx", "refs.ris")["differs_from_the_print"]
+    assert "taken from the printed entry" in only["notes"][0]
+    text = (tmp_path / "refs.ris").read_text("utf-8")
+    assert "VL  - 38\nIS  - 6\nSP  - 937\nEP  - 947\nER  - " in text and text.count("ER  - ") == 1
+    export("paper.docx", "refs.bib")
+    assert "volume={38}, number={6}, pages={937--947} }" in (tmp_path / "refs.bib").read_text("utf-8")
+
+    row["text"] = "Luo, X. (2019). Machines. In Y. Zu (Ed.), Selling (pp. 12\u201330). Press."  # a chapter: no volume to read
+    (only,) = export("paper.docx", "refs.ris")["differs_from_the_print"]
+    assert "Add them" in only["notes"][0]
+    monkeypatch.setattr(scholarly, "ris", lambda doi: {"ok": True, "text": "TY  - JOUR\nSP  - 937-947\nER  -"})
+    assert export("paper.docx", "refs.ris")["differs_from_the_print"] == []
+
+
+def test_a_long_entry_is_shown_whole(export):
+    # Cut at 300 characters, a DOI lost its last digit and Mimi reported it as a fault in the
+    # manuscript (2026-12-25).
+    text = "Shu, L. (2012). " + "Signing at the beginning " * 14 + "https://doi.org/10.1073/pnas.1209746109"
+    shown = references.summary({"counts": {}, "entries": [{**ROWS[1], "text": text}]}, "paper.docx")["problems"][0]["entry"]
+    assert shown == text
+    huge = references.summary({"counts": {}, "entries": [{**ROWS[1], "text": "word " * 900}]}, "paper.docx")["problems"][0]["entry"]
+    assert len(huge) < 1100 and huge.endswith("\u2026")

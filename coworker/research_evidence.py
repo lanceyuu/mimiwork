@@ -14,11 +14,18 @@ from .scholarly import normalise_doi
 
 # Only compact identifiers survive a read. Never index a whole result as JSON:
 # search tools echo the question, and a failed lookup can echo the requested DOI.
-_LINK = re.compile(r"""https?://[^\s<>"'“”]+|\b10\.\d{4,9}/[^\s<>"'“”]+""", re.I)
+# In "[10.1/x](https://doi.org/10.1/x)" the first one ends where the link's text does.
+_LINK = re.compile(r"""(?:https?://|\b10\.\d{4,9}/)(?:(?!\]\()[^\s<>"'“”])+""", re.I)
 _NAME = r"[^\W\d_][\w'’\-]{0,55}"
 _CITATION = re.compile(
     rf"\b(?P<first>{_NAME})(?:\s+et\s+al\.?|\s+(?:&|and)\s+(?P<second>{_NAME}))?"
     r"(?:\s*\(\s*|,\s*|(?<=al\.)\s+)(?P<year>(?:19|20)\d{2})[a-z]?\b\)?", re.I
+)
+# "Castelo, Bos, and Lehmann (2019)" goes by its first name, like "Castelo et al. (2019)".
+_BIG = rf"(?![a-z]){_NAME}"
+_ALL_AUTHORS = re.compile(
+    rf"\b(?!(?:However|Similarly|Likewise|Moreover|Recently|Finally|Later|Also|See)\b)({_BIG})"
+    rf"(?:,\s+{_BIG}){{1,20}},?\s+(?:&|and)\s+{_BIG}(?=\s*[(,]\s*(?:19|20)\d{{2}})"
 )
 # A reference list turns the name around: "Go, E., & Sundar, S. S. (2019)."
 _AUTHOR = re.compile(rf"({_NAME}),\s?(?:[^\W\d_]\.[\s\-]?)+")
@@ -76,7 +83,7 @@ def _details(text: str):
             if key:
                 yield key, raw.rstrip(".,;:`")
         # A URL can itself contain a fabricated claim in the query string.
-        sentence = _LINK.sub("", sentence)
+        sentence = _ALL_AUTHORS.sub(r"\1 et al.", _LINK.sub("", sentence))
         for match in _CITATION.finditer(sentence):
             first, second, year = match.groups()
             yield (first.casefold(), (second or "").casefold(), year), match.group()

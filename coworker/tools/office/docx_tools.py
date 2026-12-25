@@ -497,13 +497,29 @@ def _track_replacement(para: Any, new_text: str, *, rev_id: int, stamp: str) -> 
                 place(frag, r)
             continue
         if tag in ("delete", "replace") and i2 > i1:
-            deletion = _revision("w:del", rev_id, stamp)
-            rev_id += 1
-            source = None
+            deletion = None
             for frag, r in pieces(i1, i2, deleted=True):
+                earlier = r.getparent() if r.getparent().tag == qn("w:ins") else None
+                # Taking back our own pending words leaves no trace, as in Word: struck
+                # through they would pass for the author's and stay after "Reject all".
+                if earlier is not None and earlier.get(qn("w:author")) == _REV_AUTHOR:
+                    continue
+                if deletion is None or earlier is not None:
+                    deletion = _revision("w:del", rev_id, stamp)
+                    rev_id += 1
+                    if earlier is None:
+                        place(deletion, r)
+                    else:  # somebody else's suggestion, struck but still theirs
+                        theirs = copy.deepcopy(earlier)
+                        for child in list(theirs):
+                            theirs.remove(child)
+                        theirs.set(qn("w:id"), str(rev_id))
+                        rev_id += 1
+                        theirs.append(deletion)
+                        place(theirs, r)
                 deletion.append(frag)
-                source = source or r
-            place(deletion, source)
+                if earlier is not None:
+                    deletion = None
         if tag in ("insert", "replace") and j2 > j1:
             insertion = _revision("w:ins", rev_id, stamp)
             rev_id += 1
@@ -718,6 +734,8 @@ def docx_tools(context: Any) -> list:
     @guard
     def edit_document(path: str, edits: list) -> dict[str, Any]:
         docx = require("docx", "python-docx")
+        from docx.oxml.ns import qn
+
         target = resolve_write(path, roots)
         if not target.is_file():
             raise FileNotFoundError(display_path(target, roots))
@@ -725,20 +743,10 @@ def docx_tools(context: Any) -> list:
             raise ValueError("'edits' must be a non-empty list")
 
         document = docx.Document(str(target))
-        # Rebuild the same index space read_document exposes: non-empty paragraphs and tables,
-        # in document order. Only paragraphs are text-editable.
-        indexed: list[Any] = []
-        paragraphs = {p._element: p for p in document.paragraphs}
-        tables = {t._element: t for t in document.tables}
-        for child in document.element.body.iterchildren():
-            if child in paragraphs:
-                para = paragraphs[child]
-                if para.text.strip():
-                    indexed.append(para)
-            elif child in tables:
-                indexed.append(None)  # a table occupies an index but is not text-editable
-
-        applied = 0
+        # The very numbering read_document shows. Counting here with para.text skipped a
+        # paragraph that was tracked as a whole, and each later edit hit its neighbour.
+        indexed = _indexed_blocks(document)
+        applied, tracked = 0, []
         for edit in edits:
             if not isinstance(edit, dict):
                 raise ValueError("each edit must be an object with 'index' and 'text'")
@@ -750,19 +758,33 @@ def docx_tools(context: Any) -> list:
             para = indexed[index]
             if para is None:
                 raise ValueError(f"block {index} is a table; edit_document only edits text blocks")
-            # Write into the first run so its formatting (font, bold, size) is kept, and drop
-            # the rest — replacing paragraph.text outright would discard the run styling.
-            runs = para.runs
-            if runs:
-                runs[0].text = str(edit.get("text") or "")
-                for extra in runs[1:]:
+            text = str(edit.get("text") or "")
+            if any(para._element.find(qn(tag)) is not None for tag in ("w:ins", "w:del")):
+                # Overwriting would mix the new text with the pending changes and lose what
+                # the author wrote, which they can still get back by rejecting them.
+                _track_replacement(para, text, rev_id=_next_revision_id(document), stamp=_revision_stamp())
+                tracked.append(index)
+            elif para.runs:
+                # Write into the first run so its formatting (font, bold, size) is kept, and
+                # empty the rest, a link's text too: para.runs does not list it.
+                first = para.runs[0]
+                first.text = text
+                own = set(first._element.iter(qn("w:t")))
+                for extra in para.runs[1:]:
                     extra.text = ""
+                for t in para._element.iter(qn("w:t")):
+                    if t not in own:
+                        t.text = ""
             else:
-                para.text = str(edit.get("text") or "")
+                para.text = text
             applied += 1
 
         document.save(str(target))
-        return {"path": display_path(target, roots), "edited": applied}
+        out: dict[str, Any] = {"path": display_path(target, roots), "edited": applied}
+        if tracked:
+            out["tracked"] = tracked
+            out["note"] = "The blocks under 'tracked' already had tracked changes, so these edits are tracked too."
+        return out
 
     @guard
     def revise_document(path: str, edits: list) -> dict[str, Any]:

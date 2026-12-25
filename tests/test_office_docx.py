@@ -211,13 +211,13 @@ def test_revise_document_writes_tracked_changes_and_a_plain_review(tools):
             "inserted": "rose 12% year on year",
         }
     ]
-    # Dropping a word in the middle: one deletion, nothing else touched.
+    # Taking back a word of her own: gone, and not listed as the author's.
     revise("draft.docx", [{"index": 1, "text": "Sales rose year on year."}])
     assert read("draft.docx", revisions=True)["revisions"] == [
         {
             "index": 1,
             "author": "Mimi",
-            "deleted": "went up a lot12% ",
+            "deleted": "went up a lot",
             "inserted": "rose year on year",
         }
     ]
@@ -414,3 +414,80 @@ def test_a_rewritten_sentence_is_tracked_in_readable_pieces(tools):
     assert (doc["revisions"][1]["deleted"], doc["revisions"][1]["inserted"]) == ("a … old", "one … new")
     again = revise("r.docx", edits)
     assert again["applied"] == 0 and "already" in again["note"]
+
+
+def test_an_edit_after_a_tracked_rewrite_lands_on_the_paragraph_it_names(tools):
+    # The edit skipped the rewritten paragraph, so every number after it was one off: the
+    # heading below was overwritten, and the text under it became "Discussion" (2026-12-25).
+    docx, (by_name, ws) = pytest.importorskip("docx"), tools
+    by_name["write_document"]("paper.docx", [
+        {"type": "paragraph", "text": "Human cues caused trust."},
+        {"type": "heading", "text": "Discussion", "level": 1},
+        {"type": "paragraph", "text": "Our findings prove it."},
+    ])
+    by_name["revise_document"]("paper.docx", [{"index": 0, "text": "[Report the model here.]"}])
+    assert by_name["edit_document"]("paper.docx", [{"index": 2, "text": "Our findings suggest it."}])["edited"] == 1
+    read = by_name["read_document"]("paper.docx", revisions=True)
+    assert [b["text"] for b in read["blocks"]] == ["[Report the model here.]", "Discussion", "Our findings suggest it."]
+
+    # The rewritten paragraph itself can be edited, and what the author wrote stays recoverable.
+    out = by_name["edit_document"]("paper.docx", [{"index": 0, "text": "[Report the adjusted model here.]"}])
+    assert out["tracked"] == [0]
+    read = by_name["read_document"]("paper.docx", revisions=True)
+    assert [b["text"] for b in read["blocks"]] == ["[Report the adjusted model here.]", "Discussion", "Our findings suggest it."]
+    assert "Human cues caused trust." in docx.Document(str(ws / "paper.docx")).element.xml
+
+
+def test_an_edit_of_a_paragraph_with_a_link_leaves_only_the_new_text(tools):
+    docx, (by_name, ws) = pytest.importorskip("docx"), tools
+    from docx.oxml import OxmlElement
+
+    document = docx.Document()
+    para = document.add_paragraph("Go, E. (2018). ")
+    link = OxmlElement("w:hyperlink")
+    link.append(para.add_run("https://doi.org/10.1/x")._element)
+    para._element.append(link)
+    document.save(str(ws / "refs.docx"))
+    by_name["edit_document"]("refs.docx", [{"index": 0, "text": "Go, E. (2019). https://doi.org/10.1/x"}])
+    assert by_name["read_document"]("refs.docx")["blocks"][0]["text"] == "Go, E. (2019). https://doi.org/10.1/x"
+
+
+def _rejected(path) -> str:
+    """What "Reject all" in Word leaves: insertions go, deletions come back."""
+    import docx
+    from docx.oxml.ns import qn
+
+    body = docx.Document(str(path)).element.body
+    for ins in list(body.iter(qn("w:ins"))):
+        ins.getparent().remove(ins)
+    return "".join(t.text or "" for t in body.iter(qn("w:t"), qn("w:delText")))
+
+
+def test_rejecting_everything_after_two_rounds_gives_the_original_back(tools):
+    # The words Mimi replaced in her own first suggestion were kept as if the author had
+    # written them, so "Reject all" left them in the manuscript (2026-12-25).
+    by_name, ws = tools
+    original = "Human cues caused trust in every shop."
+    by_name["write_document"]("paper.docx", [{"type": "paragraph", "text": original}])
+    by_name["revise_document"]("paper.docx", [{"index": 0, "text": "[Report the model. No result is asserted here.]"}])
+    by_name["revise_document"]("paper.docx", [{"index": 0, "text": "[Report the adjusted model. No results are asserted.]"}])
+    assert by_name["read_document"]("paper.docx")["blocks"][0]["text"] == "[Report the adjusted model. No results are asserted.]"
+    assert _rejected(ws / "paper.docx") == original
+
+
+def test_words_somebody_else_suggested_stay_on_record_when_they_are_struck(tools):
+    docx, (by_name, ws) = pytest.importorskip("docx"), tools
+    by_name["write_document"]("paper.docx", [{"type": "paragraph", "text": "Cues raise trust in most shops."}])
+    by_name["revise_document"]("paper.docx", [{"index": 0, "text": "Cues often raise trust in most shops."}])
+    path = ws / "paper.docx"
+    document = docx.Document(str(path))
+    from docx.oxml.ns import qn
+
+    for ins in document.element.body.iter(qn("w:ins")):
+        ins.set(qn("w:author"), "A colleague")
+    document.save(str(path))
+    by_name["revise_document"]("paper.docx", [{"index": 0, "text": "Cues raise trust in most shops."}])
+    assert by_name["read_document"]("paper.docx")["blocks"][0]["text"] == "Cues raise trust in most shops."
+    assert _rejected(path) == "Cues raise trust in most shops."
+    (ins,) = docx.Document(str(path)).element.body.iter(qn("w:ins"))
+    assert ins.get(qn("w:author")) == "A colleague" and "often" in "".join(t.text for t in ins.iter(qn("w:delText")))

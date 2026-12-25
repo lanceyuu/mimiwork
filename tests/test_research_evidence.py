@@ -114,6 +114,30 @@ def test_a_reference_list_and_the_check_of_it_are_sources_too():
         assert bool(sources.unmatched("Longoni et al. (2019) is missing.")) == (name == "read_document")
 
 
+def test_a_work_with_its_authors_written_out_is_known_by_the_first():
+    # "Castelo, Bos, and Lehmann (2019)" was read as "Lehmann (2019)" and questioned (2026-12-25).
+    sources = ResearchEvidence()
+    sources.observe("find_papers", {"papers": [{"authors": ["Noah Castelo", "Maarten Bos", "Donald Lehmann"], "year": 2019}]})
+    for said in ("Castelo, Bos, and Lehmann (2019) agree.", "**Castelo, Bos, & Lehmann (2019)**", "However, Castelo, Bos, and Lehmann (2019) differ.", "See (Castelo, Bos & Lehmann, 2019)."):
+        assert not sources.unmatched(said)
+    assert sources.unmatched("Castelo, Bos, and Lehmann (2017) agree.") == ["Castelo et al. (2017)"]
+    assert sources.unmatched("Bos, Castelo, and Lehmann (2019) agree.") and sources.unmatched("Lehmann (2019) agrees.")
+
+
+def test_an_identifier_written_as_a_link_is_read_without_the_markup():
+    # "[10.1177/…](https://doi.org/10.1177/…)" was read as one long DOI, so a correct answer
+    # was questioned and written a second time (2026-12-25).
+    sources = ResearchEvidence()
+    sources.observe("check_references", {"problems": [{"entry": "", "notes": [], "record": "https://doi.org/10.1177/0022243719851788"}]})
+    old = "10.1130/0091-7613(1988)016[0234:DOSATO]2.3.CO;2"  # brackets of its own
+    sources.observe("check_references", {"problems": [{"entry": "", "notes": [], "record": f"https://doi.org/{old}"}]})
+    for doi in ("10.1177/0022243719851788", old):
+        assert not sources.unmatched(f"The DOI [{doi}](https://doi.org/{doi}) gives **2019**.")
+        assert not sources.unmatched(f"[https://doi.org/{doi}](https://doi.org/{doi})")
+    assert sources.unmatched("See [10.1177/0022243719851788](https://doi.org/10.1177/9999).")
+    assert sources.unmatched("See [10.1177/9999](https://doi.org/10.1177/0022243719851788).")
+
+
 def test_a_reference_in_an_abstract_does_not_vouch_for_other_names_in_its_sentence():
     sources = ResearchEvidence()
     sources.observe("read_document", {"blocks": [{"text": "In Oslo, A. Berg met Smith (2020)."}]})
@@ -123,6 +147,7 @@ def test_a_reference_in_an_abstract_does_not_vouch_for_other_names_in_its_senten
 @pytest.mark.parametrize("text", [
     "\n" * 120_000, "Ab, C. " * 17_000, "Ab Cd Ef Gh, C. & " * 6_000, "a-" * 60_000, "1. " * 40_000,
     "Ab, C.; … , " * 10_000, ("Ab Cd Ef Gh, C. & " * 20 + "\n") * 330, "Ab, C. (\n" * 13_000,
+    "Ab, " * 30_000, "Ab, Cd, and Ef (2019) " * 5_000, ("Ab, " * 30 + "and ") * 900,
 ])
 def test_a_long_odd_document_does_not_hold_up_the_app(text):
     start = time.perf_counter()

@@ -55,10 +55,15 @@ _SCHEMA = {
 }
 
 
+def _shown(entry: str) -> str:
+    # Never cut within reach of a real entry: a DOI without its last digit reads as a wrong DOI.
+    return entry if len(entry) <= 1000 else entry[:1000] + "\u2026"
+
+
 def summary(result: dict[str, Any], path: str) -> dict[str, Any]:
     problems = [
         {
-            "entry": row["text"][:300],
+            "entry": _shown(row["text"]),
             "group": _GROUP_WORDS[row["group"]],
             "notes": [refcheck.describe(c["code"], c["params"]) for c in row["codes"]],
             "record": (row.get("record") or {}).get("link"),
@@ -205,6 +210,29 @@ def _export_one(row: dict[str, Any], bib: bool) -> "tuple[str, bool]":
     return text, True
 
 
+_IN_JOURNAL = re.compile(r",\s*(\d+)\s*(?:\(([^()]{1,20})\))?,\s*(\w?\d+)\s*[\u2013-]\s*(\w?\d+)\b")
+
+
+def _with_pages(printed: str, saved: str, bib: bool) -> "tuple[str, list[str]]":
+    """Some publishers register no pages, and the entry then reaches Zotero without them. The
+    user's own list usually prints them: (the entry with them, what to tell the user)."""
+    if re.search(r"^SP  -|\bpages\s*=", saved, re.M | re.I) or not re.search(r"\d\s*[\u2013-]\s*\w?\d+\b(?!/)", printed.split("http")[0]):
+        return saved, []
+    found = _IN_JOURNAL.search(printed)
+    if not found:
+        return saved, ["The registered record has no page numbers. Add them from the printed entry."]
+    volume, issue, first, last = found.groups()
+    if bib:
+        new = {"volume": volume, "number": issue, "pages": f"{first}--{last}"}
+        more = [f"{k}={{{v}}}" for k, v in new.items() if v and not re.search(rf"\b{k}\s*=", saved, re.I)]
+        saved = re.sub(r",?\s*\}\s*$", lambda _: f", {', '.join(more)} }}", saved)
+    else:
+        new = {"VL": volume, "IS": issue, "SP": first, "EP": last}
+        more = [f"{k}  - {v}" for k, v in new.items() if v and not re.search(rf"^{k}  -", saved, re.M)]
+        saved = re.sub(r"\nER  -\s*$", lambda _: "\n" + "\n".join(more) + "\nER  -", saved)
+    return saved, ["The registered record has no page numbers, so they were taken from the printed entry."]
+
+
 def make_export_references_tool(
     *, roots: Any, provider: Any, model: "str | Callable[[], str]", secrets: Optional[SecretStore] = None
 ) -> Callable[..., Any]:
@@ -223,7 +251,8 @@ def make_export_references_tool(
         bib, rows = target.suffix.lower() == ".bib", result["entries"]
         with ThreadPoolExecutor(max_workers=3) as pool:
             made = list(pool.map(lambda row: _export_one(row, bib), rows))
-        texts = [text for text, _ in made]
+        paged = [_with_pages(row["text"], text, bib) if ok else (text, []) for row, (text, ok) in zip(rows, made)]
+        texts = [text for text, _ in paged]
         if bib:  # the registry names two papers of one author and year alike
             seen: dict[str, int] = {}
             for i, text in enumerate(texts):
@@ -239,13 +268,14 @@ def make_export_references_tool(
             "saved_to": display_path(target, roots),
             "references": len(rows),
             "from_the_registry": sum(ok for _, ok in made),
-            "check_by_hand": [row["text"][:300] for row, (_, ok) in zip(rows, made) if not ok],
-            "retracted": [row["text"][:300] for row in rows if row["group"] == "retracted"],
+            "check_by_hand": [_shown(row["text"]) for row, (_, ok) in zip(rows, made) if not ok],
+            "retracted": [_shown(row["text"]) for row in rows if row["group"] == "retracted"],
         }
         out["differs_from_the_print"] = [
-            {"entry": row["text"][:300], "notes": notes}
-            for row, (_, ok) in zip(rows, made)
-            if ok and (notes := [refcheck.describe(c["code"], c["params"]) for c in row["codes"] if c["code"] in _DIFFERS])
+            {"entry": _shown(row["text"]), "notes": notes}
+            for row, (_, ok), (_, pages) in zip(rows, made, paged)
+            if ok and (notes := [refcheck.describe(c["code"], c["params"]) for c in row["codes"] if c["code"] in _DIFFERS]
+                       + pages)
         ]
         if lacking := (result.get("cited") or {}).get("cited_not_listed"):
             out["cited_not_listed"] = lacking
