@@ -126,7 +126,9 @@ test("a message is passed on with its file, to someone offered while typing", as
 });
 
 test("a wide email is drawn to fit, in the whole pane, and a link far down says where it goes", async ({ page }, testInfo) => {
-  const cells = Array.from({ length: 9 }, (_, i) => `<td>Column number ${i + 1}</td>`).join("");
+  // Wide by its own measure, not by its letters: those are a fifth wider in WebKit on Linux,
+  // where the email then met the smallest size it is drawn at and rightly scrolled sideways.
+  const cells = Array.from({ length: 9 }, (_, i) => `<td><div style="width:118px;overflow:hidden">Column number ${i + 1}</div></td>`).join("");
   const html = `<table style="white-space:nowrap"><tr>${cells}</tr></table>${"<p>One more line.</p>".repeat(90)}<a id="deep" href="https://example.com/deep">Read more</a>`;
   await page.route("**/v1/mail/message?**", (route) =>
     route.fulfill({ json: { ok: true, ...MAIL_MESSAGES["INBOX/3"], html, draft: "" } }));
