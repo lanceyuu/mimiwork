@@ -117,6 +117,17 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
   return items;
 }
 
+type ToolItem = Extract<Item, { kind: "tool" }>;
+
+// A step's result goes to the line of its own call: Mimi opens several pages at once, and
+// those lines share a name. Without an id (an older server), the last one still running.
+export function finishTool(items: Item[], name: string, result: Partial<ToolItem>, callId?: string): Item[] {
+  const running = (it: Item): it is ToolItem => it.kind === "tool" && it.name === name && it.status === "…";
+  let at = callId ? items.findIndex((it) => running(it) && (it.callId ?? it.id) === callId) : -1;
+  for (let i = items.length - 1; at < 0 && i >= 0; i--) if (running(items[i])) at = i;
+  return items.map((it, i) => (i === at ? { ...(it as ToolItem), ...result } : it));
+}
+
 export function userItemFromContent(content: any): Extract<Item, { kind: "user" }> {
   if (typeof content === "string") return { kind: "user", text: content };
   if (!Array.isArray(content)) return { kind: "user", text: "" };

@@ -127,6 +127,22 @@ describe("TurnGroup (Transcript §33)", () => {
     expect(last()).toBe("Running ls✓ approved");
   });
 
+  it("a page that did not open is not told as read, and a detour is not a failure", () => {
+    const step = (url: string, status: string, preview: string): Item => ({ kind: "tool", id: url, name: "web_fetch", args: { url }, status, preview });
+    render(<Transcript running items={[
+      { kind: "user", text: "find it" },
+      step("https://open.org/a", "ok", '{"url": "https://open.org/a", "text": "hello"}'),
+      step("https://blocked.org/a", "ok", '{"error": "403: this site blocks automated reading."}'),
+      step("https://guessed.org/a", "not_opened", "This page was not opened"),
+    ]} onApprove={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("turn-activity-summary"));
+    expect(screen.getAllByTestId("turn-step").map((row) => row.textContent)).toEqual([
+      "●Read a web page — open.orgraw",
+      "●Could not open a web page — blocked.orgraw",
+      "●Could not open a web page — guessed.orgraw",
+    ]);
+  });
+
   it("declined approvals keep their own 'Wanted to' row and surface on the folded line", () => {
     const items: Item[] = [
       { kind: "tool", id: "t1", name: "read_file", args: { path: "a.md" }, status: "ok" },

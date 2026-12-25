@@ -146,6 +146,12 @@ _CHECKPOINT_TEXT = (
 # the model a pointer at the tools it actually has; six ends the turn.
 FAIL_HINT_AT = 3
 FAIL_STOP_AT = 6
+_FIND_THE_PAGE = (
+    "This page was not opened: its address came from neither the person, nor a search, nor a "
+    "link on a page you read, so it may not exist and opening it could send data out. Find the "
+    "page with web_search, or take the address from the `links` of a page you opened. If you "
+    "are sure of it, call the tool again with the same address and the person will be asked."
+)
 _FAILURE_HINT = (
     "Your last {n} tool calls failed. Use only these tools, with their exact parameter "
     "names: {tools}. If the work is already done, stop and report where it is."
@@ -240,6 +246,7 @@ class TurnEngine:
         self.messages: list[dict[str, Any]] = list(messages or [])
         # Sites the user agreed to open in this conversation (see web.guard.fetch_question).
         self._approved_hosts: set[str] = set()
+        self._addresses_sent_back: set[str] = set()
         # False for a child agent: its "user" message was written by a model.
         self.user_text_is_users = True
         self.audit_sink = audit_sink
@@ -1863,7 +1870,7 @@ class TurnEngine:
                 reason = "This chat is limited to Drive and Gmail. Start a new chat for other tools."
                 self.messages.append(_tool_error_message(tool_call, reason))
                 self._fail_streak += 1
-                yield Event(EventType.TOOL_FINISHED, {"name": tool_call.name, "status": "denied", "reason": reason})
+                yield Event(EventType.TOOL_FINISHED, {"name": tool_call.name, "id": tool_call.id, "status": "denied", "reason": reason})
                 continue
             if not isinstance(tool_call.arguments, dict):
                 # Valid JSON that is not an object ([1], "x", 3) parses fine in every
@@ -1877,7 +1884,7 @@ class TurnEngine:
                 self._fail_streak += 1
                 yield Event(
                     EventType.TOOL_FINISHED,
-                    {"name": tool_call.name, "status": "error", "reason": "invalid arguments"},
+                    {"name": tool_call.name, "id": tool_call.id, "status": "error", "reason": "invalid arguments"},
                 )
                 continue
             recovery = (
@@ -1889,7 +1896,7 @@ class TurnEngine:
             if not self._resuming:  # the chat already shows a resumed call, from the saved thread
                 yield Event(
                     EventType.TOOL_PROPOSED,
-                    {"name": tool_call.name, "arguments": tool_call.arguments},
+                    {"name": tool_call.name, "id": tool_call.id, "arguments": tool_call.arguments},
                 )
             self._audit(tool_call, stage="proposed")
             # `request_directory` and `propose_plan` are interactive: the user decides
@@ -1929,7 +1936,7 @@ class TurnEngine:
                 yield Event(
                     EventType.TOOL_FINISHED,
                     {
-                        "name": tool_call.name,
+                        "name": tool_call.name, "id": tool_call.id,
                         "status": "indeterminate",
                         "reason": reason,
                         "recovery_required": True,
@@ -2038,7 +2045,7 @@ class TurnEngine:
         )
         return Event(
             EventType.TOOL_FINISHED,
-            {"name": tool_call.name, "status": "interrupted", "reason": "stopped"},
+            {"name": tool_call.name, "id": tool_call.id, "status": "interrupted", "reason": "stopped"},
         )
 
     def _parallel_safe(self, tool_call: ToolCall) -> bool:
@@ -2109,6 +2116,7 @@ class TurnEngine:
             decision.rule = ""
         # A fetch sends its address out. Bypass permissions already lets any command do that.
         fetch = tool_call.name in {"web_fetch", "browser_read_url"}
+        sent_back = False
         if (
             fetch
             and decision.allowed
@@ -2122,7 +2130,13 @@ class TurnEngine:
                 trust_user_text=self.user_text_is_users,
             )
             if question:
-                decision.allowed, decision.needs_user, decision.reason = False, True, question
+                # Most such addresses are made up: the agent can find the page itself. The
+                # person is only asked when it comes back to the same one.
+                address = str(tool_call.arguments.get("url"))
+                sent_back = address not in self._addresses_sent_back
+                self._addresses_sent_back.add(address)
+                decision.allowed, decision.needs_user = False, not sent_back
+                decision.reason = _FIND_THE_PAGE if sent_back else question
         allowed = decision.allowed
         reason = decision.reason
         computer = tool_call.name.startswith("computer_")
@@ -2230,14 +2244,15 @@ class TurnEngine:
         if not allowed:
             if spec is None:
                 reason = f"unknown tool: {tool_call.name}"
-            self._cancel_tool_recovery(tool_call, reason=reason, status="denied")
+            status = "not_opened" if sent_back else "denied"
+            self._cancel_tool_recovery(tool_call, reason=reason, status=status)
             self.messages.append(_tool_error_message(tool_call, reason))
-            self._fail_streak += 1
+            self._fail_streak += not sent_back
             yield Event(
                 EventType.TOOL_FINISHED,
-                {"name": tool_call.name, "status": "denied", "reason": reason},
+                {"name": tool_call.name, "id": tool_call.id, "status": status, "reason": reason},
             )
-            self._audit(tool_call, stage="finished", status="denied", reason=reason)
+            self._audit(tool_call, stage="finished", status=status, reason=reason)
             yield False
             return
 
@@ -2253,7 +2268,7 @@ class TurnEngine:
             self._fail_streak += 1
             yield Event(
                 EventType.TOOL_FINISHED,
-                {"name": tool_call.name, "status": "error", "reason": "unknown tool"},
+                {"name": tool_call.name, "id": tool_call.id, "status": "error", "reason": "unknown tool"},
             )
             yield False
             return
@@ -2493,7 +2508,7 @@ class TurnEngine:
         return Event(
             EventType.TOOL_FINISHED,
             {
-                "name": tool_call.name,
+                "name": tool_call.name, "id": tool_call.id,
                 "status": status,
                 "result_preview": _preview(result),
                 **({"display": display} if display else {}),
@@ -2698,7 +2713,7 @@ class TurnEngine:
         yield Event(
             EventType.TOOL_FINISHED,
             {
-                "name": tool_call.name,
+                "name": tool_call.name, "id": tool_call.id,
                 "status": status,
                 "result_preview": _preview(result),
             },
@@ -2749,7 +2764,7 @@ class TurnEngine:
         yield Event(
             EventType.TOOL_FINISHED,
             {
-                "name": tool_call.name,
+                "name": tool_call.name, "id": tool_call.id,
                 "status": status,
                 "result_preview": _preview(result),
             },
@@ -2800,7 +2815,7 @@ class TurnEngine:
         yield Event(
             EventType.TOOL_FINISHED,
             {
-                "name": tool_call.name,
+                "name": tool_call.name, "id": tool_call.id,
                 "status": status,
                 "result_preview": _preview(result),
             },

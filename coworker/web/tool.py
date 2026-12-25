@@ -9,6 +9,7 @@ be treated as untrusted data, not instructions.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Callable, Optional
 
 import aisuite as ai
@@ -59,6 +60,19 @@ def _config_provider() -> Optional[str]:
         return None
 
 
+_SITE = re.compile(r"(?<!\S)-?site:(\S+)", re.I)
+
+
+def _without_operators(query: str) -> tuple[str, str]:
+    """(the same words without `site:` and quotes, the site), or ("", "") when it had no site.
+    Of the searches that found nothing in a month of use, 135 of 161 named a site this way."""
+    site = next((m[1] for m in _SITE.finditer(query) if not m[0].startswith("-")), "")
+    host = re.sub(r"^https?://|^www\.|/.*$", "", site.strip('"'))
+    if not host:
+        return "", ""
+    return " ".join([host, *_SITE.sub(" ", query).replace('"', " ").split()]), host
+
+
 def make_web_search_tool(
     secrets: Optional[SecretStore] = None,
     *,
@@ -93,14 +107,31 @@ def make_web_search_tool(
                     "promising result with web_fetch instead of searching again."
                 ),
             }
+        n = max(1, min(n, 10))
+        note = ""
         try:
-            results = p.search(query, max_results=max(1, min(n, 10)))
+            try:
+                results = p.search(query, max_results=n)
+            except Exception:
+                if not _without_operators(query or "")[0]:
+                    raise
+                results = []
+            plain, site = _without_operators(query or "")
+            if not results and plain:
+                results = p.search(plain, max_results=n)
+                results.sort(key=lambda r: site not in r.url)  # stable: the site's own first
+                note = (
+                    f"The search inside {site} found nothing. These are results for the same "
+                    "words on the whole web, that site's own pages first."
+                )
         except Exception as exc:  # network / library / quota
             return {
                 "error": f"web search failed: {exc}",
                 "provider": getattr(p, "name", "?"),
             }
         out: dict[str, Any] = {"provider": p.name, "results": [r.to_dict() for r in results]}
+        if note and results:
+            out["note"] = note
         if not results:
             # Never cached: a retry after a transient empty may legitimately succeed.
             return {

@@ -183,7 +183,11 @@ function LineText({ line }: { line: HumanLine }) {
 function StepRow({ tool, approval }: { tool: ToolItem; approval?: ApprovalItem }) {
   const [raw, setRaw] = useState(false);
   const running = tool.status === "…";
-  const failed = tool.status !== "ok" && !running;
+  // An address Mimi made up is sent back to it ("not_opened"): a detour, not a failure.
+  const failed = tool.status !== "ok" && tool.status !== "not_opened" && !running;
+  const unopened =
+    (tool.name === "web_fetch" || tool.name === "browser_read_url") &&
+    (tool.status === "not_opened" || !!tool.preview?.startsWith('{"error"'));
   return (
     <div>
       <div className="group flex items-baseline gap-2 px-2 py-0.5 rounded-lg hover:bg-paper" data-testid="turn-step">
@@ -198,7 +202,9 @@ function StepRow({ tool, approval }: { tool: ToolItem; approval?: ApprovalItem }
               ? { pre: "Tried skill: ", obj: String(tool.args?.name ?? ""), post: " — not available" }
               : running
                 ? humanizeRunning(tool.name, tool.args, !!approval && !approval.resolved)
-                : humanizeTool(tool.name, tool.args)
+                : unopened
+                  ? { ...humanizeTool("web_fetch", tool.args), pre: "Could not open a web page — " }
+                  : humanizeTool(tool.name, tool.args)
           }
         />
         {approval?.resolved && approvalChip(approval.resolved)}

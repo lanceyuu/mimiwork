@@ -28,7 +28,7 @@ import ipaddress
 import json
 import re
 import socket
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 MAX_REDIRECTS = 5
@@ -187,9 +187,14 @@ def get_checked(client, url: str, *, max_redirects: int = MAX_REDIRECTS):
 # -- where an address came from ---------------------------------------------------
 # A fetch also sends: whoever runs the host reads its path and query. Hostile text can ask
 # for "https://its-host/?d=<your file>", so an address the user or a search never gave asks.
+# A link on a page the agent read was written before it saw anything of the user's, so it
+# opens as it stands: only that address, never another one on its site.
 
 # Beyond the host's name, a longer address can carry a passage of the user's data.
 MAX_UNASKED_URL_CHARS = 200
+# Links to sites that only a page named, per conversation. Each is a choice the page could
+# read something from: one link per letter spells a password.
+MAX_LINKS_TO_NEW_SITES = 25
 # Public reference sites every literature search ends on; what is sent there reaches
 # nobody who could have planted it.
 _REFERENCE_HOSTS = frozenset({
@@ -197,6 +202,7 @@ _REFERENCE_HOSTS = frozenset({
     "semanticscholar.org", "nih.gov", "wikipedia.org",
 })
 _SEARCH_TOOLS = frozenset({"web_search", "find_papers"})
+_PAGE_TOOLS = frozenset({"web_fetch", "browser_read_url"})
 _URL = re.compile(r"https?://[^\s<>\"'`]+", re.I)
 _DOMAIN = re.compile(r"(?<![\w@.-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?![\w-])", re.I)
 # Our own result fields. Inside a snippet the quotes are escaped, so text a page wrote
@@ -210,6 +216,33 @@ def _host(url: str) -> str:
     except ValueError:
         return ""
     return host.removeprefix("www.")
+
+
+def _exact(url: str) -> str:
+    return re.sub(r"^https?://(www\.)?", "", url.split("#", 1)[0].rstrip("/"), flags=re.I)
+
+
+def _is_link(
+    url: str, messages: Iterable[dict[str, Any]], given: set[str], known: Callable[[str], int]
+) -> bool:
+    """Whether a page the agent read links to exactly this address.
+
+    Only a page it reached by an exact address itself (given, or a link before): one it put
+    together can come back as a link with whatever was added ("You are leaving for ...")."""
+    exact = {_exact(u) for u in given}
+    pages: dict[Any, str] = {}
+    for message in messages:
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            if function.get("name") in _PAGE_TOOLS:
+                for address in _RESULT_URL.findall(str(function.get("arguments") or "")):
+                    pages[call.get("id")] = json.loads(address)
+        content = message.get("content")
+        if message.get("role") == "tool" and isinstance(content, str):
+            if _exact(pages.get(message.get("tool_call_id"), "")) in exact:
+                exact.update(_exact(json.loads(u)) for u in _RESULT_URL.findall(content))
+    followed = {_exact(u) for u in pages.values() if not known(_host(u))} & exact - {_exact(url)}
+    return _exact(url) in exact and len(followed) < MAX_LINKS_TO_NEW_SITES
 
 
 def _given(messages: Iterable[dict[str, Any]], trust_user_text: bool) -> tuple[set[str], set[str]]:
@@ -248,21 +281,27 @@ def fetch_question(
     trust_user_text: bool = True,
 ) -> Optional[str]:
     """Why the user should see this address before it is fetched, or None when it is one
-    they gave, a search result, or an ordinary page on a site from either."""
+    they gave, a search result, an ordinary page on a site from either, or a link on a page."""
     if not isinstance(url, str) or not _host(url):
         return None  # the tool refuses it with its own explanation
+    messages = list(messages)
     hosts, urls = _given(messages, trust_user_text)
-    if url in urls:
-        return None
+    hosts.update(approved, _REFERENCE_HOSTS)
+
+    def known(host: str) -> int:
+        """How much of the name belongs to a site from the user or a search."""
+        return max((len(h) for h in hosts if host == h or host.endswith("." + h)), default=0)
+
     host = _host(url)
-    known = [h for h in {*hosts, *approved, *_REFERENCE_HOSTS} if host == h or host.endswith("." + h)]
-    if not known:
-        return f"This address did not come from you or a search result: {host}. Opening it sends the whole address to that site."
+    question = None
+    if not known(host):
+        question = f"This address did not come from you or a search result: {host}. Opening it sends the whole address to that site."
     # Counted past the known name, so data hidden in a subdomain or a login counts too.
-    extra = len(url) - len(max(known, key=len)) - len("https://")
-    if extra > MAX_UNASKED_URL_CHARS or "@" in urlsplit(url).netloc:
-        return f"This address is unusually long and could carry your data to {host}. Opening it sends the whole address to that site."
-    return None
+    elif len(url) - known(host) - len("https://") > MAX_UNASKED_URL_CHARS or "@" in urlsplit(url).netloc:
+        question = f"This address is unusually long and could carry your data to {host}. Opening it sends the whole address to that site."
+    if not question or url in urls or _is_link(url, messages, urls, known):
+        return None
+    return question
 
 
 def url_host(url: Any) -> str:

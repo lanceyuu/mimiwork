@@ -179,6 +179,8 @@ class ResearchEvidence:
                         self.pages.setdefault(url, set()).add(key)
                     if len(self.keys) >= _MAX_KEYS:
                         break
+            for row in _rows(result.get("links")):
+                self._add_text(row.get("url"))
         else:
             for passage in _file_passages(name, result):
                 self._add_text(passage)

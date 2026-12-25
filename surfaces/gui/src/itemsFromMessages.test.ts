@@ -2,7 +2,7 @@
 // counts) must surface on the replayed tool item — and only there; the
 // agent-visible content string carries no trace.
 import { describe, expect, it } from "vitest";
-import { itemsFromMessages } from "./itemsFromMessages";
+import { finishTool, itemsFromMessages } from "./itemsFromMessages";
 
 describe("itemsFromMessages _display sidecar", () => {
   it("attaches hidden counts to the matching tool item", () => {
@@ -198,4 +198,20 @@ it("opens the right account from a saved usage line without offering a retry", (
   expect(itemsFromMessages([{ role: "notice", kind: "task_usage", site: "cn", text }])).toEqual([
     { kind: "notice", text, tone: "info", activitySite: "cn" },
   ]);
+});
+
+describe("finishTool", () => {
+  // Mimi opens several pages in one step, and they finish in the order they were asked for.
+  const step = (callId: string) => ({ kind: "tool" as const, id: callId, callId, name: "web_fetch", args: {}, status: "…" });
+
+  it("puts each result on its own line", () => {
+    const items = finishTool([step("a"), step("b"), step("c")], "web_fetch", { status: "ok", preview: "page a" }, "a") as any[];
+    expect(items.map((i) => i.preview)).toEqual(["page a", undefined, undefined]);
+    expect(items.map((i) => i.status)).toEqual(["ok", "…", "…"]);
+  });
+
+  it("still finds the line of a call without an id", () => {
+    const items = finishTool([{ ...step("x"), callId: undefined }], "web_fetch", { status: "ok" }) as any[];
+    expect(items[0].status).toBe("ok");
+  });
 });

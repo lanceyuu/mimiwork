@@ -58,7 +58,7 @@ import type {
 import { isProjectScoped } from "./personaScope";
 import { baseName, folderName } from "./paths";
 import { InlineNotice } from "./components/InlineNotice";
-import { itemsFromMessages } from "./itemsFromMessages";
+import { finishTool, itemsFromMessages } from "./itemsFromMessages";
 import { addTurnUsage, emptyUsage, usageFromMessages } from "./usage";
 import { streamMode } from "./streamGate";
 import { isGmailWrite } from "./components/ApprovalCard";
@@ -1071,7 +1071,7 @@ export function App() {
             setTodo(normalizeTodos(d.arguments.todos ?? d.arguments.items));
           setItems((p) => [
             ...p,
-            { kind: "tool", id: newId(), name: d.name, args: d.arguments, status: "…" },
+            { kind: "tool", id: newId(), callId: d.id, name: d.name, args: d.arguments, status: "…" },
           ]);
           break;
         case "permission_required":
@@ -1121,13 +1121,16 @@ export function App() {
           break;
         case "tool_finished":
           setItems((p) =>
-            updateLastTool(
+            finishTool(
               String(d.name).startsWith("computer_") ? clearComputerPrompts(p) : p,
               d.name,
-              d.status,
-              d.result_preview || d.reason,
-              d.display?.hidden_by_filters,
-              d.standing_rule,
+              {
+                status: d.status,
+                preview: d.result_preview || d.reason,
+                ...(d.display?.hidden_by_filters ? { hidden: d.display.hidden_by_filters } : {}),
+                ...(d.standing_rule ? { standingRule: d.standing_rule } : {}),
+              },
+              d.id,
             ),
           );
           // Refresh the right rail when something it shows may have changed: browser state, or a
@@ -2632,31 +2635,6 @@ Keep the original and save a revised copy. Check the requested changes and give 
 function clearComputerPrompts(items: Item[]): Item[] {
   const keep = (it: Item) => it.kind !== "approval" || !!it.resolved || !it.name.startsWith("computer_");
   return items.every(keep) ? items : items.filter(keep);
-}
-
-function updateLastTool(
-  items: Item[],
-  name: string,
-  status: string,
-  preview?: string,
-  hidden?: number,
-  standingRule?: string,
-): Item[] {
-  const copy = [...items];
-  for (let i = copy.length - 1; i >= 0; i--) {
-    const it = copy[i];
-    if (it.kind === "tool" && it.name === name && it.status === "…") {
-      copy[i] = {
-        ...it,
-        status,
-        preview,
-        ...(hidden ? { hidden } : {}),
-        ...(standingRule ? { standingRule } : {}),
-      };
-      break;
-    }
-  }
-  return copy;
 }
 
 function setToolProgress(items: Item[], name: string, text: string): Item[] {

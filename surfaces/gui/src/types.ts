@@ -119,7 +119,7 @@ export type Item =
   // (from the tool message's `_display` sidecar; the agent-visible content has no trace).
   // `standingRule` = the task-scoped rule that auto-allowed this call ("tool → target").
   // `progress`: the latest line a long-running step reported (a hand-off to a coding agent).
-  | { kind: "tool"; id: string; name: string; args: any; status: string; preview?: string; hidden?: number; standingRule?: string; progress?: string }
+  | { kind: "tool"; id: string; callId?: string; name: string; args: any; status: string; preview?: string; hidden?: number; standingRule?: string; progress?: string }
   | {
       kind: "approval";
       approvalId?: string;

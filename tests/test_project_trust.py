@@ -190,6 +190,8 @@ def test_addresses_from_read_text_or_carrying_data_ask():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode, asks", [(Mode.ACCEPT_EDITS, 1), (Mode.PLAN, 1), (Mode.AUTO, 0)])
 async def test_the_engine_asks_once_per_new_site(tmp_path, mode, asks):
+    """An address from nowhere first goes back to the agent (test_web_links.py). The person is
+    asked when it insists, and the site then stays open."""
     asked = []
 
     async def approve(request):
@@ -198,8 +200,8 @@ async def test_the_engine_asks_once_per_new_site(tmp_path, mode, asks):
 
     # 127.0.0.1 is refused by the address guard, so nothing leaves the machine.
     turns = [
-        AssistantTurn(tool_calls=[ToolCall(id=f"c{i}", name="web_fetch", arguments={"url": f"http://127.0.0.1/{i}"})])
-        for i in range(2)
+        AssistantTurn(tool_calls=[ToolCall(id=f"c{i}", name="web_fetch", arguments={"url": f"http://127.0.0.1/{page}"})])
+        for i, page in enumerate("aab")
     ] + [AssistantTurn(text="done")]
     registry = ToolRegistry()
     registry.register(make_web_fetch_tool())
