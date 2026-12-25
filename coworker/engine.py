@@ -54,6 +54,7 @@ from .research_evidence import ResearchEvidence
 from .risk import SHELL_TOOL, classify, is_consequential
 from .timesaved import TimeSaved, looks_like_question
 from .tools import RecoveryPolicy, ToolRegistry
+from .tools.ask import normalize_questions
 from .tools.cancellation import tool_stop
 from .tools.context import tool_loop, tool_model, tool_progress, tool_resumed, tool_yield
 from .tools.registry import FAILED
@@ -2727,10 +2728,7 @@ class TurnEngine:
         # Grouped form (OPE-51): `questions` alone is a valid call — the singular field may be
         # empty. The asker normalizes/validates the entries; here only "is anything asked?".
         if not question:
-            for entry in args.get("questions") or []:
-                if isinstance(entry, dict) and str(entry.get("question", "")).strip():
-                    question = str(entry["question"]).strip()
-                    break
+            question = next((q["question"] for q in normalize_questions(args.get("questions"))), "")
         if self.question_asker is None or not question:
             result: dict[str, Any] = {
                 "answer": "",

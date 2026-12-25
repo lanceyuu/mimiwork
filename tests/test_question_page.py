@@ -289,6 +289,18 @@ def test_eighty_questions_and_eighty_long_answers_arrive_whole_everywhere(tmp_pa
     assert InboxStore(mgr.inbox.path).get(shown["id"]).questions == shown["questions"]
 
 
+@pytest.mark.parametrize("title", ["Before I plan your course", ""])
+def test_a_list_that_a_model_sends_as_text_opens_as_the_same_page(tmp_path, title):
+    """Models do this with long nested lists. The user then saw a single question, which was the
+    title of the page, or none at all."""
+    page = _page(26, question=title)
+    page["questions"] = json.dumps(page["questions"])
+    mgr = SessionManager(workspace=tmp_path, provider=CapturingProvider([_tool("ask_user", page, "call_page")]))
+    engine = mgr.get_engine("page", agent="cowork", workspace=str(tmp_path))
+    item = asyncio.run(_run_until_pending(mgr, "page", engine))
+    assert [q["question"] for q in item.questions] == [f"Question number {i}?" for i in range(26)]
+
+
 def test_a_list_of_questions_cut_off_by_the_reply_limit_says_so_and_how_to_ask_again(tmp_path):
     """A model with a short reply limit cannot finish 80 questions in one call. It heard "no
     question was asked", which sends it round with the same list."""

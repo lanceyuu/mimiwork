@@ -207,6 +207,11 @@ def option_label(opt) -> str:
 def normalize_questions(raw) -> list[dict]:
     """The grouped `questions` arg in canonical form (capped, blanks dropped). Each entry:
     {key, question, header, section, options: [canonical option], allow_text, multi}."""
+    if isinstance(raw, str):  # some models send a long nested list as text
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = None
     out: list[dict] = []
     for entry in list(raw or [])[:MAX_GROUPED_QUESTIONS]:
         if not isinstance(entry, dict):
