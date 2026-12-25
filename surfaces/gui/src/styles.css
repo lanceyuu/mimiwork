@@ -2499,7 +2499,7 @@ ul.help-tip-list { list-style: disc; }
 .mail-composer-answers { font-size: 12px; color: var(--faint); }
 /* Files are over the window: where they will go. */
 .mail-drop { position: absolute; inset: 0; z-index: 6; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--panel) 88%, var(--accent)); color: var(--ink); font-size: 15px; font-weight: 600; }
-.files-over iframe { pointer-events: none; }
+.files-over iframe, .files-from-outside .mail-frame-wrap iframe { pointer-events: none; }
 .mail-composer .mail-attachments { padding: 0; }
 .mail-passed-on { font-size: 12px; color: var(--muted); }
 .mail-passed-on summary { cursor: pointer; }

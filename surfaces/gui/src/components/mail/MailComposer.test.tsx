@@ -130,6 +130,32 @@ describe("MailComposer", () => {
     expect(onAttach).toHaveBeenCalledTimes(1);
   });
 
+  it("lets a drag from another program through an email on screen", () => {
+    // The email is a page of its own. A drag that begins over it, from a Finder window lying
+    // on top, never reaches the app, so emails step aside while the app is not in front.
+    vi.useFakeTimers();
+    const front = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const view = render(<MailComposer draft={REPLY} busy="" onEdit={vi.fn()} onSend={vi.fn()} onDiscard={vi.fn()} onAttach={vi.fn()} />);
+      const aside = () => document.body.classList.contains("files-from-outside");
+      vi.advanceTimersByTime(300);
+      expect(aside()).toBe(false);
+      front.mockReturnValue(false);
+      vi.advanceTimersByTime(300);
+      expect(aside()).toBe(true);
+      front.mockReturnValue(true);
+      vi.advanceTimersByTime(300);
+      expect(aside()).toBe(false);
+      front.mockReturnValue(false);
+      vi.advanceTimersByTime(300);
+      view.unmount();
+      expect(aside()).toBe(false);
+    } finally {
+      front.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("waits with sending while a file is on its way", () => {
     render(<MailComposer draft={REPLY} busy="" attaching onEdit={vi.fn()} onSend={vi.fn()} onDiscard={vi.fn()} onAttach={vi.fn()} />);
     expect(screen.getByTestId("mail-send")).toHaveProperty("disabled", true);

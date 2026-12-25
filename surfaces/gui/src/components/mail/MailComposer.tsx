@@ -52,10 +52,18 @@ function useDroppedFiles(active: boolean, take: (files: FileList) => void): bool
       event.preventDefault();
       taking.current(event.dataTransfer.files);
     };
+    // A drag that begins right over an email, from a window lying on top of the app, is
+    // never reported here. Files come from another program, so emails step aside for as
+    // long as the app is not the one in front. Asked on a timer: with the cursor inside an
+    // email, the window does not say that it lost the focus.
+    const aside = window.setInterval(
+      () => document.body.classList.toggle("files-from-outside", !document.hasFocus()), 250);
     window.addEventListener("dragover", hover);
     window.addEventListener("drop", drop);
     return () => {
       end();
+      window.clearInterval(aside);
+      document.body.classList.remove("files-from-outside");
       window.removeEventListener("dragover", hover);
       window.removeEventListener("drop", drop);
     };
