@@ -22,7 +22,11 @@ test("a new automation can pin a model and a permission level", async ({ page })
   // Defaults: the app's model, and Accept edits — never full access by inheritance.
   await expect(form.getByTestId("auto-model")).toHaveValue("");
   await expect(form.getByTestId("auto-mode")).toHaveValue("accept_edits");
-  await expect(form).toContainText("parks commands and sends in your Inbox");
+  // On a Mac scripts run in the closed box, so there is less to park. WebKit reports a Mac.
+  const mac = await page.evaluate(() => /mac/i.test(navigator.userAgent));
+  await expect(form).toContainText(
+    mac ? "runs scripts in the folder; parks the rest in your Inbox" : "parks commands and sends in your Inbox",
+  );
 
   await form.getByTestId("auto-model").selectOption("gpt-5.5");
   await form.getByTestId("auto-mode").selectOption("auto");
