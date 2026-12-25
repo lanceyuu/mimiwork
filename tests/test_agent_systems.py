@@ -7,9 +7,11 @@ design from running, without refusing to save a half-drawn one.
 from __future__ import annotations
 
 import asyncio
+import shutil
 import threading
 
 import aisuite as ai
+import pytest
 from helpers import CapturingProvider
 
 from coworker.agent_systems import AgentSystemStore, from_dict, patterns, to_mermaid, validate
@@ -345,3 +347,86 @@ def test_coding_agents_left_in_another_conversations_folder_work_in_this_one(tmp
     # A real project folder is not swapped: it has to be granted, and the error says how.
     where, _ = _team_folder(str(project), roots, here)
     assert isinstance(where, str) and "request_directory" in where
+
+
+TEAM = {"title": "Analysts", "entry": "a", "nodes": [
+    {"id": "a", "name": "Analyst", "instructions": "Work it out.", "tools": ["files", "python_analysis"]}]}
+
+
+def _team_at_work(tmp_path, steps, mode, monkeypatch):
+    """A team of one, started from a chat, making these calls: the manager, its chat's
+    engine, the questions the person got, and the Python processes that were started."""
+    from coworker.permissions import Mode
+    from coworker.tools.analysis.kernel import PythonKernel
+
+    started, start = [], PythonKernel.start
+    monkeypatch.setattr(PythonKernel, "start", lambda self: (start(self), started.append(self._process))[0])
+    folder = tmp_path / "chat"
+    folder.mkdir()
+    provider = CapturingProvider()
+    manager = SessionManager(workspace=folder, data_dir=tmp_path / "data", provider=provider)
+    asked = []
+
+    async def approve(request):
+        asked.append((request.tool_name, request.reason))
+        return ApprovalOutcome.ONCE
+
+    monkeypatch.setattr(manager, "inbox_approver", lambda *a, **k: approve)
+    engine = manager.get_engine("s1")
+    engine.permissions.mode = Mode(mode)
+    team = manager.agent_system_store.create(TEAM)
+    call = lambda n, name, args: AssistantTurn(  # noqa: E731
+        tool_calls=[ToolCall(id=f"c{n}", name=name, arguments=args)], finish_reason="tool_calls")
+    provider._turns = [
+        call(0, "run_agent_system", {"system": team.id, "input": "Go"}),
+        *(call(n + 1, *step) for n, step in enumerate(steps)),
+        AssistantTurn(text="worked out", finish_reason="stop"),
+        AssistantTurn(text="Done.", finish_reason="stop"),
+    ]
+
+    async def run():
+        async for _ in engine.run("Start the team"):
+            pass
+
+    asyncio.run(run())
+    return manager, engine, folder, asked, started
+
+
+def test_undo_covers_what_the_agents_of_a_system_wrote(tmp_path, monkeypatch):
+    # They write without asking, and nothing kept what was there before.
+    (tmp_path / "chat").mkdir()
+    (tmp_path / "chat" / "plan.md").write_text("mine")
+    (tmp_path / "chat").rename(tmp_path / "kept")
+    manager, engine, folder, asked, _ = _team_at_work(tmp_path, [
+        ("write_file", {"path": "plan.md", "content": "theirs"}),
+        ("write_file", {"path": "new.md", "content": "theirs"}),
+    ], "accept_edits", monkeypatch)
+    points = manager.list_recovery_points("s1")
+    assert len(points) == 1 and {f["name"] for f in points[0]["files"]} == {"plan.md", "new.md"}
+    assert manager.restore_recovery_point("s1", points[0]["id"])["ok"]
+    assert list(folder.iterdir()) == []
+    manager._drop_engine("s1")
+
+
+def test_the_python_of_an_agent_ends_with_its_work(tmp_path, monkeypatch):
+    # Each one stayed open, 150 MB, until MimiWork was closed.
+    manager, *_, started = _team_at_work(tmp_path, [("run_python", {"code": "1 + 1"})], "accept_edits", monkeypatch)
+    assert len(started) == 1
+    assert started[0].wait(timeout=10) is not None
+    manager._drop_engine("s1")
+
+
+def test_the_python_of_an_agent_runs_in_the_chats_closed_box(tmp_path, monkeypatch):
+    from coworker.tools import box
+
+    if not box.available():
+        pytest.skip("needs macOS's sandbox")
+    code = "open('new.txt', 'w').write('1')\ntry:\n    open('../outside.txt', 'w')\nexcept OSError as e:\n    print(e)"
+    manager, engine, folder, asked, started = _team_at_work(
+        tmp_path, [("run_python", {"code": code})], "accept_edits", monkeypatch)
+    assert [tool for tool, _ in asked] == ["run_agent_system"]
+    assert (folder / "new.txt").exists() and not (tmp_path / "outside.txt").exists()
+    monkeypatch.setattr("coworker.recovery.send_to_trash", lambda path: shutil.rmtree(path))
+    assert manager.restore_recovery_point("s1", manager.list_recovery_points("s1")[0]["id"])["ok"]
+    assert not (folder / "new.txt").exists()
+    manager._drop_engine("s1")

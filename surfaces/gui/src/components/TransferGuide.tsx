@@ -47,7 +47,7 @@ const ROWS: Row[] = [
   },
   {
     here: "Accept edits",
-    what: "Files in the folder are edited without asking; commands and sends still stop.",
+    what: "Files in the folder are edited without asking; messages and anything beyond the folder still stop.",
     cowork: "Auto-accept edits",
     code: "Accept edits",
     codex: "Auto",

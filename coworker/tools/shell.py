@@ -16,8 +16,10 @@ session state is preserved.
 
 Background tasks (`run_shell` with `run_in_background`) get their own detached process —
 NOT the persistent shell — so a dev server can run while the session keeps working. They
-are deliberately not killed by `close()` (which the timeout-recovery path calls); they end
-when they exit or via `shell_task_kill`.
+are deliberately not killed by `close()`; they end when they exit or via `shell_task_kill`.
+
+Where the computer has a closed box (tools/box.py), `run_boxed` runs a command in a second
+shell that lives in it. The two share the folder they stand in and nothing else.
 """
 
 from __future__ import annotations
@@ -37,6 +39,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 import aisuite as ai
+
+from .box import note_for, with_outside_box
+from .cancellation import end_group
+from .context import tool_boxed
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -180,8 +186,15 @@ class LocalExecutor(Executor):
         shell_path: Optional[str] = None,
         default_timeout: float = _DEFAULT_TIMEOUT,
         max_output_chars: int = 20_000,
+        chat_box: Any = None,
+        box: Any = None,
     ) -> None:
         self.cwd = str(Path(cwd).expanduser().resolve())
+        # `chat_box` is the conversation's closed box; `box` is set on the second shell, the
+        # one that lives in it.
+        self.chat_box = chat_box
+        self.box = box
+        self._boxed: Optional[LocalExecutor] = None
         self.default_timeout = default_timeout
         self.max_output_chars = max_output_chars
         self._marker = f"__COWORKER_DONE_{uuid.uuid4().hex}__"
@@ -227,7 +240,11 @@ class LocalExecutor(Executor):
         else:
             argv = [self._shell_path]
             spawn_kwargs = {"start_new_session": True}
+        env = self._env
+        if self.box is not None:
+            argv, env = self.box.argv(argv), self.box.env(env)
 
+        self._at = self.cwd  # where this shell really stands
         self._proc = subprocess.Popen(
             argv,
             stdin=subprocess.PIPE,
@@ -236,7 +253,7 @@ class LocalExecutor(Executor):
             cwd=self.cwd,
             text=True,
             bufsize=1,
-            env=self._env,
+            env=env,
             **spawn_kwargs,
         )
         self._queue: "queue.Queue[Optional[str]]" = queue.Queue()
@@ -273,6 +290,55 @@ class LocalExecutor(Executor):
         finally:
             self._run_lock.release()
 
+    def run_boxed(self, command: str, timeout: Optional[float] = None) -> dict[str, Any]:
+        """Run a command in the conversation's closed box. A process cannot step into the
+        box later, so this is a shell of its own, started again when the box changes."""
+        try:
+            box = self.chat_box.box()
+        except (OSError, ValueError) as exc:
+            return self._result(
+                command, None, "", timed_out=False,
+                error=f"nothing was run: the closed box could not be made ({exc})",
+            )
+        if self._boxed is None or self._boxed.box is not box:
+            if self._boxed is not None:
+                self._boxed.close()
+            self._boxed = LocalExecutor(
+                cwd=self.cwd,
+                shell_path=self._shell_path,
+                default_timeout=self.default_timeout,
+                max_output_chars=self.max_output_chars,
+                box=box,
+            )
+        shell = self._boxed
+        shell.cwd = self.cwd
+        result = shell.run(command, timeout)
+        shell.end_leftovers()
+        # The shell itself says where it stands, and what runs in it can make it lie: the
+        # next command the person allows would start there.
+        if self.chat_box.holds(shell.cwd):
+            self.cwd = shell.cwd
+        return {**result, "cwd": self.cwd}
+
+    def end_leftovers(self) -> None:
+        """Stop what the last command left running, so that nothing changes files later,
+        when it is no longer that command's work.
+        ponytail: a program that starts a session of its own is not seen. It stays in the box."""
+        shell = str(self._proc.pid)
+        for _ in range(5):  # what was starting something new at that moment
+            try:
+                found = subprocess.run(["pgrep", "-g", shell], capture_output=True, text=True)
+            except OSError:
+                return
+            left = [pid for pid in found.stdout.split() if pid != shell]
+            if not left:
+                return
+            for pid in left:
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                except (OSError, ValueError):
+                    pass
+
     def _run(self, command: str, timeout: Optional[float] = None) -> dict[str, Any]:
         from .cancellation import tool_stop
 
@@ -288,6 +354,9 @@ class LocalExecutor(Executor):
 
         timeout = timeout or self.default_timeout
         self._abort.clear()
+        if self._at != self.cwd and os.path.isdir(self.cwd):
+            # The conversation's other shell has moved on.
+            self._proc.stdin.write(f"cd -- {shlex.quote(self.cwd)}\n")
         self._proc.stdin.write(self._script_key_lines())
         # Run the command, then emit a marker line with exit code + cwd.
         self._proc.stdin.write(command + "\n")
@@ -314,7 +383,7 @@ class LocalExecutor(Executor):
                     # primitive, so don't try to resync — kill the shell tree decisively.
                     # The next run() respawns in the last cwd (session continues).
                     timed_out = True
-                    self.close()
+                    self._end_shell()
                     break
                 if not interrupted:
                     # First deadline: interrupt the running command and keep reading
@@ -326,9 +395,15 @@ class LocalExecutor(Executor):
                     self._interrupt()
                     deadline = time.monotonic() + 3.0  # grace to resync on the marker
                     continue
-                # Grace expired and still no marker: the shell is wedged. Hard-kill
-                # so future commands don't desync (session state is lost).
-                self.close()
+                # Grace expired and still no marker: the shell is wedged, or went on to
+                # the command's next step. End it with everything it started, so that
+                # nothing runs on unseen and the next command doesn't desync (session
+                # state is lost).
+                end_group(self._proc.pid)
+                try:
+                    self._proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
                 break
             try:
                 item = self._queue.get(timeout=min(remaining, 0.5))
@@ -340,7 +415,7 @@ class LocalExecutor(Executor):
                 exit_code = _parse_exit_code(item, self._marker)
                 cwd = _parse_cwd(item, self._marker)
                 if cwd:
-                    self.cwd = cwd
+                    self.cwd = self._at = cwd
                 break
             lines.append(item)
 
@@ -360,6 +435,8 @@ class LocalExecutor(Executor):
         a key saved a minute ago has to work in a conversation that started an hour ago."""
         from .. import script_keys
 
+        if self.box is not None:
+            return ""  # saved keys stay out of the closed box
         keys, had = script_keys.load(), self._script_keys
         self._script_keys = keys
         lines = []
@@ -384,6 +461,8 @@ class LocalExecutor(Executor):
         (≤0.5s). Thread-safe; a no-op when nothing is running. Background tasks are
         left alone — they're explicitly fire-and-forget."""
         self._abort.set()
+        if self._boxed is not None:
+            self._boxed.interrupt_now()
 
     # -- background tasks ---------------------------------------------------------
     def run_background(self, command: str) -> dict[str, Any]:
@@ -452,6 +531,10 @@ class LocalExecutor(Executor):
                 f"$(if ($?) {{0}} else {{ if ($LASTEXITCODE) {{$LASTEXITCODE}} else {{1}} }}) "
                 f'$($PWD.Path)"\n'
             )
+        if self.box is not None:
+            # What is left running is stopped next (end_leftovers). bash would announce that
+            # in the middle of the next command's output.
+            return f'_mw=$?; disown -a 2>/dev/null; printf "\\n%s %s %s\\n" "{self._marker}" "$_mw" "$PWD"\n'
         return f'printf "\\n%s %s %s\\n" "{self._marker}" "$?" "$PWD"\n'
 
     def _interrupt(self) -> None:
@@ -483,6 +566,13 @@ class LocalExecutor(Executor):
         self._interrupt()
 
     def close(self) -> None:
+        if self._boxed is not None:
+            self._boxed.close()
+        if self.box is not None:
+            end_group(self._proc.pid)
+        self._end_shell()
+
+    def _end_shell(self) -> None:
         if self._is_windows:
             # Kill the whole tree — a timed-out command may have spawned children that
             # `terminate()` (the shell only) would orphan. Then reap so `poll()` reliably
@@ -631,15 +721,21 @@ def shell_tools(executor: Executor) -> list:
         description: Optional[str] = None,
         timeout_seconds: Optional[int] = None,
         run_in_background: bool = False,
+        outside_box: bool = False,
     ) -> dict:
         # `description` is not used here on purpose: it rides along in the call arguments
         # so approval prompts and the audit log can show intent, not just the raw command.
+        # `outside_box` is for the permission check, which decides where the command runs.
         if run_in_background:
             return executor.run_background(command)
         timeout = None
         if isinstance(timeout_seconds, (int, float)) and timeout_seconds > 0:
             timeout = min(float(timeout_seconds), _MAX_TIMEOUT)
-        return executor.run(command, timeout=timeout)
+        if not tool_boxed.get():
+            return executor.run(command, timeout=timeout)
+        result = executor.run_boxed(command, timeout=timeout)
+        note = None if result["timed_out"] else note_for(result["output"], result["exit_code"] or 0)
+        return {"closed_box": True, **result, **({"note": note} if note else {})}
 
     def shell_task_output(task_id: str) -> dict:
         return executor.background_output(task_id)
@@ -656,7 +752,9 @@ def shell_tools(executor: Executor) -> list:
             requires_approval=True,
         ),
     )
-    wrapped_run.__coworker_schema__ = _RUN_SHELL_SCHEMA
+    wrapped_run.__coworker_schema__ = (
+        with_outside_box(_RUN_SHELL_SCHEMA) if getattr(executor, "chat_box", None) else _RUN_SHELL_SCHEMA
+    )
     wrapped_output = ai.tool(
         shell_task_output,
         metadata=ai.ToolMetadata(

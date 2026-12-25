@@ -32,8 +32,8 @@ const STEPS: Step[] = [
     key: "modes",
     title: "Three gears, one key",
     body:
-      "Shift+Tab cycles Default (asks before edits and commands), Accept edits (edits the " +
-      "folder, asks before commands) and Plan (propose first, touch nothing). Bypass " +
+      "Shift+Tab cycles Default (asks before edits and commands), Accept edits (works in the " +
+      "folder, asks before anything beyond it) and Plan (propose first, touch nothing). Bypass " +
       "permissions is in the menu. For anything with stakes, start in Plan — one minute reading a plan " +
       "beats twenty redoing the work.",
     find: () => {

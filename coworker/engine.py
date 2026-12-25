@@ -16,6 +16,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -37,7 +38,7 @@ from .content_policy import prohibited_request
 from .events import Event, EventType
 from .fivea import classify_turn
 from .google_grants import VaultUnavailable
-from .permissions import Mode, PermissionEngine
+from .permissions import Decision, Mode, PermissionEngine
 from .providers import AssistantTurn, ProviderClient, ToolCall
 from .providers.errors import (
     friendly_error,
@@ -49,15 +50,25 @@ from .providers.errors import (
     task_unavailable,
 )
 from .providers.google_local import GoogleLocalProvider, LocalModelRequired
+from .recovery import SCRIPT_TOOLS
 from .repetition import RepetitionGuard as _RepetitionGuard
 from .research_evidence import ResearchEvidence
 from .risk import SHELL_TOOL, WRITE_PATH_ARGUMENTS, classify, is_consequential
 from .timesaved import TimeSaved, looks_like_question
 from .tools import RecoveryPolicy, ToolRegistry
 from .tools.cancellation import tool_stop
-from .tools.context import tool_loop, tool_model, tool_progress, tool_resumed, tool_yield
+from .tools.context import (
+    tool_boxed,
+    tool_loop,
+    tool_model,
+    tool_progress,
+    tool_resumed,
+    tool_yield,
+)
 from .tools.registry import FAILED
 from .web.guard import fetch_question, url_host
+
+logger = logging.getLogger(__name__)
 
 
 class ApprovalOutcome(str, Enum):
@@ -2107,6 +2118,13 @@ class TurnEngine:
             metadata,
             shell_cwd=None if shell_pending else getattr(executor, "cwd", None),
         )
+        if decision.boxed:
+            # A script that nobody has looked at has to be one that Undo covers.
+            recovery = self.file_recovery
+            missing = recovery.why_no_copy() if recovery is not None else "requires approval"
+            if missing:
+                decision = Decision(False, missing, needs_user=True)
+        tool_call.boxed = decision.boxed
         if decision.allowed and tool_call.name in {"gmail_send_email", "gmail_create_draft"}:
             # A message can contain hostile instructions. Keep each recipient
             # and draft visible even in chats with standing write permissions.
@@ -2283,9 +2301,11 @@ class TurnEngine:
             self.background_model if self._using_task(self.model) else self.model
         )
         resumed_token = tool_resumed.set(self._resuming)
+        boxed_token = tool_boxed.set(tool_call.boxed)
         try:
             return self._execute_tool_sync(tool_call)
         finally:
+            tool_boxed.reset(boxed_token)
             tool_resumed.reset(resumed_token)
             tool_model.reset(model_token)
             tool_stop.reset(token)
@@ -2316,10 +2336,18 @@ class TurnEngine:
             try:
                 write_id = recovery.capture(tool_call.name, tool_call.arguments)
             except Exception as exc:
-                result = {
-                    "error": f"file was not changed because its recovery copy could not be made: {exc}",
-                    "error_type": "RecoverySnapshotError",
-                }, "error"
+                if tool_call.boxed:
+                    result = {
+                        "error": f"nothing was run: {exc}. Call it again with outside_box=true; the person is asked first.",
+                        "error_type": "RecoverySnapshotError",
+                    }, "error"
+                elif tool_call.name in SCRIPT_TOOLS:
+                    logger.info("a script runs without a safety copy: %s", exc)  # the person allowed it
+                else:
+                    result = {
+                        "error": f"file was not changed because its recovery copy could not be made: {exc}",
+                        "error_type": "RecoverySnapshotError",
+                    }, "error"
         if hooks is not None:
             for hook in hooks.pre:
                 if result is not None:

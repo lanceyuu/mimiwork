@@ -19,6 +19,21 @@ const TURN: Item[] = [
 ];
 
 describe("TurnGroup (Transcript §33)", () => {
+  it("marks a script that ran in the closed box, and no other", () => {
+    const step = (id: string, preview: string): Item => ({
+      kind: "tool", id, name: "run_shell", args: { command: "python3 count.py" }, status: "ok", preview,
+    });
+    render(<Transcript items={[
+      { kind: "user", text: "count" },
+      step("a", '{"closed_box": true, "exit_code": 0, "stdout": "12"}'),
+      step("b", '{"exit_code": 0, "stdout": "\\"closed_box\\": true"}'),
+      { kind: "assistant", text: "12." },
+    ]} onApprove={vi.fn()} />);
+    fireEvent.click(document.querySelector("summary.stepgroup-head")!);
+    fireEvent.click(screen.getByTestId("turn-activity-summary"));
+    expect(screen.getAllByTestId("tool-closed-box")).toHaveLength(1);
+  });
+
   it("groups the whole turn; answer stays outside; narration and folded steps inside", () => {
     const { container } = render(<Transcript items={TURN} onApprove={vi.fn()} />);
 

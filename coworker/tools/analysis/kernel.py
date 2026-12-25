@@ -21,9 +21,11 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
+from ..cancellation import end_group, tool_stop
 from ._kernel_child import ENTRY_FLAG
 
 DEFAULT_TIMEOUT = 120.0
@@ -44,7 +46,10 @@ class PythonKernel:
         *,
         figures_dir: Optional[str | Path] = None,
         python: Optional[str] = None,
+        box: Any = None,
     ) -> None:
+        # The closed box this kernel lives in (tools/box.py), or None.
+        self.box = box
         self.workdir = Path(workdir)
         self.figures_dir = Path(figures_dir) if figures_dir else self.workdir / "figures"
         self.python = python or sys.executable
@@ -87,8 +92,12 @@ class PythonKernel:
             launch = [self.python, ENTRY_FLAG]
         else:
             launch = [self.python, "-u", "-m", "coworker.tools.analysis._kernel_child"]
+        argv = [*launch, str(self.workdir), str(self.figures_dir)]
+        if self.box is not None:
+            env = self.box.env(env)
+            argv = self.box.argv([*argv, env["MPLCONFIGDIR"]])
         self._process = subprocess.Popen(
-            [*launch, str(self.workdir), str(self.figures_dir)],
+            argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -123,11 +132,17 @@ class PythonKernel:
         finally:
             replies.put(None)  # EOF sentinel: the child is gone
 
-    def _await_reply(self, timeout: float) -> Optional[dict[str, Any]]:
-        try:
-            line = self._replies.get(timeout=timeout)
-        except queue.Empty:
-            return None
+    def _await_reply(self, timeout: float, stop: Any = None) -> Optional[dict[str, Any]]:
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or (stop is not None and stop.is_set()):
+                return None
+            try:
+                line = self._replies.get(timeout=min(left, 0.25))
+                break
+            except queue.Empty:
+                continue
         if line is None:
             return None
         try:
@@ -149,6 +164,8 @@ class PythonKernel:
             process.wait(timeout=3)
         except subprocess.TimeoutExpired:
             self._kill(process)
+        if self.box is not None:
+            end_group(process.pid)  # the programs and workers it started
 
     def _kill(self, process: subprocess.Popen) -> None:
         try:
@@ -189,9 +206,9 @@ class PythonKernel:
         from ... import script_keys
 
         # Sent with every run, so a key saved in Settings works in a kernel already open.
-        return self._request(
-            {"code": code, "env": script_keys.load()}, timeout=min(float(limit), MAX_TIMEOUT)
-        )
+        # They stay out of the closed box.
+        keys = script_keys.load() if self.box is None else {}
+        return self._request({"code": code, "env": keys}, timeout=min(float(limit), MAX_TIMEOUT))
 
     def _request(self, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
         process = self._process
@@ -204,17 +221,23 @@ class PythonKernel:
         except (OSError, ValueError):
             return self._died("the analysis kernel stopped accepting work")
 
-        reply = self._await_reply(timeout)
+        stop = tool_stop.get()
+        reply = self._await_reply(timeout, stop)
         if reply is not None:
             return reply
 
-        # No answer in time: interrupt, and give the child a moment to report the timeout
-        # itself (which keeps the namespace, and the user's loaded data, alive).
+        # No answer in time, or the person pressed Stop: interrupt, and give the child a
+        # moment to report the timeout itself (which keeps the namespace, and the user's
+        # loaded data, alive).
+        stopped = stop is not None and stop.is_set()
         if process.poll() is None:
             self._interrupt(process)
             recovered = self._await_reply(_INTERRUPT_GRACE)
             if recovered is not None:
                 recovered.setdefault("error", None)
+                if stopped:
+                    recovered["ok"] = False
+                    recovered["error"] = {"kind": "interrupted", "message": "interrupted by user"}
                 if recovered.get("error") is None:
                     recovered["error"] = {
                         "kind": "timeout",
@@ -225,8 +248,10 @@ class PythonKernel:
             self._kill(process)
 
         return self._died(
-            f"execution exceeded {timeout:.0f}s and the kernel had to be restarted",
-            kind="timeout",
+            "interrupted by user; the kernel had to be restarted"
+            if stopped
+            else f"execution exceeded {timeout:.0f}s and the kernel had to be restarted",
+            kind="interrupted" if stopped else "timeout",
         )
 
     def _died(self, message: str, kind: str = "kernel-died") -> dict[str, Any]:

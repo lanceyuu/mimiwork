@@ -188,6 +188,12 @@ def _run(code: str, namespace: dict, figdir: str) -> dict:
 def main() -> None:  # pragma: no cover - exercised through the parent in tests
     workdir = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
     figdir = sys.argv[2] if len(sys.argv) > 2 else workdir
+    # The packaged app points matplotlib at a new, empty folder each time it starts, and
+    # listing the fonts of this computer again took ten seconds in every chat.
+    if len(sys.argv) > 3:
+        os.environ["MPLCONFIGDIR"] = sys.argv[3]
+    elif getattr(sys, "frozen", False):
+        os.environ.pop("MPLCONFIGDIR", None)
     try:
         os.chdir(workdir)
     except OSError:

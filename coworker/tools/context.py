@@ -24,3 +24,7 @@ tool_loop: ContextVar[Optional[Any]] = ContextVar("tool_loop", default=None)
 # True while a call that was cut off when the app closed is being carried on, so a tool that
 # saves its place (run_agent_system) goes on from there instead of starting again.
 tool_resumed: ContextVar[bool] = ContextVar("tool_resumed", default=False)
+
+# True while a script runs because it can do so in the closed box (tools/box.py): the
+# permission check let it through on that ground, so the tool must put it there.
+tool_boxed: ContextVar[bool] = ContextVar("tool_boxed", default=False)

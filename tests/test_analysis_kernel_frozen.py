@@ -36,3 +36,20 @@ def test_the_packaged_sidecar_can_run_the_analysis_kernel(tmp_path, frozen_sidec
 
     assert reply["ok"], reply
     assert reply["value"] == "42"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in binary is a shell script")
+def test_the_packaged_kernel_keeps_its_font_list(tmp_path, monkeypatch):
+    # PyInstaller's matplotlib hook points every start at a new, empty settings folder, so the
+    # first chart of every chat listed this computer's fonts again: ten seconds.
+    shim = tmp_path / "openworker-server"
+    code = f"import runpy, sys; sys.frozen = True; runpy.run_path({str(ENTRY)!r}, run_name='__main__')"
+    shim.write_text(f'#!/bin/sh\nMPLCONFIGDIR="{tmp_path}/hook" exec "{sys.executable}" -c "{code}" "$@"\n')
+    shim.chmod(0o755)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    kernel = PythonKernel(tmp_path / "work", python=str(shim))
+    try:
+        kernel.start()
+        assert kernel.run("import os; os.environ.get('MPLCONFIGDIR', 'its usual place')")["value"] == "'its usual place'"
+    finally:
+        kernel.close()

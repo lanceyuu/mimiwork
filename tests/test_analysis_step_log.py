@@ -74,7 +74,7 @@ class _FakeKernel:
 
 
 def _tools(tmp_path, monkeypatch, reply):
-    monkeypatch.setattr(python_tool.KernelHandle, "kernel", lambda self: _FakeKernel(reply))
+    monkeypatch.setattr(python_tool.KernelHandle, "kernel", lambda self, boxed: _FakeKernel(reply))
     run, reset = python_tool.python_tools(SimpleNamespace(workspace=tmp_path))
     return run, reset
 

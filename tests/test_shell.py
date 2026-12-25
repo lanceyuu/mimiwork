@@ -8,6 +8,7 @@ exit codes, timeout-and-recover, truncation) is identical across both.
 from __future__ import annotations
 
 import sys
+import threading
 import time
 
 import pytest
@@ -54,7 +55,6 @@ def test_env_persists_across_calls(executor):
 
 
 def test_a_cancelled_turn_cannot_start_a_command_after_waiting_for_the_old_shell(executor, tmp_path):
-    import threading
     from concurrent.futures import ThreadPoolExecutor
 
     from coworker.tools.cancellation import tool_stop
@@ -93,6 +93,18 @@ def test_timeout_kills_command(executor):
     assert elapsed < 4.0  # did not block for the full sleep
     # session survives the timeout — still usable (POSIX keeps the shell; Windows respawns)
     assert executor.run("echo alive")["output"].strip().endswith("alive")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_nothing_goes_on_after_stop(executor, tmp_path):
+    # Three real commands ran into their time limit with steps left (2026-12-25). The rest
+    # went on unseen while the agent already tried again.
+    threading.Timer(0.3, executor.interrupt_now).start()
+    result = executor.run("(trap '' INT; sleep 1.5; touch late); touch next")
+    assert result["error"] == "interrupted by user"
+    time.sleep(1.7)
+    assert not (tmp_path / "late").exists() and not (tmp_path / "next").exists()
+    assert executor.run("echo alive")["output"].strip() == "alive"
 
 
 def test_large_output_truncated_keeps_tail(tmp_path):
@@ -255,3 +267,22 @@ def test_background_output_already_read_is_not_kept(executor):
     task = executor._bg_tasks[started["task_id"]]
     _poll_output(reg, started["task_id"], until_status="exited")
     assert task._buffer.take() == ("", False)
+
+
+@pytest.mark.skipif(_WIN, reason="uses sh")
+def test_a_program_run_for_a_tool_ends_at_stop_with_what_it_started(tmp_path):
+    from coworker.tools.cancellation import run_until_stopped, tool_stop
+
+    done = run_until_stopped(["sh", "-c", "echo out; echo err >&2; exit 3"], cwd=str(tmp_path), timeout=10)
+    assert (done.returncode, done.stdout, done.stderr) == (3, "out\n", "err\n")
+    run_until_stopped(["sh", "-c", "(sleep 1; touch late) >/dev/null 2>&1 &"], cwd=str(tmp_path), timeout=10)
+    stop = threading.Event()
+    token = tool_stop.set(stop)
+    try:
+        threading.Timer(0.3, stop.set).start()
+        with pytest.raises(InterruptedError):
+            run_until_stopped(["sh", "-c", "sleep 20"], cwd=str(tmp_path), timeout=30)
+    finally:
+        tool_stop.reset(token)
+    time.sleep(0.9)
+    assert not (tmp_path / "late").exists()

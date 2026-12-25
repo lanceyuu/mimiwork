@@ -6,8 +6,9 @@ several models and may start coding agents that change files, and a tool's appro
 fixed when it is registered, not per system.
 
 Inside a run, what the subagents may do is narrower than the chat that started it:
-    * Mimi agents work in accept-edits mode: edits inside the granted folders run, while
-      commands and anything that leaves the machine go to the Inbox for the person;
+    * Mimi agents work in accept-edits mode: edits inside the granted folders run, scripts
+      run in the chat's closed box where there is one, the chat's Undo covers both, and
+      anything that leaves the machine goes to the Inbox for the person;
     * a review node asks the person through the Inbox question, never through the model,
       so a model cannot approve its own draft.
 Both reach the Inbox through the turn's own loop (`tool_loop`), because the run itself
@@ -106,6 +107,7 @@ def agent_system_tools(
     default_model: str = "",
     approver: Optional[Callable[..., Any]] = None,
     asker: Optional[Callable[..., Any]] = None,
+    chat: Callable[[], Any] = lambda: None,
 ) -> list[Callable[..., Any]]:
     ws = Path(workspace).resolve() if workspace else None
 
@@ -169,7 +171,7 @@ def agent_system_tools(
 
         runner = Runner(
             found,
-            call_agent=_agent_caller(found.title, provider, parent_model, ws, roots, approver, loop),
+            call_agent=_agent_caller(found.title, provider, parent_model, ws, roots, approver, loop, chat()),
             call_coding=_coding_caller(session_id or str(ws), ws, roots, report, copies),
             ask_person=_person_asker(asker, loop),
             report=report,
@@ -206,7 +208,8 @@ def agent_system_tools(
     ]
 
 
-def _agent_caller(title, provider, parent_model, ws, roots, approver, loop):
+def _agent_caller(title, provider, parent_model, ws, roots, approver, loop, chat=None):
+    """`chat` is the engine of the conversation that runs the team."""
     from ..agents.base import AgentContext
     from ..catalog import expand
     from ..engine import ApprovalOutcome, TurnEngine
@@ -222,7 +225,9 @@ def _agent_caller(title, provider, parent_model, ws, roots, approver, loop):
     def call(node: dict[str, Any], prompt: str, workers: list) -> str:
         model = node["model"] or parent_model
         registry = ToolRegistry()
-        registry.register_all(expand(node["tools"], AgentContext(workspace=ws, roots=roots)))
+        box = getattr(chat, "chat_box", None)
+        context = AgentContext(workspace=ws, roots=roots, chat_box=box)
+        registry.register_all(expand(node["tools"], context))
         for worker, fn in workers:
             registry.register_all([_worker_tool(worker, fn)])
         instructions = (
@@ -234,7 +239,9 @@ def _agent_caller(title, provider, parent_model, ws, roots, approver, loop):
         engine = TurnEngine(
             provider=provider,
             registry=registry,
-            permissions=PermissionEngine(workspace_root=ws, mode=Mode.ACCEPT_EDITS),
+            permissions=PermissionEngine(
+                workspace_root=ws, mode=Mode.ACCEPT_EDITS, closed_box=box.why_not if box else None
+            ),
             model=model,
             instructions=instructions,
             approver=child_approver,
@@ -242,7 +249,13 @@ def _agent_caller(title, provider, parent_model, ws, roots, approver, loop):
             model_settings=effort_settings(model, node["effort"]),
         )
         engine.user_text_is_users = False
-        reply, status = run_child(engine, prompt)
+        if (undo := getattr(chat, "file_recovery", None)) is not None:
+            engine.file_recovery = undo.for_helper()
+        try:
+            reply, status = run_child(engine, prompt)
+        finally:
+            if (kernel := getattr(context, "python_kernel", None)) is not None:
+                kernel.close()
         if status.startswith("error"):
             raise RuntimeError(f"{node['name']}: {status[7:] or 'the model call failed'}")
         if not reply:

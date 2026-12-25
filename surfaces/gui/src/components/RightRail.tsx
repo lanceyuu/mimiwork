@@ -30,6 +30,7 @@ import { APPS_CHANGED, commentArtifact, getApp, getApps, revertApp, type MimiApp
 import type { Attachment } from "../types";
 import { Markdown, OPEN_ARTIFACT_EVENT, REVEAL_ARTIFACT_EVENT } from "./Markdown";
 import { ReportProblem } from "./ReportProblem";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 type Panel = "progress" | "artifacts" | "recovery" | "agents";
 // The conversation is coordinating coding agents once Mimi has proposed a hand-off; the
@@ -99,6 +100,20 @@ interface Props {
   onFixApp?: (request: string, options: BuildOptions) => void;
 }
 
+/** The files an undo would touch, by name, each with its place as the tooltip. */
+function UndoList({ title, testid, files }: { title: string; testid: string; files: RecoveryPoint["files"] }) {
+  if (!files.length) return null;
+  return (
+    <div className="mt-3 text-[12.5px]" data-testid={testid}>
+      <div className="text-muted">{title}</div>
+      {/* A script can change hundreds of files; the buttons must stay in view. */}
+      <ul className="mt-1 max-h-40 overflow-auto" data-no-translate>
+        {files.map((file) => <li key={file.path} title={file.path} className="truncate text-ink">{file.name}</li>)}
+      </ul>
+    </div>
+  );
+}
+
 export function RightRail(props: Props) {
   // Two conversations can use the same relative paths. Keep drafts and outstanding
   // reads in the conversation that started them, even during a session switch.
@@ -137,6 +152,7 @@ function SessionRail({
   });
   const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
   const [recoveryPoints, setRecoveryPoints] = useState<RecoveryPoint[]>([]);
+  const [askUndo, setAskUndo] = useState(false);
   const [recoveryError, setRecoveryError] = useState("");
   const [restoring, setRestoring] = useState(false);
   const [selected, setSelected] = useState<ArtifactInfo | null>(null);
@@ -240,9 +256,8 @@ function SessionRail({
   const latestRecovery = recoveryPoints.find((point) => !point.restored_at);
 
   const undoLatestTurn = async () => {
+    setAskUndo(false);
     if (!latestRecovery || restoring || running) return;
-    const names = latestRecovery.files.map((file) => file.name).join(", ");
-    if (!window.confirm(`${t("Undo Mimi's latest file changes?")}\n\n${names}`)) return;
     setRestoring(true);
     setRecoveryError("");
     try {
@@ -585,12 +600,26 @@ function SessionRail({
                   </div>
                   <button
                     className="rail-secondary-btn"
-                    onClick={() => void undoLatestTurn()}
+                    onClick={() => setAskUndo(true)}
                     disabled={running || restoring}
                     title={running ? t("Wait for Mimi to finish before restoring files") : t("Restore modified files and remove files created in that turn")}
                   >
                     {restoring ? t("Restoring…") : t("Undo latest file changes")}
                   </button>
+                  {askUndo && (
+                    <ConfirmDialog
+                      title={t("Undo Mimi's latest file changes?")}
+                      confirmLabel={t("Undo changes")}
+                      destructive={false}
+                      onConfirm={() => void undoLatestTurn()}
+                      onCancel={() => setAskUndo(false)}
+                    >
+                      <UndoList title={t("Go back to how they were")} testid="undo-restored"
+                        files={latestRecovery.files.filter((file) => file.action === "modified")} />
+                      <UndoList title={t("Will be removed")} testid="undo-removed"
+                        files={latestRecovery.files.filter((file) => file.action === "created")} />
+                    </ConfirmDialog>
+                  )}
                   {recoveryError && <div className="recovery-error">{recoveryError}<ReportProblem error={recoveryError} context="undo file changes" /></div>}
                 </div>
               ) : (

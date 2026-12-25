@@ -9,12 +9,16 @@ reviewer can re-run the analysis, which is the whole point of using R for it.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from typing import Any
 
 import aisuite as ai
 
+from ..box import note_for, with_outside_box
+from ..cancellation import run_until_stopped
+from ..context import tool_boxed
 from ..office._common import MAX_TEXT_CHARS, clip
 from ..office.paths import PathError, context_roots, display_path, resolve_write
 from ..registry import reports_failures
@@ -64,8 +68,13 @@ def rscript_path() -> str:
 def r_tools(context: Any) -> list:
     roots = context_roots(context)
     workspace = getattr(context, "workspace", None)
+    chat_box = getattr(context, "chat_box", None)
 
-    def run_r(script: str, args: Any = None, timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any]:
+    def run_r(
+        script: str, args: Any = None, timeout: int = DEFAULT_TIMEOUT, outside_box: bool = False
+    ) -> dict[str, Any]:
+        # `outside_box` is for the permission check, which decides where the script runs.
+        boxed = tool_boxed.get()
         executable = rscript_path()
         if not executable:
             return {
@@ -91,23 +100,27 @@ def r_tools(context: Any) -> list:
         argv = [executable, "--vanilla", str(target)]
         argv += [str(a) for a in (args or [])]
 
+        cwd = str(workspace) if workspace else str(target.parent)
         try:
-            completed = subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
+            box = chat_box.box() if boxed else None
+            completed = run_until_stopped(
+                box.argv(argv) if box else argv,
+                cwd=cwd,
                 timeout=limit,
-                cwd=str(workspace) if workspace else str(target.parent),
+                env=box.env(os.environ) if box else None,
             )
+        except InterruptedError as exc:
+            return {"error": str(exc)}
         except subprocess.TimeoutExpired:
             return {
                 "error": f"the R script exceeded {limit}s and was stopped",
                 "error_kind": "timeout",
             }
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return {"error": f"could not run Rscript: {exc}"}
 
         result: dict[str, Any] = {
+            **({"closed_box": True} if boxed else {}),
             "script": display_path(target, roots),
             "exit_code": completed.returncode,
             "ok": completed.returncode == 0,
@@ -122,6 +135,9 @@ def r_tools(context: Any) -> list:
             result["stderr"] = clip(stderr, MAX_TEXT_CHARS)
         if completed.returncode != 0:
             result["error"] = f"the R script failed with exit code {completed.returncode}"
+        note = note_for(stdout + stderr, abs(completed.returncode)) if boxed else None
+        if note:
+            result["note"] = note
         return result
 
     run_r.__name__ = "run_r"
@@ -133,5 +149,5 @@ def r_tools(context: Any) -> list:
         capabilities=["execute"],
         requires_approval=True,
     )
-    run_r.__coworker_schema__ = _SCHEMA
+    run_r.__coworker_schema__ = with_outside_box(_SCHEMA) if chat_box else _SCHEMA
     return [reports_failures(run_r)]

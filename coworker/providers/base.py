@@ -20,6 +20,8 @@ class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any] = field(default_factory=dict)
+    # Set by the engine: a script that was let through because it runs in the closed box.
+    boxed: bool = False
 
 
 @dataclass

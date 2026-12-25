@@ -14,7 +14,7 @@ import shlex
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # Shell metacharacters that turn one "allowlisted" command into several. Any of these in a
 # command disqualifies it from allowlist auto-run — approval is required instead. Covers
@@ -68,16 +68,20 @@ _UNPLACED = "writes to a file that may already exist"
 # Files that decide what runs later: MimiWork's own project settings, git's hooks and
 # config, editor tasks, and the instruction files and folders coding agents obey. Text the
 # agent has read must not be able to rewrite them quietly, so changing one always asks.
-_CONTROL_DIRS = {
+CONTROL_DIRS = {
     ".coworker", ".git", ".vscode", ".claude", ".codex", ".cursor", ".gemini", ".opencode", ".agents",
 }
-_CONTROL_FILES = {
+# A folder with a file called HEAD and three more passes for a git repository, and git runs
+# the program that such a repository names. Not in the list below, where it would match the
+# command `head`.
+_REPOSITORY_FILE = "head"
+CONTROL_FILES = {
     "agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md",
     "copilot-instructions.md", ".cursorrules", ".mcp.json", "opencode.json",
 }
 _CONTROL_NAME = re.compile(
     r"(?:^|[\s/\\'\"=:])(?:"
-    + "|".join(re.escape(n) for n in sorted(_CONTROL_DIRS | _CONTROL_FILES))
+    + "|".join(re.escape(n) for n in sorted(CONTROL_DIRS | CONTROL_FILES))
     + r")(?=$|[\s/\\'\";|&)])",
     re.I,
 )
@@ -297,6 +301,8 @@ class Decision:
     # Set when a task-scoped standing rule allowed the call ("tool → target") so the
     # engine can audit the exact rule and the tool card can say so (§25).
     rule: str = ""
+    # The call was allowed because it runs in the closed box (tools/box.py), so it has to.
+    boxed: bool = False
 
 
 def standing_rule_candidate(
@@ -335,6 +341,10 @@ class PermissionEngine:
     # The agent system whose Run button the user just pressed. The press is the approval for
     # that system, once; asking again a second later only taught people to click through.
     run_pressed: str = ""
+    # Whether a script can run in the closed box instead of asking: (tool, arguments, the
+    # shell's folder) → None when it can, otherwise the reason for the question. Set only
+    # where the computer has such a box.
+    closed_box: Optional[Callable[[str, dict[str, Any], Optional[str]], Optional[str]]] = None
     # User-local risk override resolver (Phase 2). None → use the base classification.
     risk_overrides: Optional[RiskOverrides] = None
     # Shared, possibly-mutable list of roots (RootDir-like / dicts). When omitted, the single
@@ -449,8 +459,17 @@ class PermissionEngine:
         if self.mode is Mode.CUSTOM and tool_name in self.auto_allow_tools:
             return Decision(True, "auto-allowed by config")
 
+        # Accept edits is about this folder, and so is a script in the closed box: it can
+        # change nothing else and reach nothing else.
+        reason = ""
+        if self.mode is Mode.ACCEPT_EDITS and not is_connector and self.closed_box is not None:
+            why = self.closed_box(tool_name, arguments, shell_cwd)
+            if why is None:
+                return Decision(True, "runs in the closed box", boxed=True)
+            reason = why
+
         # Otherwise: ask the user.
-        return Decision(False, "requires approval", needs_user=True)
+        return Decision(False, reason or "requires approval", needs_user=True)
 
     # -- session memory ---------------------------------------------------------
     def allow_tool_for_session(self, tool_name: str) -> None:
@@ -484,8 +503,8 @@ class PermissionEngine:
             parts = min(inside, key=lambda p: len(p.parts)).parts if inside else path.parts
             state = state_dir().resolve()
             if (
-                _CONTROL_DIRS & {part.casefold() for part in parts}
-                or path.name.casefold() in _CONTROL_FILES
+                CONTROL_DIRS & {part.casefold() for part in parts}
+                or path.name.casefold() in CONTROL_FILES | {_REPOSITORY_FILE}
                 or (path.is_relative_to(state) and not any(r.is_relative_to(state) for r, _ in self._resolved_roots()))
             ):
                 return path.name

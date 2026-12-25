@@ -63,7 +63,7 @@ export function PlanCard({
               folder flow, while commands and sends still stop for the user. */}
           <button
             className="btn primary"
-            title="File edits run without asking; commands and messages still ask first."
+            title="File edits run without asking; messages and anything beyond the folder still ask first."
             onClick={() => onRespond(true, "accept_edits")}
           >
             Approve & run

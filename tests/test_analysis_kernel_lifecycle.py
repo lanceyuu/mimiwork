@@ -75,3 +75,27 @@ def test_figures_directory_is_created_under_the_workspace(tmp_path):
         assert (tmp_path / "figures").is_dir()
     finally:
         kernel.close()
+
+
+def test_stop_ends_a_running_step_and_keeps_the_data(tmp_path):
+    # Stop reached the shell only: a Python step ran on to its time limit, and the next one
+    # had to wait for it.
+    import threading
+
+    from coworker.tools.cancellation import tool_stop
+
+    kernel = PythonKernel(tmp_path, python=sys.executable)
+    stop = threading.Event()
+    token = tool_stop.set(stop)
+    try:
+        kernel.run("x = 41")
+        threading.Timer(0.4, stop.set).start()
+        started = time.monotonic()
+        result = kernel.run("import time; time.sleep(20)")
+        assert time.monotonic() - started < 5
+        assert result["error"] == {"kind": "interrupted", "message": "interrupted by user"}
+        stop.clear()
+        assert kernel.run("x + 1")["value"] == "42"
+    finally:
+        tool_stop.reset(token)
+        kernel.close()

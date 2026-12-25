@@ -84,7 +84,7 @@ from ..providers import (
     verify_provider_key,
 )
 from ..providers.catalog import discover_models, openrouter_free_models, supports_discovery
-from ..recovery import RecoverySession
+from ..recovery import RecoverySession, open_in_office
 from ..roots import RootDir
 from ..secrets import SecretStore, state_dir
 from ..selfwake import WakeStore
@@ -120,20 +120,6 @@ def _approval_body(request) -> str:
     reason = (getattr(request, "reason", "") or "").strip()
     preview = args_preview(getattr(request, "arguments", None))
     return "\n".join(p for p in (reason, preview) if p)
-
-
-def _open_in_word(target: Path) -> bool:
-    """Word keeps a "~$…" lock file beside an open document and saves over the file when
-    it closes, which would undo fixes written meanwhile. Long names lose their first
-    characters in the lock's name (none, one or two), so those three forms are matched."""
-    try:
-        for sibling in target.parent.iterdir():
-            name = sibling.name
-            if name.startswith("~$") and name[2:] in {target.name, target.name[1:], target.name[2:]}:
-                return True
-    except OSError:
-        return False
-    return False
 
 
 def _os_reveal(target: Path, mode: str = "reveal") -> dict[str, Any]:
@@ -2999,7 +2985,7 @@ class SessionManager:
             resolve_write(str(target), self.get_roots(session_id))
         except PathError:
             return {"ok": False, "error": "read_only"}
-        if _open_in_word(target):
+        if open_in_office(target):
             return {"ok": False, "error": "open_in_word"}
         plan = refcheck.plan_fixes(target, ids, digest)
         if not plan.get("ok"):
@@ -5832,7 +5818,7 @@ class SessionManager:
         if browser:
             browser.shutdown()
         engine = self._engines.pop(session_id, None)
-        for attr in ("executor", "python_kernel"):
+        for attr in ("executor", "python_kernel", "chat_box"):  # the box last: they live in it
             proc = getattr(engine, attr, None)
             if proc is not None:
                 try:

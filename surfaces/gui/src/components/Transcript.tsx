@@ -217,6 +217,16 @@ function StepRow({ tool, approval }: { tool: ToolItem; approval?: ApprovalItem }
             auto-allowed
           </span>
         )}
+        {/* Written first by the tool itself; what a script prints comes after it. */}
+        {!!tool.preview?.startsWith('{"closed_box": true') && (
+          <span
+            className="text-[10.5px] px-1.5 rounded-full bg-tealSoft text-tealInk shrink-0"
+            data-testid="tool-closed-box"
+            title="Ran without asking, with no internet, no saved keys and only this chat's folders."
+          >
+            closed box
+          </span>
+        )}
         {!!tool.hidden && (
           <span
             className="text-[11px] text-warnInk shrink-0"

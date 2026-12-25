@@ -51,7 +51,10 @@ vi.mock("../api", async () => {
       id: "turn-1",
       created_at: 1,
       restored_at: null,
-      files: [{ path: "/ws/brief.docx", name: "brief.docx", action: "modified" }],
+      files: [
+        { path: "/ws/brief.docx", name: "brief.docx", action: "modified" },
+        { path: "/ws/figure.png", name: "figure.png", action: "created" },
+      ],
     }],
     restoreRecoveryPoint: (...a: unknown[]) => restore(...(a as [])),
     revealArtifact: (...a: unknown[]) => reveal(...(a as [])),
@@ -79,7 +82,6 @@ beforeEach(() => {
   restore.mockClear();
   checkRefs.mockReset();
   checkRefs.mockResolvedValue({ ok: false, cached: false });
-  vi.spyOn(window, "confirm").mockReturnValue(true);
 });
 afterEach(cleanup);
 
@@ -416,9 +418,25 @@ describe("opening a produced file", () => {
     render(<RightRail sessionId="s1" active workspace="/ws" toolNames={[]} todo={[]} running={false} refreshKey={0} />);
     const undo = await screen.findByText("Undo latest file changes");
     fireEvent.click(undo);
+    fireEvent.click(await screen.findByTestId("confirm-cancel"));
+    expect(screen.queryByTestId("confirm-dialog")).toBeNull();
+    expect(restore).not.toHaveBeenCalled();
 
+    fireEvent.click(undo);
+    fireEvent.click(await screen.findByTestId("confirm-accept"));
     await waitFor(() => expect(restore).toHaveBeenCalledWith("s1", "turn-1"));
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("brief.docx"));
+  });
+
+  it("says before an undo which files go back and which are removed", async () => {
+    render(<RightRail sessionId="s1" active workspace="/ws" toolNames={[]} todo={[]} running={false} refreshKey={0} />);
+    fireEvent.click(await screen.findByText("Undo latest file changes"));
+    const back = await screen.findByTestId("undo-restored");
+    expect(back.textContent).toContain("Go back to how they were");
+    expect(back.textContent).toContain("brief.docx");
+    const gone = screen.getByTestId("undo-removed");
+    expect(gone.textContent).toContain("Will be removed");
+    expect(gone.textContent).toContain("figure.png");
+    expect(gone.textContent).not.toContain("brief.docx");
   });
 });
 

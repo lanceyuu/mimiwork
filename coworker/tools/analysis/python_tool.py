@@ -11,11 +11,15 @@ shell's approval prompt.
 
 from __future__ import annotations
 
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
 import aisuite as ai
 
+from ..box import note_for, with_outside_box
+from ..context import tool_boxed
 from ..office._common import decorate
 from ..office.paths import context_roots, display_path
 from ..registry import reports_failures
@@ -69,26 +73,78 @@ _RESET_SCHEMA = {
 }
 
 
+_OTHER_SESSION = (
+    "This ran in a different Python session from the last call: one of the two ran outside the closed "
+    "box, or this chat's folders changed. They share no variables or loaded data, so load again what "
+    "you need."
+)
+
+
+_fonts_listed = False  # once per start of MimiWork
+
+
+def list_fonts_outside(box: Any) -> Optional[threading.Thread]:
+    """matplotlib lists this computer's fonts at the first chart, which takes ten seconds,
+    and keeps the list. One made in the box goes away with it, and a list that a script may
+    have written is not for the next chat. So MimiWork has its own made, in the background."""
+    global _fonts_listed
+    known = {p.name for p in Path.home().glob(".matplotlib/fontlist-*.json")}
+    made = {p.name for p in Path(box.temp).glob("matplotlib/fontlist-*.json")}
+    if _fonts_listed or not made - known:
+        return None
+    _fonts_listed = True
+
+    def make() -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            kernel = PythonKernel(folder)
+            try:
+                kernel.run("import matplotlib.font_manager")
+            except (RuntimeError, OSError):
+                pass  # the next chat lists them again
+            finally:
+                kernel.close()
+
+    thread = threading.Thread(target=make, daemon=True)
+    thread.start()
+    return thread
+
+
 class KernelHandle:
     """Lazily-started, per-session kernel owner. Holding the handle (not the kernel) lets the
     session close it on teardown without having started one."""
 
-    def __init__(self, workdir: Path, figures_dir: Optional[Path] = None) -> None:
+    def __init__(self, workdir: Path, figures_dir: Optional[Path] = None, chat_box: Any = None) -> None:
         self.workdir = workdir
         self.figures_dir = figures_dir or workdir / "figures"
-        self._kernel: Optional[PythonKernel] = None
+        self.chat_box = chat_box
+        # Up to two, by the box they live in: a process cannot step into the box later.
+        self._kernels: dict[Any, PythonKernel] = {}
+        self._last: Optional[PythonKernel] = None
 
-    def kernel(self) -> PythonKernel:
-        if self._kernel is None:
-            self._kernel = PythonKernel(self.workdir, figures_dir=self.figures_dir)
-        if not self._kernel.alive:
-            self._kernel.start()
-        return self._kernel
+    def kernel(self, boxed: bool = False) -> PythonKernel:
+        box = self.chat_box.box() if boxed else None
+        for old in [b for b in self._kernels if b is not None and boxed and b is not box]:
+            self._kernels.pop(old).close()  # the chat's folders changed
+        if box not in self._kernels:
+            self._kernels[box] = PythonKernel(self.workdir, figures_dir=self.figures_dir, box=box)
+        kernel = self._kernels[box]
+        if not kernel.alive:
+            kernel.start()
+        return kernel
+
+    def moved(self, kernel: PythonKernel) -> bool:
+        """Whether this is another session than the one of the last call."""
+        last, self._last = self._last, kernel
+        return last is not None and last is not kernel
+
+    def reset(self) -> None:
+        for kernel in self._kernels.values():
+            kernel.reset()
 
     def close(self) -> None:
-        if self._kernel is not None:
-            self._kernel.close()
-            self._kernel = None
+        for kernel in self._kernels.values():
+            kernel.close()
+        self._kernels.clear()
 
 
 def _shape_result(raw: dict[str, Any], roots: Any) -> dict[str, Any]:
@@ -135,20 +191,41 @@ def python_tools(context: Any) -> list:
     workspace = getattr(context, "workspace", None)
     if workspace is None:
         return []
-    handle = KernelHandle(Path(workspace))
+    chat_box = getattr(context, "chat_box", None)
+    handle = KernelHandle(Path(workspace), chat_box=chat_box)
     # Expose the handle so the session can shut the kernel down on teardown (the manager's
     # interrupt hooks own this the same way they own the shell executor's kill).
     context.python_kernel = handle
 
-    def run_python(code: str, timeout: int = int(DEFAULT_TIMEOUT)) -> dict[str, Any]:
+    def run_python(
+        code: str, timeout: int = int(DEFAULT_TIMEOUT), outside_box: bool = False
+    ) -> dict[str, Any]:
+        # `outside_box` is for the permission check, which decides where the code runs.
         if not isinstance(code, str) or not code.strip():
             return {"error": "code is required"}
+        boxed = tool_boxed.get()
         try:
-            raw = handle.kernel().run(code, timeout=float(timeout or DEFAULT_TIMEOUT))
-        except (RuntimeError, OSError) as exc:
+            kernel = handle.kernel(boxed)
+            raw = kernel.run(code, timeout=float(timeout or DEFAULT_TIMEOUT))
+        except (RuntimeError, OSError, ValueError) as exc:
             # Nothing ran, so there is nothing to log.
             return {"error": f"the analysis kernel could not start: {exc}"}
+        if boxed:
+            if raw.get("figures"):
+                list_fonts_outside(kernel.box)
+            # What it calls a chart is opened by MimiWork itself, so it has to be this chat's.
+            raw["figures"] = [p for p in raw.get("figures") or [] if chat_box.holds(p)]
         result = _shape_result(raw, roots)
+        notes = [result.get("note")]
+        if handle.moved(kernel) and not result.get("state_lost"):
+            notes.append(_OTHER_SESSION)
+        if boxed:
+            result = {"closed_box": True, **result}
+            if result.get("error_kind") not in ("timeout", "interrupted"):
+                said = " ".join(str(result.get(k) or "") for k in ("stdout", "stderr", "error", "traceback"))
+                notes.append(note_for(said, 0 if result["ok"] else 1))
+        if any(notes):
+            result["note"] = " ".join(n for n in notes if n)
         logged = append_step(Path(workspace), code, failed="error" in result)
         if logged is not None:
             # Named in the result so the artifacts list picks it up: in a granted folder only
@@ -165,7 +242,7 @@ def python_tools(context: Any) -> list:
 
     def reset_python() -> dict[str, Any]:
         try:
-            handle.kernel().reset()
+            handle.reset()
         except (RuntimeError, OSError) as exc:
             return {"error": f"the analysis kernel could not restart: {exc}"}
         append_restart(Path(workspace))
@@ -180,7 +257,7 @@ def python_tools(context: Any) -> list:
         capabilities=["execute"],
         requires_approval=True,
     )
-    run_python.__coworker_schema__ = _RUN_SCHEMA
+    run_python.__coworker_schema__ = with_outside_box(_RUN_SCHEMA) if chat_box else _RUN_SCHEMA
 
     return [
         reports_failures(run_python),

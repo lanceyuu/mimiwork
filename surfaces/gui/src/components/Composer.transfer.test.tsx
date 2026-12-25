@@ -283,6 +283,16 @@ describe("permission modes", () => {
     expect(menu.textContent).not.toContain("Discuss"); // kept simple (owner ask)
   });
 
+  it.each([["macos", "run scripts in the folder"], ["windows", "still ask before commands"]])(
+    "says what Accept edits does on %s, where scripts have a closed box or not", (platform, words) => {
+      vi.stubGlobal("__OCW_PLATFORM__", platform);
+      stubFetch();
+      render(<Composer {...props()} />);
+      fireEvent.click(screen.getByLabelText("Mode"));
+      expect(screen.getByTestId("mode-menu").textContent).toContain(words);
+      vi.unstubAllGlobals();
+    });
+
   it("y / a / n answer a pending approval while the box is empty, and never while typing", () => {
     stubFetch();
     const onQuickApprove = vi.fn();

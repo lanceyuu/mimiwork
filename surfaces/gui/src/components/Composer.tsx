@@ -30,6 +30,7 @@ import {
   startDictation,
   stopDictation,
   type DictationStatus,
+  platformOS,
 } from "../tauri";
 import { ReportProblem } from "./ReportProblem";
 
@@ -39,6 +40,7 @@ import { ReportProblem } from "./ReportProblem";
 // useful than one that only talks. Discuss and Custom still work server-side — a session
 // already in one keeps running; the picker just doesn't offer them. How these map onto
 // Cowork and Claude Code lives on the Transfer guide, not in this menu.
+const ACCEPT_EDITS_MAC = "Edit files and run scripts in the folder without asking; ask before anything that reaches further";
 const PERMISSION_OPTIONS: Option[] = [
   {
     value: "interactive",
@@ -1537,7 +1539,10 @@ function ModeMenu({
                   {t(o.label)}
                   {o.value === mode && <span className="ml-1.5">✓</span>}
                 </span>
-                <span className="text-[11px] text-faint leading-snug">{o.description ? t(o.description) : null}</span>
+                <span className="text-[11px] text-faint leading-snug">
+                  {/* Only the Mac has the closed box that scripts run in without a question. */}
+                  {t(o.value === "accept_edits" && platformOS() === "macos" ? ACCEPT_EDITS_MAC : o.description ?? "")}
+                </span>
               </button>
             ))}
             {onUnattendedChange && (

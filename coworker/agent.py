@@ -42,6 +42,8 @@ from .skills import SkillLoader, save_skill_tool, skill_catalog_text, skill_tool
 from .subscriptions import subscription_tools
 from .tools import ToolRegistry
 from .tools.ask import ask_user_tool
+from .tools.box import ChatBox
+from .tools.box import available as box_available
 from .tools.delegate import agent_team_tools
 from .tools.directories import request_directory_tool
 from .tools.plan import propose_plan_tool
@@ -321,12 +323,13 @@ def build_engine(
 
     workspace_trusted = bool(ws and WorkspaceTrustStore().is_trusted(ws))
     config = load_config(ws, workspace_trusted=workspace_trusted)
+    chat_box = ChatBox(lambda: [(r.path, r.writable) for r in root_list]) if ws and box_available() else None
     executor = (
-        LocalExecutor(cwd=ws) if (agent.needs_workspace and ws is not None) else None
+        LocalExecutor(cwd=ws, chat_box=chat_box) if (agent.needs_workspace and ws is not None) else None
     )
     todo = TodoList()
     context = AgentContext(
-        workspace=ws, executor=executor, todo=todo, roots=root_list or None
+        workspace=ws, executor=executor, todo=todo, roots=root_list or None, chat_box=chat_box
     )
 
     registry = ToolRegistry()
@@ -464,6 +467,7 @@ def build_engine(
                 default_model=idle_model(model),
                 approver=child_approver,
                 asker=child_asker,
+                chat=lambda: _engine_box[0] if _engine_box else None,
             )
         )
     # The signed-in QualiTaTi account's own research data (projects, interviews, surveys).
@@ -589,6 +593,7 @@ def build_engine(
         auto_allow_tools=set(config.auto_allow),
         roots=root_list or None,
         risk_overrides=risk_overrides,
+        closed_box=chat_box.why_not if chat_box else None,
     )
     # The plan-mode exit door. Always registered (surfaces can flip a live session into
     # plan mode via set_mode, and the registry is fixed at build); the engine rejects the
@@ -703,6 +708,7 @@ def build_engine(
     # engine has to close this. python_tools sets it on the context and its comment
     # has always promised this hand-off — until now nothing read it back.
     engine.python_kernel = getattr(context, "python_kernel", None)  # type: ignore[attr-defined]
+    engine.chat_box = chat_box  # type: ignore[attr-defined]
     _engine_box.append(engine)  # late-bind for the countermand and current_model
     return engine
 
