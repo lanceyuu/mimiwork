@@ -21,6 +21,8 @@ def test_reading_a_long_document_with_many_calls_is_still_assistants():
     assert classify_turn(tools=MANY_READS) == "Assistants"
     # Writing the memo into the workspace afterwards changes nothing: one system, read-only outside.
     assert classify_turn(tools=MANY_READS + ["write_file", "write_document"]) == "Assistants"
+    # So are the entries someone keeps in an app of theirs.
+    assert classify_turn(tools=["read_app"]) == "Assistants"
 
 
 def test_a_grounded_turn_still_climbs_for_the_chapters_own_reasons():

@@ -144,6 +144,7 @@ _GROUNDING_TOOLS = frozenset(
         "list_directory",
         "grep",
         "inspect_data",
+        "read_app",
     }
 )
 

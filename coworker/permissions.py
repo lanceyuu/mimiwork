@@ -14,7 +14,7 @@ import shlex
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # Shell metacharacters that turn one "allowlisted" command into several. Any of these in a
 # command disqualifies it from allowlist auto-run — approval is required instead. Covers
@@ -335,6 +335,9 @@ class PermissionEngine:
     # The agent system whose Run button the user just pressed. The press is the approval for
     # that system, once; asking again a second later only taught people to click through.
     run_pressed: str = ""
+    # Which app `read_app` has to ask about, by name; None for one this conversation built
+    # (see apps/tools.py). Unset, reading any app asks.
+    app_to_ask_about: Optional[Callable[[Any], Optional[str]]] = None
     # User-local risk override resolver (Phase 2). None → use the base classification.
     risk_overrides: Optional[RiskOverrides] = None
     # Shared, possibly-mutable list of roots (RootDir-like / dicts). When omitted, the single
@@ -381,6 +384,15 @@ class PermissionEngine:
         is_write = risk is RiskClass.WRITE_LOCAL
         is_shell = risk is RiskClass.EXEC
         consequential = is_consequential(risk)
+
+        # What the user keeps in an app is private to it, except to the conversation that built it.
+        # The call only carries an id, so the question names the app.
+        question = "requires approval"
+        if tool_name == "read_app" and self.app_to_ask_about is not None:
+            app = self.app_to_ask_about(arguments.get("id"))
+            if app is None:
+                return Decision(True, "nothing to ask about this app")
+            question = app
 
         # Discuss / plan modes: read-only.
         if self.mode in READ_ONLY_MODES and consequential:
@@ -450,7 +462,7 @@ class PermissionEngine:
             return Decision(True, "auto-allowed by config")
 
         # Otherwise: ask the user.
-        return Decision(False, "requires approval", needs_user=True)
+        return Decision(False, question, needs_user=True)
 
     # -- session memory ---------------------------------------------------------
     def allow_tool_for_session(self, tool_name: str) -> None:

@@ -6,6 +6,6 @@ docs/superpowers/specs/2026-09-03-apps-section-design.md.
 """
 
 from .store import App, AppStore, validate_html
-from .tools import app_tools
+from .tools import app_to_ask_about, app_tools
 
-__all__ = ["App", "AppStore", "app_tools", "validate_html"]
+__all__ = ["App", "AppStore", "app_to_ask_about", "app_tools", "validate_html"]

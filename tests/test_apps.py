@@ -10,11 +10,14 @@ from __future__ import annotations
 import json
 
 import pytest
-from helpers import CapturingProvider
+from fastapi.testclient import TestClient
+from helpers import CapturingProvider, text_turn, tool_turn
 
-from coworker.apps import AppStore, app_tools, validate_html
+from coworker.apps import AppStore, app_to_ask_about, app_tools, validate_html
 from coworker.apps.store import builtin_starters, pack, unpack
+from coworker.permissions import Mode
 from coworker.providers.base import AssistantTurn
+from coworker.server.app import create_app
 from coworker.server.manager import SessionManager
 
 HTML = "<!doctype html><html><body><h1>Hi</h1><script>Mimi.ask('x')</script></body></html>"
@@ -53,7 +56,7 @@ def test_ids_that_are_not_ours_never_become_paths(tmp_path):
 
 def test_a_small_change_edits_the_file_and_never_guesses_where(tmp_path):
     store = AppStore(tmp_path / "apps")
-    create, update, _listing = app_tools(store)
+    create, update, _listing, _read = app_tools(store)
     made = create(title="Cards [v1]", html=HTML)
     assert made["link"] == f"[Cards (v1)](app:{made['id']})"
     assert update(id=made["id"], edits=[{"find": "<h1>Hi</h1>", "replace": "<h1>Hello</h1>"}])["ok"]
@@ -79,7 +82,7 @@ def test_state_is_a_small_object_or_nothing(tmp_path):
 
 def test_the_tools_write_only_under_apps_and_remember_who_built_it(tmp_path):
     store = AppStore(tmp_path / "apps")
-    create, update, listing = app_tools(store, session_id="sess-1")
+    create, update, listing, _read = app_tools(store, session_id="sess-1")
     res = create(title="Cards", html=HTML, icon="🃏", description="Flashcards", model="a:b")
     assert res["ok"]
     app = store.get(res["id"])
@@ -90,6 +93,81 @@ def test_the_tools_write_only_under_apps_and_remember_who_built_it(tmp_path):
     assert "error" in create(title="Bad", html="")
     assert listing()["apps"][0]["title"] == "Cards 2"
     assert {p.name for p in (tmp_path / "apps").iterdir()} == {res["id"]}
+
+
+def test_mimi_reads_what_the_user_saved_in_an_app_and_hears_when_there_is_nothing(tmp_path):
+    store = AppStore(tmp_path / "apps")
+    *_, read = app_tools(store, session_id="sess-1")
+    app = store.create(title="Reading log", html=HTML)
+    assert read(id=app.id) == "Nothing is saved in “Reading log” yet."
+    store.set_state(app.id, {"entries": [{"book": "L'Étranger", "note": "看完了"}]})
+    said = read(id=app.id)
+    # In the user's own letters: an escaped \u770b costs several times as much to read.
+    assert "“Reading log”" in said and "L'Étranger" in said and "看完了" in said
+    for unknown in ("app-00000000", "../../etc", ""):
+        assert "no app with id" in read(id=unknown)["error"]
+
+
+def _asked_about(manager, app_id, *, session="here", mode=Mode.INTERACTIVE):
+    engine = manager.get_engine(session, agent="cowork")
+    engine.permissions.mode = mode
+    return engine.permissions.evaluate("read_app", {"id": app_id}, engine.registry.get("read_app").metadata)
+
+
+def test_only_the_conversation_that_built_an_app_reads_it_without_asking(tmp_path, monkeypatch):
+    m = _manager(tmp_path, monkeypatch)
+    mine = m.app_store.create(title="Reading log", html=HTML, builder_session="here")
+    others = [
+        m.app_store.create(title="Diary", html=HTML, builder_session="elsewhere"),
+        m.app_store.create(title="Radio", html=HTML),  # a starter: no conversation built it
+    ]
+    for mode in (Mode.INTERACTIVE, Mode.ACCEPT_EDITS, Mode.PLAN, Mode.DISCUSS):
+        assert _asked_about(m, mine.id, mode=mode).allowed
+        assert not any(_asked_about(m, app.id, mode=mode).allowed for app in others)
+    for app in others:
+        question = _asked_about(m, app.id)
+        # The card says which app: Mimi only passes an id, and it means nothing to the person.
+        assert question.needs_user and question.reason == app.title
+    assert _asked_about(m, mine.id, session="elsewhere").needs_user
+    # A starter was built by no conversation, and a run without one is not its builder.
+    assert app_to_ask_about(m.app_store, "", others[1].id) == "Radio"
+    # Nothing to ask about an app that is not there; the tool says so itself.
+    assert _asked_about(m, "app-00000000").allowed and _asked_about(m, None).allowed
+
+
+@pytest.mark.parametrize("answer", ["once", "deny"])
+def test_what_another_app_holds_reaches_mimi_only_after_a_yes(tmp_path, monkeypatch, answer):
+    provider = CapturingProvider()
+    m = _manager(tmp_path, monkeypatch, provider)
+    diary = m.app_store.create(title="Diary", html=HTML, builder_session="elsewhere")
+    m.app_store.set_state(diary.id, {"entries": ["slept badly before the exam"]})
+    provider._turns = [tool_turn("read_app", {"id": diary.id}), text_turn("Done.")]
+    with TestClient(create_app(m)) as client, client.websocket_connect("/ws/session/here") as ws:
+        ws.receive_json()
+        ws.send_json({"type": "user_message", "text": "What is in my diary?"})
+        while (event := ws.receive_json())["type"] != "turn_done":
+            if event["type"] == "permission_required":
+                assert (event["data"]["name"], event["data"]["reason"]) == ("read_app", "Diary")
+                ws.send_json({"type": "approval", "decision": answer})
+    assert ("slept badly" in json.dumps(provider.calls)) is (answer == "once")
+
+
+def test_a_long_diary_does_not_fill_the_conversation(tmp_path, monkeypatch):
+    provider = CapturingProvider()
+    m = _manager(tmp_path, monkeypatch, provider)
+    diary = m.app_store.create(title="Diary", html=HTML, builder_session="here")
+    m.app_store.set_state(diary.id, {"entries": [f"day {i}: " + "wrote " * 30 for i in range(900)]})
+    provider._turns = [tool_turn("read_app", {"id": diary.id}), text_turn("Done.")]
+    with TestClient(create_app(m)) as client, client.websocket_connect("/ws/session/here") as ws:
+        ws.receive_json()
+        ws.send_json({"type": "user_message", "text": "What is in my diary?"})
+        while ws.receive_json()["type"] != "turn_done":
+            pass
+    read = next(call[-1]["content"] for call in provider.calls if call[-1]["role"] == "tool")
+    assert len(read) < 5_000 and "day 0:" in read and "day 899:" in read
+    whole = next(line for line in read.splitlines() if line.endswith(".txt"))
+    # The rest is one entry to a line in a file Mimi can read on in.
+    assert "day 450: wrote" in open(whole, encoding="utf-8").read().splitlines()[453]
 
 
 def test_ask_uses_the_apps_own_model_and_counts_the_call(tmp_path, monkeypatch):

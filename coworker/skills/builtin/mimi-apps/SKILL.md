@@ -29,6 +29,10 @@ open as a page, and the answers come back to you.
     once per user action, not on every keystroke.
   - `await Mimi.state.get()` / `await Mimi.state.set(object)` → one small JSON object
     that survives reopening (last inputs, preferences, a short history). Under 256 KB.
+    An app that collects entries (a diary, answers, ratings) keeps every one of them here
+    under names that explain themselves, like
+    `{ entries: [{ date: "2026-03-02", book: "Walden", rating: 4 }] }`, so that you can
+    read them later with `read_app` when the user asks about them.
   - `Mimi.app` → `{ id, title }`.
   - `Mimi.onSuggestion(fn)` → `fn(text)` runs when the user clicks one of the app's
     suggestion chips (see below). An app with one free-text input puts the text there and

@@ -432,6 +432,7 @@ describe("humanizeTool", () => {
     expect(said("create_app", { title: "Expense tracker", icon: "chart", html: "<p>" })).toBe("Built an app: Expense tracker");
     expect(said("create_agent_system", { system: { title: "Reply desk", nodes: [] } })).toBe("Designed a team of agents: Reply desk");
     expect(said("run_agent_system", { system: "sys-3f2a91bc", input: "Can I check in late?" })).toBe("Ran your agents");
+    expect(said("read_app", { id: "app-1a2b3c4d" })).toBe("Looked at what you saved in an app");
     expect(said("run_python", { code: "print(1)" })).toBe("Ran Python code");
   });
 

@@ -144,6 +144,8 @@ export function scopeNote(
   if (name === "web_fetch") return { text: tr("sends this address to the site"), external: true };
   if (name === "start_agent") return { text: "runs on its own · your own account", external: true };
   if (name === "run_agent_system") return { text: tr("uses your credits"), external: false };
+  // Mimi's model reads it, so "stays on this computer" would be a promise the app cannot keep.
+  if (name === "read_app") return { text: tr("goes into this conversation"), external: false };
   // The picture is saved here, but the words describing it are what QualiTaTi draws from.
   if (name === "generate_image") return { text: tr("the description goes to QualiTaTi"), external: true };
   // A command can reach the internet, so all that is certain is where it runs.
@@ -445,6 +447,8 @@ export function ApprovalBody({ name, args }: { name: string; args: any }) {
       return <AutomationPreview args={args} />;
     case "save_script_key":
       return null; // the title names the key; its value stays off the screen
+    case "read_app":
+      return null; // the reason names the app; its id says nothing to the person
     default: {
       const named = humanizeApprovalTitle(name, args).obj; // the title says this one already
       return (

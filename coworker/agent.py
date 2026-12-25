@@ -593,6 +593,10 @@ def build_engine(
         roots=root_list or None,
         risk_overrides=risk_overrides,
     )
+    if app_store is not None:
+        from .apps import app_to_ask_about
+
+        permissions.app_to_ask_about = lambda app_id: app_to_ask_about(app_store, session_id or "", app_id)
     # The plan-mode exit door. Always registered (surfaces can flip a live session into
     # plan mode via set_mode, and the registry is fixed at build); the engine rejects the
     # call whenever the session isn't actually in plan mode.

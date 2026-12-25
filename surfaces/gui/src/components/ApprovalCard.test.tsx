@@ -249,6 +249,18 @@ describe("The question names the action, and hides nothing it is about", () => {
     expect(key).not.toContain("not-a-real-key");
   });
 
+  it("names the app Mimi wants to read, and says that what is in it joins the conversation", () => {
+    const args = { id: "app-1a2b3c4d" };
+    render(<ApprovalCard item={sendApproval({ name: "read_app", args, category: "apps", reason: "Reading log" })} onApprove={vi.fn()} />);
+    render(<InboxItemCard onResolve={vi.fn()} item={{ id: "i", session_id: "s", kind: "approval", title: "Read what you saved in an app?", state: "pending",
+      data: { tool: "read_app", category: "apps", reason: "Reading log", arguments: args } } as any} />);
+    const [chat, inbox] = [...document.body.children].map((el) => el.textContent!);
+    for (const said of [chat, inbox]) {
+      expect(said).toMatch(/Read what you saved in an app.*goes into this conversation.*Reading log.*Yes/);
+      expect(said).not.toContain("app-1a2b3c4d");
+    }
+  });
+
   it("says so when a step leaves this computer", () => {
     expect(card("qualitati_proofread", { path: "paper.docx" })).toContain("the file goes to QualiTaTi");
     expect(card("mcp__canva__create_design", { title: "Poster" }, "mcp")).toMatch(/acts on a connected service.*Title: Poster/);
