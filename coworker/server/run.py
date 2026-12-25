@@ -14,6 +14,22 @@ from ..secrets import state_dir, write_private_text
 from .app import _WS_MAX_FRAME_BYTES, create_app
 from .manager import SessionManager
 
+# Where Homebrew, R, LaTeX and people's own tools put their programs on a Mac or Linux.
+_PROGRAM_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/Library/TeX/texbin", "~/.local/bin")
+
+
+def _find_installed_programs() -> None:
+    """An app opened from Finder is told of the system's own folders only, so R, pandoc,
+    ffmpeg or LaTeX looked as if they were not installed. The usual places are added after
+    the others, so nothing in them can stand in for a program of the system."""
+    if sys.platform == "win32":
+        return  # an app there gets the user's full list
+    known = os.environ.get("PATH", "").split(os.pathsep)
+    more = [os.path.expanduser(d) for d in _PROGRAM_DIRS]
+    os.environ["PATH"] = os.pathsep.join(
+        [*known, *(d for d in more if d not in known and os.path.isdir(d))]
+    )
+
 
 def _exit_when_orphaned() -> None:
     """When launched as a desktop sidecar (`COWORKER_EXIT_WITH_PARENT=1`), exit if the parent
@@ -150,6 +166,7 @@ def _ensure_api_token(port: int) -> Path | None:
 
 def main(argv=None) -> None:
     _ensure_ca_bundle()
+    _find_installed_programs()
     cfg = load_config()  # global config supplies defaults
     parser = argparse.ArgumentParser(prog="openworker-server")
     parser.add_argument("--cwd", default=None, help="optional seed/default workspace")

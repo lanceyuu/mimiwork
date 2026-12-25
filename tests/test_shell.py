@@ -286,3 +286,35 @@ def test_a_program_run_for_a_tool_ends_at_stop_with_what_it_started(tmp_path):
         tool_stop.reset(token)
     time.sleep(0.9)
     assert not (tmp_path / "late").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows installs Python as python")
+def test_python_and_pip_work_where_only_python3_exists(tmp_path, monkeypatch):
+    # A Mac has python3 and no python, and "python: command not found" is no use to anyone.
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    (programs / "python3").symlink_to(sys.executable)
+    monkeypatch.setenv("PATH", f"{programs}:/bin")
+    ex = LocalExecutor(cwd=tmp_path, default_timeout=10)
+    try:
+        assert ex.run("python -c 'print(6 * 7)' | cat")["output"].strip() == "42"
+        assert ex.run("bash -c \"python -c 'print(6 * 7)'\"")["output"].strip() == "42"
+        assert "No module named" not in ex.run("type pip")["output"]
+        assert "python3 -m pip" in ex.run("type pip")["output"]
+    finally:
+        ex.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows installs Python as python")
+def test_a_python_of_the_users_own_is_left_alone(tmp_path, monkeypatch):
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    for name in ("python", "python3"):
+        (programs / name).write_text(f"#!/bin/sh\necho the real {name}\n")
+        (programs / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}:/bin")
+    ex = LocalExecutor(cwd=tmp_path, default_timeout=10)
+    try:
+        assert ex.run("python")["output"].strip() == "the real python"
+    finally:
+        ex.close()

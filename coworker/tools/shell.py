@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 import queue
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -108,6 +109,18 @@ class _Tail:
         return text[-self.limit :], truncated
 
 
+def _python_names(env: dict[str, str]) -> str:
+    """Shell lines that make `python` and `pip` work where only python3 exists, as on a Mac.
+    "python: command not found" sent Mimi round again each time. A `python` of the user's
+    own is left alone."""
+    path = env.get("PATH")
+    if _IS_WINDOWS or shutil.which("python", path=path) or not shutil.which("python3", path=path):
+        return ""
+    return (
+        'python() { python3 "$@"; }; pip() { python3 -m pip "$@"; }; export -f python pip\n'
+    )
+
+
 class _BackgroundTask:
     """One detached background command: its own process (not the persistent shell), a
     reader thread draining output into a buffer, and an incremental-read cursor."""
@@ -123,7 +136,7 @@ class _BackgroundTask:
                 "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
             }
         else:
-            argv = ["/bin/bash", "-c", command]
+            argv = ["/bin/bash", "-c", _python_names(env) + command]
             spawn_kwargs = {"start_new_session": True}
         self.proc = subprocess.Popen(
             argv,
@@ -263,6 +276,9 @@ class LocalExecutor(Executor):
         if self._is_windows and self._proc.stdin is not None:
             # Silence the REPL prompt so it never pollutes captured command output.
             self._proc.stdin.write("function prompt { '' }\n")
+            self._proc.stdin.flush()
+        elif self._proc.stdin is not None and (names := _python_names(env)):
+            self._proc.stdin.write(names)
             self._proc.stdin.flush()
 
     def _read_loop(self) -> None:
