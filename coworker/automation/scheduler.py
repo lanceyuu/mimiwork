@@ -40,6 +40,10 @@ class Scheduler:
 
     def start(self) -> None:
         if self._task is None:
+            try:
+                self.store.close_broken_off_runs()
+            except Exception:
+                logger.exception("could not close the runs that were broken off")
             self._task = asyncio.create_task(self._loop())
 
     async def stop(self) -> None:

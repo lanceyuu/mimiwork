@@ -903,7 +903,9 @@ function TaskDetail({
               </button>}
             </div>
             {r.result_text && <div className="sched-run-peek">{r.result_text}</div>}
-            {r.error && <div className="mcp-error">{r.error}<ReportProblem error={r.error} context="scheduled run" /></div>}
+            {/* While it runs, this is a note: the model was out of reach, and when it tries again. */}
+            {r.error && r.status === "running" && <div className="sched-run-peek">{r.error}</div>}
+            {r.error && r.status !== "running" && <div className="mcp-error">{r.error}<ReportProblem error={r.error} context="scheduled run" /></div>}
           </div>
         ))}
       </div>

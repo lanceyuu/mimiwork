@@ -28,7 +28,7 @@ from ..agents import get_agent
 from ..agents import list_agents as _list_agents
 from ..audit import AuditStore
 from ..auto_model import AUTO_LABELS, available_models
-from ..automation import Schedule, ScheduledTask, Scheduler, TaskRun, TaskStore
+from ..automation import Schedule, ScheduledTask, Scheduler, TaskRun, TaskStore, compute_next_run
 from ..config import load_config, workspace_allowed_commands
 from ..connections import (
     PersonaConnectionStore,
@@ -5688,6 +5688,32 @@ class SessionManager:
             self.task_store.add_run(run)
             return run
 
+    # Seconds before a scheduled run tries again when the model service is out of reach. The
+    # engine has by then tried for a minute and a half. Most outages, and a laptop that wakes
+    # before its Wi-Fi does, are over well within this; the next scheduled time can be days off.
+    _OUTAGE_WAITS: tuple[float, ...] = (600, 1800, 3600)
+
+    async def _wait_out_outage(self, task, run: TaskRun, engine: TurnEngine, seconds: float) -> bool:
+        """Wait before a run tries again. False when there is no point: it was stopped, or
+        its next scheduled time comes first."""
+        until = time.time() + seconds
+        coming = compute_next_run(task)
+        if coming is not None and coming <= until:
+            return False
+        run.error = (
+            "The model service is temporarily unavailable. "
+            f"Mimi tries again at {time.strftime('%H:%M', time.localtime(until))}."
+        )
+        self.task_store.add_run(run)
+        # By the clock, in short steps: a sleeping computer holds one long wait still.
+        while (left := until - time.time()) > 0:
+            try:
+                await asyncio.wait_for(engine._cancel.wait(), min(left, 15))
+                return False
+            except asyncio.TimeoutError:
+                pass
+        return not engine._cancel.is_set()
+
     async def _drive_scheduled_run(self, task, run: TaskRun, trigger: str) -> TaskRun:
         self._active_automation_runs += 1
         self._active_automation_titles.append(task.title)
@@ -5738,6 +5764,18 @@ class SessionManager:
             outcome = TurnOutcome()
             async for event in engine.run(opening):
                 outcome.observe(event)
+            for seconds in self._OUTAGE_WAITS:
+                if not outcome.outage:
+                    break
+                if not await self._wait_out_outage(task, run, engine, seconds):
+                    if engine._cancel.is_set():
+                        outcome.failure = "The run was stopped before it finished."
+                    break
+                # Goes on where it stopped, so nothing it did before is done twice.
+                outcome = TurnOutcome()
+                async for event in engine.retry(paid_model=engine.selected_model):
+                    outcome.observe(event)
+            run.error = None
             run.result_text = (
                 "Open the protected Google conversation to see the result."
                 if getattr(engine, "google_protected", False) else _last_assistant_text(engine.messages)

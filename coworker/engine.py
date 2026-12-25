@@ -1045,6 +1045,8 @@ class TurnEngine:
                     "error": friendly or str(exc),
                     "error_type": type(exc).__name__,
                 }
+                if is_transient(exc):
+                    payload["outage"] = True
                 if friendly:
                     payload["raw"] = str(exc)
                 self._append_notice("error", friendly or str(exc))

@@ -826,3 +826,121 @@ async def test_a_scheduled_run_reaches_the_five_a_chart(tmp_path, monkeypatch):
     counts = manager._prefs.get("five_a") or {}
     assert counts.get("Automation", 0) >= 1, f"the run never reached the chart: {counts}"
     assert not counts.get("Access"), "a scheduled run is not the model answering directly"
+
+
+# -- a run that meets an outage ---------------------------------------------------------
+class _Outage(RuntimeError):
+    status_code = 503
+
+
+def _run_in_outage(tmp_path, monkeypatch, answers, *, waits=(0, 0, 0), cron="0 9 * * *"):
+    """A manager whose model gives these answers in turn; an exception is raised."""
+    from coworker.providers import ModelCapabilities, ProviderClient
+    from coworker.server.manager import SessionManager
+
+    class Model(ProviderClient):
+        calls = 0
+
+        def complete(self, *, model, messages, tools=None, **settings):
+            self.calls += 1
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def capabilities(self, model):
+            return ModelCapabilities()
+
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(SessionManager, "_OUTAGE_WAITS", waits)
+    (tmp_path / "ws").mkdir()
+    model = Model()
+    manager = SessionManager(data_dir=tmp_path / "data", provider=model)
+    build = manager._build_task_engine
+
+    def impatient(*args, **kwargs):
+        engine = build(*args, **kwargs)
+        engine.retry_delays = ()  # its own minute and a half of trying again
+        return engine
+
+    manager._build_task_engine = impatient
+    task = _task(
+        workspace=str(tmp_path / "ws"), agent="cowork", schedule=Schedule(kind="cron", cron=cron)
+    )
+    manager.task_store.save(task)
+    return manager, model, task
+
+
+async def test_a_scheduled_run_waits_out_an_outage_and_goes_on_where_it_stopped(tmp_path, monkeypatch):
+    # 15 runs were lost to outages of minutes, and Mimi came back to them a day or more later.
+    from coworker.providers import AssistantTurn, ToolCall
+
+    write = ToolCall(id="c1", name="write_file", arguments={"path": "note.txt", "content": "once"})
+    manager, model, task = _run_in_outage(tmp_path, monkeypatch, [
+        AssistantTurn(text=None, tool_calls=[write], finish_reason="tool_calls"),
+        _Outage("Service Unavailable"), _Outage("Service Unavailable"),
+        AssistantTurn(text="The note is written.", finish_reason="stop"),
+    ])
+    run = await manager._run_scheduled_task(task, trigger="schedule")
+    assert (run.status, run.error, run.result_text) == ("ok", None, "The note is written.")
+    messages = manager.session_store.load(run.session_id).messages
+    assert sum(m.get("role") == "user" for m in messages) == 1
+    assert sum(m.get("role") == "tool" for m in messages) == 1  # what was done is not done again
+    assert len(manager.task_store.runs(task.id)) == 1
+
+
+async def test_a_scheduled_run_gives_up_after_the_last_wait(tmp_path, monkeypatch):
+    manager, model, task = _run_in_outage(tmp_path, monkeypatch, [_Outage("Service Unavailable")] * 9)
+    run = await manager._run_scheduled_task(task, trigger="schedule")
+    assert run.status == "error" and "temporarily unavailable" in run.error
+    assert model.calls == 4
+
+
+async def test_only_an_outage_is_waited_out(tmp_path, monkeypatch):
+    manager, model, task = _run_in_outage(tmp_path, monkeypatch, [RuntimeError("model is dead (401)")] * 9)
+    assert (await manager._run_scheduled_task(task, trigger="schedule")).status == "error"
+    assert model.calls == 1
+
+
+async def test_a_run_does_not_wait_past_its_next_time(tmp_path, monkeypatch):
+    # Every minute: the next run comes long before ten minutes have gone by.
+    manager, model, task = _run_in_outage(
+        tmp_path, monkeypatch, [_Outage("Service Unavailable")] * 9, waits=(600,), cron="* * * * *")
+    run = await asyncio.wait_for(manager._run_scheduled_task(task, trigger="schedule"), 10)
+    assert run.status == "error" and model.calls == 1
+
+
+async def test_a_waiting_run_says_when_it_tries_again_and_can_be_stopped(tmp_path, monkeypatch):
+    # Yearly, so that the next time is always further off than the wait.
+    manager, model, task = _run_in_outage(
+        tmp_path, monkeypatch, [_Outage("Service Unavailable")] * 9, waits=(600,), cron="0 0 1 6 *")
+    going = asyncio.create_task(manager._run_scheduled_task(task, trigger="schedule"))
+    for _ in range(200):
+        await asyncio.sleep(0.02)
+        row = (manager.task_store.runs(task.id) or [None])[0]
+        if row and row.error:
+            break
+    assert row.status == "running" and "Mimi tries again at" in row.error
+    assert manager.is_running(row.session_id)
+    manager.get_engine(row.session_id).request_interrupt()
+    run = await asyncio.wait_for(going, 10)
+    assert run.status == "error" and "stopped" in run.error
+    assert model.calls == 1
+
+
+async def test_a_run_the_app_was_closed_on_is_not_shown_as_running_for_ever(tmp_path):
+    store = TaskStore(tmp_path / "a.db")
+    task = store.save(_task())
+    left = store.add_run(TaskRun(task_id=task.id))
+    done = store.add_run(TaskRun(task_id=task.id, status="ok"))
+
+    async def runner(task, trigger):
+        raise AssertionError("nothing is due")
+
+    scheduler = Scheduler(store, runner)
+    scheduler.start()
+    await scheduler.stop()
+    assert store.find_run(left.run_id).status == "error"
+    assert "closed before this run finished" in store.find_run(left.run_id).error
+    assert store.find_run(left.run_id).finished_at
+    assert store.find_run(done.run_id).status == "ok"

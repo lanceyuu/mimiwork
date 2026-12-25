@@ -165,6 +165,18 @@ class TaskStore:
             self._conn.commit()
         return run
 
+    def close_broken_off_runs(self) -> None:
+        """The app was closed, or crashed, in the middle of these. Nothing ever ended them,
+        so they were shown as running for ever. Only right before the first run starts."""
+        with self._lock:
+            rows = self._conn.execute("SELECT data FROM task_runs").fetchall()
+            for row in rows:
+                run = TaskRun.from_dict(json.loads(row["data"]))
+                if run.status == "running":
+                    run.status, run.finished_at = "error", _epoch_now()
+                    run.error = "MimiWork was closed before this run finished. Open it to see how far it got."
+                    self.add_run(run)
+
     def find_run(self, run_id: str) -> Optional[TaskRun]:
         with self._lock:
             row = self._conn.execute(

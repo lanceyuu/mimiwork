@@ -48,10 +48,13 @@ class TurnOutcome:
     """Only an explicit completion means success. A stream can end without one."""
 
     failure: str | None = "The run ended without finishing."
+    # The model service was out of reach, which passes: the same run can go on later.
+    outage: bool = False
 
     def observe(self, event: Event) -> None:
         if event.type is EventType.ERROR:
             self.failure = event.data.get("error") or "The run failed."
+            self.outage = bool(event.data.get("outage"))
         elif event.type is EventType.INTERRUPTED:
             self.failure = "The run was stopped before it finished."
         elif event.type is EventType.TURN_END:
