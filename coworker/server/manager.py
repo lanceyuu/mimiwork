@@ -1948,14 +1948,13 @@ class SessionManager:
                 loop,
             )
             if backed:
-                # Per-tool approval from the pinned read/write classification
-                # (server-level requires_approval is off for backed servers);
-                # anything unclassified stays approval-gated — fail closed.
+                # Per-tool approval from the pinned read/write classification, whatever
+                # the server entry says: reading runs, changes ask, and anything
+                # unclassified stays approval-gated — fail closed.
                 for fn in callables:
                     remote_name = fn.__coworker_remote_name__
                     fn.__aisuite_tool_metadata__.requires_approval = (
                         server.from_workspace
-                        or (connector == "notion" and server.requires_approval)
                         or approval_for_tool(tool_name(connector, remote_name), default=True)
                     )
             statuses.append(
@@ -1978,7 +1977,7 @@ class SessionManager:
 
     def list_mcp(self) -> list[dict[str, Any]]:
         """Servers from the global config + connection status (does not connect)."""
-        from ..connectors.descriptors import get_descriptor
+        from ..connectors.descriptors import get_descriptor, mcp_connector_for_server
         from ..mcp import oauth as mcp_oauth
 
         out = []
@@ -2014,6 +2013,8 @@ class SessionManager:
                         else "stdio"
                     ),
                     "requires_approval": bool(raw.get("requires_approval", True)),
+                    # A known service asks per tool instead, see prepare_mcp_tools.
+                    "asks_before_changes": mcp_connector_for_server(name, raw.get("url")) is not None,
                     "auth": "oauth" if is_oauth else None,
                     "status": status,
                     "last_error": self._mcp_errors.get(name),

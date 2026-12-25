@@ -3,7 +3,7 @@
 // sat on the spinner text for good).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { ConnectSetup, McpTab, ModelsTab } from "./ManageTabs";
+import { ConnectorTools, ConnectSetup, McpTab, ModelsTab } from "./ManageTabs";
 import type { Connector } from "../api";
 
 afterEach(() => {
@@ -27,6 +27,24 @@ describe("MCP browser connections", () => {
     fireEvent.click(connect);
     await waitFor(() => expect(requests.some((url) => url.endsWith("/v1/mcp/notion/connect"))).toBe(true));
     expect(screen.getByText(/tools load with your next message/)).toBeTruthy();
+  });
+
+  it("says when a server asks: before changes for a known service, else before every tool", async () => {
+    const row = { status: "configured", enabled: true, transport: "http", requires_approval: true, tool_count: null, config: {} };
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({
+      servers: [{ ...row, name: "notion", asks_before_changes: true }, { ...row, name: "own", asks_before_changes: false }],
+    }) }) as Response));
+    render(<McpTab />);
+    const line = async (name: string) => (await screen.findByText(name)).nextElementSibling?.textContent;
+    expect(await line("notion")).toBe("http, configured, asks before changes");
+    expect(await line("own")).toBe("http, configured, asks");
+  });
+
+  it("marks only the tools that change something as asking first", () => {
+    const tools = [{ name: "search", kind: "read" }, { name: "update", kind: "write" }];
+    render(<ConnectorTools c={{ name: "notion", tools } as unknown as Connector} onChanged={() => {}} />);
+    expect(screen.getByText("search · read")).toBeTruthy();
+    expect(screen.getByText("update · write · asks first")).toBeTruthy();
   });
 });
 

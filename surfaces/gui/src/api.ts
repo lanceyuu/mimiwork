@@ -507,6 +507,8 @@ export interface McpServer {
   enabled: boolean;
   transport: string;
   requires_approval: boolean;
+  // A service MimiWork knows, such as Notion: reading runs, only changes ask.
+  asks_before_changes?: boolean;
   // "connected" | "configured" | "disabled" | and for auth:"oauth" servers:
   // "needs_auth" (no tokens yet) | "authorizing" (browser sign-in in flight)
   status: string;

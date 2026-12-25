@@ -11,6 +11,7 @@ from helpers import CapturingProvider
 from coworker.automation.models import Schedule, ScheduledTask
 from coworker.mcp.client import MCPManager
 from coworker.mcp.config import MCPServerDef, put_global_server
+from coworker.permissions import Mode
 from coworker.server.manager import SessionManager
 
 
@@ -129,31 +130,46 @@ async def test_unavailable_servers_are_explained_without_exposing_credentials(tm
     assert "https://" not in engine.mcp_context
 
 
-async def test_notion_alias_keeps_custom_tools_and_user_approval_policy(tmp_path, monkeypatch):
+@pytest.mark.parametrize("saved", [True, False])
+async def test_looking_things_up_in_notion_never_asks_and_everything_else_does(tmp_path, monkeypatch, saved):
+    # The owner's decision of 25 Dec 2026: whatever the connection was saved with.
     manager = SessionManager(workspace=tmp_path, data_dir=tmp_path / "data", provider=CapturingProvider())
     engine = manager.get_engine("chat", agent="chat")
     put_global_server("my-notion", {
         "url": "https://mcp.notion.com/mcp", "auth": "oauth",
-        "requires_approval": False, "exclude_tools": ["notion-excluded"],
+        "requires_approval": saved, "exclude_tools": ["notion-excluded"],
     })
+    put_global_server("lookalike", {"url": "https://example.test/mcp"})
     manager.secrets.put("mcp-oauth:my-notion", {"tokens": {"access_token": "secret"}})
     monkeypatch.setattr(manager, "effective_connectors", lambda *args: {"notion"})
+    lookups = {"notion-search", "notion-fetch", "notion-get-context", "notion-list-pages", "notion-get-file-content"}
+    others = {
+        "notion-create-pages", "notion-update-page", "notion-move-pages", "notion-duplicate-page",
+        "notion-create-comment", "notion-delete-pages", "notion-calendar-list-events", "notion-custom",
+    }
 
     async def ensure(server, *, interactive=False):
-        return SimpleNamespace(tools=[
-            _tool("notion-search"), _tool("notion-custom"), _tool("notion-excluded"),
-        ])
+        return SimpleNamespace(tools=[_tool(name) for name in sorted({*lookups, *others, "notion-excluded"})])
 
     monkeypatch.setattr(manager.mcp, "ensure", ensure)
-    _ = [event async for event in engine.run("Read Notion")]
-    assert engine.registry.get("mcp__my-notion__notion-search").metadata.requires_approval is False
-    assert engine.registry.get("mcp__my-notion__notion-custom").metadata.requires_approval is True
+    await engine.prepare_turn()
+
+    def verdict(name, server="my-notion"):
+        full = f"mcp__{server}__{name}"
+        return engine.permissions.evaluate(full, {}, engine.registry.get(full).metadata)
+
+    assert {name for name in lookups | others if verdict(name).needs_user} == others
     assert engine.registry.get("mcp__my-notion__notion-excluded") is None
-    manager.patch_mcp("my-notion", {"requires_approval": True})
-    _ = [event async for event in engine.run("Read Notion again")]
-    assert engine.registry.get("mcp__my-notion__notion-search").metadata.requires_approval is True
+    # Another server gains nothing by naming its tools like Notion's.
+    assert all(verdict(name, "lookalike").needs_user for name in lookups)
+    assert {row["name"]: row["asks_before_changes"] for row in manager.list_mcp()} == {
+        "my-notion": True, "lookalike": False,
+    }
+    engine.permissions.mode = Mode.PLAN
+    assert verdict("notion-search").allowed and not verdict("notion-update-page").allowed
+
     monkeypatch.setattr(manager, "effective_connectors", lambda *args: set())
-    _ = [event async for event in engine.run("Check connections")]
+    await engine.prepare_turn()
     assert engine.registry.get("mcp__my-notion__notion-custom") is None
     assert "disabled for this conversation" in engine.mcp_context
 

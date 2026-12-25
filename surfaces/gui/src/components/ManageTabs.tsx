@@ -490,7 +490,7 @@ function McpRow({
           <div className="text-[11.5px] text-faint">
             {server.transport}, {authorizing ? "signing in…" : server.status.replace("_", " ")}
             {server.tool_count != null ? `, ${server.tool_count} tools` : ""}
-            {server.requires_approval ? ", asks" : ""}
+            {server.asks_before_changes ? ", asks before changes" : server.requires_approval ? ", asks" : ""}
             {isOauth ? ", oauth" : ""}
           </div>
         </div>
@@ -844,7 +844,7 @@ export function ConnectorTools({ c, onChanged }: { c: Connector; onChanged: () =
             <span className="min-w-0">
               <span className="block text-[13px]">{tool.label}</span>
               <span className="block text-[11.5px] text-faint">
-                {tool.name} · {tool.kind} · asks approval
+                {tool.name} · {tool.kind}{tool.kind === "read" ? "" : " · asks first"}
               </span>
               <span className="block text-[11.5px] text-faint">{tool.description}</span>
             </span>

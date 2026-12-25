@@ -842,10 +842,12 @@ TOOL_DEFS: tuple[ConnectorToolDef, ...] = (
         "write",
         "Create a page under a parent page.",
     ),
-    # Official Notion MCP names, https://developers.notion.com/docs/mcp-supported-tools.
-    # The server's remaining tools stay available with approval required.
+    # Official Notion MCP names, https://developers.notion.com/guides/mcp/tools-faqs
+    # (get-context comes from the server itself). "read" runs without asking, so list a tool
+    # as one only if it changes nothing. The server's remaining tools stay available with
+    # approval required.
     ConnectorToolDef("notion", "mcp__notion__notion-search", "Search", "read", "Search Notion pages and databases."),
-    ConnectorToolDef("notion", "mcp__notion__notion-connector-search", "Search connected sources", "read", "Search sources connected to Notion."),
+    ConnectorToolDef("notion", "mcp__notion__notion-connector-search", "Search connected sources", "read", "Search apps connected to Notion, such as Slack, Google Drive or mail."),
     ConnectorToolDef("notion", "mcp__notion__notion-fetch", "Read page or database", "read", "Read content and database schemas."),
     ConnectorToolDef("notion", "mcp__notion__notion-get-self", "Connection details", "read", "Read the connected workspace and user."),
     ConnectorToolDef("notion", "mcp__notion__notion-get-tool-access", "Available tools", "read", "Check tool availability and parameter restrictions."),
@@ -857,6 +859,18 @@ TOOL_DEFS: tuple[ConnectorToolDef, ...] = (
     ConnectorToolDef("notion", "mcp__notion__notion-get-users", "Read users", "read", "Find users in the workspace."),
     ConnectorToolDef("notion", "mcp__notion__notion-get-async-task", "Check operation", "read", "Read the status of a page operation."),
     ConnectorToolDef("notion", "mcp__notion__notion-get-file-download-urls", "Read file links", "read", "Get download links for files in Notion."),
+    ConnectorToolDef("notion", "mcp__notion__notion-get-context", "Context for a task", "read", "Find what your workspace holds on the task at hand."),
+    ConnectorToolDef("notion", "mcp__notion__notion-list-pages", "List pages", "read", "List recent, favorite, shared or private pages."),
+    ConnectorToolDef("notion", "mcp__notion__notion-list-page-backlinks", "Linked pages", "read", "List the pages that link to a page."),
+    ConnectorToolDef("notion", "mcp__notion__notion-query-meeting-notes", "Find meeting notes", "read", "Search your meeting notes."),
+    ConnectorToolDef("notion", "mcp__notion__notion-memory-search", "Search memories", "read", "Search what your connected assistants saved."),
+    ConnectorToolDef("notion", "mcp__notion__notion-get-file-content", "Read file", "read", "Read a file on a page."),
+    ConnectorToolDef("notion", "mcp__notion__notion-download-attachment", "Read attachment", "read", "Read the text of an attachment."),
+    ConnectorToolDef("notion", "mcp__notion__notion-view-version", "Read past version", "read", "Read a page as it was at an earlier time."),
+    ConnectorToolDef("notion", "mcp__notion__notion-get-version-changes", "Read changes", "read", "Read what changed on a page and who changed it."),
+    ConnectorToolDef("notion", "mcp__notion__notion-get-suggested-edit", "Read suggested edit", "read", "Read a suggested edit before deciding on it."),
+    ConnectorToolDef("notion", "mcp__notion__notion-get-teams", "Read teamspaces", "read", "List the teamspaces in the workspace."),
+    ConnectorToolDef("notion", "mcp__notion__notion-get-groups", "Read groups", "read", "List the permission groups you can see."),
     ConnectorToolDef("notion", "mcp__notion__notion-create-pages", "Create pages", "write", "Create pages with properties and content."),
     ConnectorToolDef("notion", "mcp__notion__notion-update-page", "Update page", "write", "Update a page's properties or content."),
     ConnectorToolDef("notion", "mcp__notion__notion-create-database", "Create database", "write", "Create a Notion database."),
