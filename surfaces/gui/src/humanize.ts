@@ -110,7 +110,7 @@ const ASKS: Record<string, [string, string?]> = {
   edit_document: ["Edit", "path"], revise_document: ["Suggest changes in", "path"],
   annotate_image: ["Edit a picture", "output"], edit_image: ["Edit a picture", "output"],
   combine_images: ["Combine pictures", "output"], save_slide_photo: ["Save a photo", "output"],
-  save_pdf_pages: ["Save pages as pictures", "output"], run_python: ["Run Python code"], run_r: ["Run an R script", "script"],
+  save_pdf_pages: ["Save pages as pictures", "output"], export_references: ["Save a reference list", "output"], run_python: ["Run Python code"], run_r: ["Run an R script", "script"],
   save_script_key: ["Keep a key for your scripts", "name"],
   update_scheduled_task: ["Change an automation", "title"], delete_scheduled_task: ["Delete an automation"],
   qualitati_proofread: ["Proofread on QualiTaTi", "path"], qualitati_annotate: ["Annotate on QualiTaTi", "path"],
@@ -196,6 +196,8 @@ export function humanizeTool(name: string, args: any): HumanLine {
       return { pre: "Looked up a reference — ", obj: String(a.doi ?? "") };
     case "check_references":
       return { pre: "Checked the references in ", obj: String(a.path ?? "").split("/").pop() || "" };
+    case "export_references":
+      return { pre: "Saved a reference list — ", obj: String(a.output ?? "").split("/").pop() || "" };
     case "web_fetch": {
       let host = String(a.url ?? "");
       try {
@@ -348,6 +350,7 @@ const STEP_KINDS: Record<string, [string, string] | [string]> = {
   find_papers: ["searched for papers"],
   cite_paper: ["looked up a reference", "looked up {n} references"],
   check_references: ["checked a reference list", "checked {n} reference lists"],
+  export_references: ["saved a reference list", "saved {n} reference lists"],
   web_fetch: ["read a web page", "read {n} web pages"],
   load_skill: ["used a skill", "used {n} skills"],
   explore: ["sent a sub-agent", "sent {n} sub-agents"],

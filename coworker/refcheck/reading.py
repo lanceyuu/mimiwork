@@ -82,6 +82,7 @@ class Listing:
     cut: bool = False
     scan: bool = False
     password: bool = False
+    everything: list[str] = field(default_factory=list)  # the whole file's text, list included
 
 
 def reading_text(p_el: Any) -> str:
@@ -122,6 +123,18 @@ def _sdt_tool(sdt: Any) -> Optional[str]:
     return None
 
 
+def _whole_text(document: Any) -> list[str]:
+    """Every paragraph, those in tables, footnotes and endnotes too: a work cited only there
+    is cited."""
+    from lxml import etree
+
+    trees = [document.element.body]
+    for rel in document.part.rels.values():
+        if not rel.is_external and rel.reltype.endswith(("/footnotes", "/endnotes")):
+            trees.append(etree.fromstring(rel.target_part.blob, etree.XMLParser(resolve_entities=False)))
+    return [reading_text(p) for tree in trees for p in tree.iter(W + "p")]
+
+
 def load_docx(path: Path) -> Listing:
     import docx
 
@@ -148,6 +161,7 @@ def load_docx(path: Path) -> Listing:
         [p for p, _ in region],
         heading_found=bool(heads),
         managed=next((tool for _, tool in region if tool), None),
+        everything=_whole_text(document),
     )
 
 
@@ -202,7 +216,7 @@ def load_pdf(path: Path) -> Listing:
             break
         region.append(Para(text))
         size += len(text) + 1
-    return Listing("pdf", region, heading_found=found, cut=cut)
+    return Listing("pdf", region, heading_found=found, cut=cut, everything=[text for _, _, text in lines])
 
 
 SYSTEM = """You split a reference list into its entries. You get numbered paragraphs of a \

@@ -44,6 +44,7 @@ WRITE_PATH_ARGUMENTS = {
     "generate_image": "output",
     "save_slide_photo": "output",
     "save_pdf_pages": "output",
+    "export_references": "output",
 }
 
 _BASE: dict[str, RiskClass] = {

@@ -200,6 +200,8 @@ def estimate_call(tool: str, args: Optional[dict], result: Any) -> tuple[str, fl
     # ── web ──
     if name in ("web_search", "browser_read_url", "web_fetch", "find_papers", "cite_paper"):
         return "Research", MIN_PER_SEARCH
+    if name == "export_references":
+        return "Research", max(_num(res.get("references")), 1.0) * MIN_PER_REFERENCE
     if name == "check_references":
         return "Research", max(_num((res.get("counts") or {}).get("total")), 1.0) * MIN_PER_REFERENCE
 

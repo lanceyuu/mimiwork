@@ -2348,6 +2348,7 @@ class SessionManager:
             "revise_document",
             # changes nothing, but its file belongs among the session's files
             "check_references",
+            "export_references",
             "write_presentation",
             "edit_presentation",
             "write_workbook",

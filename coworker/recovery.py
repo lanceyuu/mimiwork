@@ -54,6 +54,7 @@ _DIRECT_TARGETS: dict[str, tuple[str, ...]] = {
     "combine_images": ("output",),
     "generate_image": ("output",),
     "save_slide_photo": ("output",),
+    "export_references": ("output",),
 }
 SCRIPT_TOOLS = ("run_shell", "run_python", "run_r")
 # Copying takes about a second for this many files.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import time
 from collections import Counter
@@ -20,6 +21,7 @@ from ..secrets import state_dir
 from ..tools.office.docx_tools import _indexed_blocks, _para_text, word_level_ok
 from ..tools.papers import STYLES
 from . import reading
+from .cited import compare
 from .matching import loose
 from .reading import Listing
 from .verdicts import (
@@ -38,8 +40,9 @@ from .verdicts import (
 KEEP_DAYS = 90
 # Bumped whenever a saved result could hold a verdict or fix the current code would not
 # make, so an old one is checked again instead of shown. 2: a DOI the model cut short
-# could write a corrupt DOI; fix ids came from the model's order.
-VERSION = 2
+# could write a corrupt DOI; fix ids came from the model's order. 3: the text is compared
+# with the list, and each entry carries its author and year.
+VERSION = 3
 
 
 class NoModel(Exception):
@@ -190,7 +193,23 @@ def _check(target: Path, digest: str, complete: Callable[[str, str], str], looku
         "style": style,
         "counts": {"total": len(rows), **{g: counts.get(g, 0) for g in ("verified", "fix", "not_found", "retracted", "couldnt")}},
         "entries": rows,
+        "cited": compare(read.entries, _body(listing, claims), style),
     }
+
+
+def _body(listing: Listing, claims: Counter) -> str:
+    """The file's text without its reference list."""
+    entries = Counter(listing.paras[k].text for k in claims)
+    kept = []
+    for text in listing.everything:
+        if entries[text] > 0:
+            entries[text] -= 1
+        else:
+            kept.append(text)
+    if listing.kind == "pdf":
+        # A PDF gives lines: a citation runs on from one to the next, a name even mid-word.
+        return re.sub(r"(?<=\w)-\n(?=[a-z])", "", "\n".join(kept)).replace("\n", " ")
+    return "\n".join(kept)
 
 
 def _can_write(entry: Any, listing: Listing, claims: Counter) -> bool:
@@ -244,6 +263,9 @@ def _row(entry: Any, outcome: Outcome, listing: Listing, claims: Counter, form: 
         "paragraph": para.index if para else None,
         "text": text,
         "title": entry.title,
+        "surname": entry.surname,
+        "year": entry.year,
+        "doi": entry.doi,
         "group": group,
         "codes": outcome.codes,
         "record": {"doi": cand.doi, "title": cand.title, "link": cand.link} if cand else None,

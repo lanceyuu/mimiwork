@@ -306,6 +306,13 @@ def bibtex(doi: str) -> dict[str, Any]:
     return {"ok": True, "text": out["text"].strip()} if out["ok"] else out
 
 
+def ris(doi: str) -> dict[str, Any]:
+    """The record in the format Zotero, EndNote and Mendeley import."""
+    kind = "application/x-research-info-systems"
+    out = _text_reply(doi, kind, kind)
+    return {"ok": True, "text": out["text"].strip()} if out["ok"] else out
+
+
 def _openalex(params: dict[str, Any], secrets: Optional[SecretStore]) -> dict[str, Any]:
     profile = (secrets or SecretStore()).get(OPENALEX_PROFILE) or {}
     key = profile.get("api_key") if isinstance(profile, dict) else None

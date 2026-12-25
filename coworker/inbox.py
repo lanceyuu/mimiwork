@@ -477,7 +477,7 @@ _ASKS = {
     "write_document": "Write a document", "write_presentation": "Write a presentation",
     "write_workbook": "Write a spreadsheet", "edit_document": "Edit a document",
     "edit_presentation": "Edit a presentation", "edit_workbook": "Edit a spreadsheet",
-    "revise_document": "Suggest changes in a document",
+    "revise_document": "Suggest changes in a document", "export_references": "Save a reference list",
     "annotate_image": "Edit a picture", "edit_image": "Edit a picture", "combine_images": "Combine pictures",
     "save_slide_photo": "Save a photo", "save_pdf_pages": "Save pages as pictures",
     "run_shell": "Run a command", "run_python": "Run Python code", "run_r": "Run an R script",
