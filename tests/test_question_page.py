@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from helpers import CapturingProvider
 from test_durable_resume import _answer, _run_until_pending, _text, _tool
 
+from coworker.agent import _REPLY_GUIDANCE
 from coworker.compaction import compacted_block, extract_user_messages, trim_state
 from coworker.inbox import InboxStore
 from coworker.interactions import buttons_for
@@ -193,6 +194,14 @@ def test_thirty_answers_given_after_a_restart_all_reach_the_next_model_message(t
     result = json.loads(request[-1]["content"])
     assert result["answers"] == {k: v.strip() for k, v in sent.items()}
     assert result["unanswered"] == ["Question number 29?"]
+
+
+def test_mimi_is_told_to_ask_everything_at_once_by_the_names_the_tool_has():
+    asking = _REPLY_GUIDANCE.split("Final reply:")[0]
+    fields = ask_user_tool().__coworker_schema__["function"]["parameters"]["properties"]
+    assert "in ONE `ask_user` call" in asking
+    for name, known in (("questions", fields), ("section", fields["questions"]["items"]["properties"])):
+        assert f"`{name}`" in asking and name in known
 
 
 def _until(ws, kind: str) -> dict:

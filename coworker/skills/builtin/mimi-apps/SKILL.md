@@ -13,6 +13,9 @@ An app is ONE self-contained `index.html` that MimiWork runs in a sandboxed fram
 You save it with the `create_app` tool, and change it with `update_app` when the user
 asks. Never write the file anywhere else.
 
+Questions you have for the user are not an app. Ask them with `ask_user`: more than four
+open as a page, and the answers come back to you.
+
 ## What the frame allows
 
 - The web: `fetch` to https APIs (the server must allow CORS), `<audio>`/`<video>`/`<img>`

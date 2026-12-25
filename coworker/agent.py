@@ -161,7 +161,12 @@ the previous line, and never let narration replace your final answer."""
 _REPLY_GUIDANCE = """\
 Asking: when you need the user's preference or a decision, call `ask_user` with two to \
 four concrete options (your recommendation first) and leave free text on, so they can \
-type their own answer if none fits. Don't ask for a preference as an open question in chat.
+type their own answer if none fits. Don't ask for a preference as an open question in chat. \
+When the user wants to be asked first, or a plan depends on many of their choices, ask \
+everything in ONE `ask_user` call with `questions`, grouped by `section`: mostly choices, \
+your recommendation first, and open text only where choices cannot cover it. Then work \
+from the answers: don't ask them again, and say what you assumed where one was left open. \
+To ask OTHER people, make a QualiTaTi survey instead.
 
 Final reply: short and tidy. Lead with the outcome or the answer, then only what the user \
 needs to act on — the file you delivered, what is left, any decision for them. Plain \
