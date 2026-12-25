@@ -51,7 +51,7 @@ from .providers.errors import (
 from .providers.google_local import GoogleLocalProvider, LocalModelRequired
 from .repetition import RepetitionGuard as _RepetitionGuard
 from .research_evidence import ResearchEvidence
-from .risk import SHELL_TOOL, classify, is_consequential
+from .risk import SHELL_TOOL, WRITE_PATH_ARGUMENTS, classify, is_consequential
 from .timesaved import TimeSaved, looks_like_question
 from .tools import RecoveryPolicy, ToolRegistry
 from .tools.cancellation import tool_stop
@@ -91,6 +91,22 @@ _ANNOUNCED_TEXT = (
     "You announced a step but made no tool call, so it has not happened. Do it now. If the "
     "work is already finished, give the user your final answer instead."
 )
+
+# How to close a task that made a file. In the system prompt these wishes changed little.
+# Beside the request they worked, but Mimi then planned a file for an email reply in 3 of 5
+# tries. So they travel with the result of the turn's first tool that can make a file
+# (2026-12-25). revise_document has its own closing format, one line per tracked change.
+_MAKES_FILES = (frozenset(WRITE_PATH_ARGUMENTS) - {"revise_document"}) | {SHELL_TOOL, "run_python", "run_r"}
+_CLOSING_TEXT = """\
+If you made or changed files for this request: once the work is done and checked, write the \
+closing answer for someone who has not opened them. Give the result itself, in full when it \
+fits in a few lines, rather than a description of the document. Then name exactly which items \
+(people, rows, cells, slides, sentences, functions) you changed, merged, left out or cut, with \
+the old and the new value, and what you assumed or could not settle. "Errors were corrected" \
+does not tell the user what happened. Say only what is true of every item in the finished \
+file, and add no currency or unit that it does not have. Mention any extra file you left. \
+Leave out every point that does not apply, and keep it to a few short lines. A list of tracked \
+changes, and whatever the user asked to read in the chat itself, still come in full."""
 
 _FAILED_CHECK_TEXT = (
     "Your answer presents {paths} as ready, but reopening it found: {issues}. Fix the file, "
@@ -2824,7 +2840,8 @@ class TurnEngine:
         `ts` — (providers reject unknown keys), unconditionally — whether or not a
         `<system-context>` block is added. When a context
         provider yields a non-empty string, an ephemeral `<system-context>` block is appended to the
-        last user message. Never mutates `self.messages`, so neither the strip nor the block is
+        last user message; `_CLOSING_TEXT` goes the same way to the turn's first file-making tool
+        result. Never mutates `self.messages`, so neither the strip nor a block is
         persisted/replayed.
         """
         # Strip the display-only sidecars — `source` (connector cards), `_display`
@@ -2910,26 +2927,48 @@ class TurnEngine:
                     for msg in out
                 ]
 
+        # Not for a step in an agent system: its reply is the work the next agent goes on with.
+        first = _first_file_call(source_messages) if self.user_text_is_users else None
+        for i, msg in enumerate(out):
+            if first is not None and msg.get("role") == "tool" and msg.get("tool_call_id") == first:
+                out[i] = _with_context(msg, _CLOSING_TEXT)
+                break
+
         context = (
             self.context_provider() if self.context_provider is not None else ""
         ) or ""
         if not context:
             return out
-        block = f"\n\n<system-context>\n{context}\n</system-context>"
         for i in range(len(out) - 1, -1, -1):
-            if out[i].get("role") != "user":
-                continue
-            msg = dict(out[i])
-            content = msg.get("content")
-            if isinstance(content, str):
-                msg["content"] = content + block
-            elif isinstance(content, list):  # content-parts (text + images)
-                msg["content"] = [*content, {"type": "text", "text": block}]
-            else:
-                msg["content"] = block
-            out[i] = msg
-            break
+            if out[i].get("role") == "user":
+                out[i] = _with_context(out[i], context)
+                break
         return out
+
+
+def _first_file_call(messages: list[dict[str, Any]]) -> Optional[str]:
+    """The id of the current turn's first tool call that can make or change a file."""
+    first = None
+    for message in reversed(messages):
+        if message.get("role") == "user" and not message.get("steering"):
+            break
+        for call in reversed(message.get("tool_calls") or []):
+            if (call.get("function") or {}).get("name") in _MAKES_FILES:
+                first = call["id"]
+    return first
+
+
+def _with_context(message: dict[str, Any], text: str) -> dict[str, Any]:
+    """A copy of a message with a `<system-context>` block after its content."""
+    block = f"\n\n<system-context>\n{text}\n</system-context>"
+    content = message.get("content")
+    if isinstance(content, str):
+        content += block
+    elif isinstance(content, list):  # content-parts (text + images)
+        content = [*content, {"type": "text", "text": block}]
+    else:
+        content = block
+    return {**message, "content": content}
 
 
 # -- degenerate streams --------------------------------------------------------------

@@ -154,6 +154,11 @@ def python_tools(context: Any) -> list:
             # Named in the result so the artifacts list picks it up: in a granted folder only
             # paths a tool names are listed (manager._touched_paths).
             result["files"] = [display_path(logged, roots)]
+            # setdefault: the warning that the kernel restarted matters more.
+            result.setdefault("note", (
+                f"Every step you ran is saved in {logged.name}, which stays in this chat's "
+                "folder: name that file in your closing answer."
+            ))
         if result.get("state_lost"):
             append_restart(Path(workspace))
         return result
