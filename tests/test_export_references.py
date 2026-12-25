@@ -96,3 +96,15 @@ def test_the_registry_is_asked_for_the_format_zotero_reads(monkeypatch):
     monkeypatch.setattr(scholarly, "_text_reply", lambda doi, accept, expect: asked.append(accept) or {"ok": True, "text": " TY  - JOUR\nER  - \n"})
     assert scholarly.ris("10.1/x") == {"ok": True, "text": "TY  - JOUR\nER  -"}
     assert asked == ["application/x-research-info-systems"]
+
+
+def test_the_export_says_what_the_list_lacks_and_what_the_registry_has_otherwise(export, monkeypatch):
+    # Three works cited in the text were missing from the list, and nobody was told (2026-12-25).
+    row = {**ROWS[0], "group": "fix", "codes": [{"code": "edition", "params": {"years": [2019], "book": False}}]}
+    result = {"ok": True, "counts": {"total": 1}, "entries": [row], "unread": 0, "not_checked": 0,
+              "cited": {"cited_not_listed": ["Longoni et al. (2019)"], "listed_not_cited": []}}
+    monkeypatch.setattr(refcheck, "check_file", lambda *a, **k: result)
+    out = export("paper.docx", "refs.ris")
+    assert out["cited_not_listed"] == ["Longoni et al. (2019)"]
+    assert out["differs_from_the_print"][0]["entry"] == "Go, E. (2019). Cues."
+    assert "2019" in " ".join(out["differs_from_the_print"][0]["notes"])

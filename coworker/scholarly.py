@@ -159,7 +159,9 @@ def normalise_doi(raw: Any) -> Optional[str]:
 
 def clean(text: Any) -> str:
     """Tags stripped and entities decoded: Crossref titles carry <i>, <sub> and &amp;."""
-    return " ".join(html.unescape(re.sub(r"<[^>]+>", "", str(text or ""))).split())
+    plain = re.sub(r"<[^>]+>", "", str(text or ""))
+    # doi.org capitalises some journal names after escaping them: "Travel &Amp; Tourism".
+    return " ".join(html.unescape(re.sub(r"&Amp;", "&amp;", plain)).split())
 
 
 # Crossref renames a retracted paper "RETRACTED: …"; the paper a researcher cites has no

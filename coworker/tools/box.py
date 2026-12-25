@@ -173,6 +173,8 @@ class Box:
         return {
             **kept,
             "TMPDIR": self.temp + "/",
+            # Apple's python3 keeps compiled scripts in the user's Library, which the box closes.
+            "PYTHONPYCACHEPREFIX": f"{self.temp}/pycache",
             "MPLCONFIGDIR": f"{self.temp}/matplotlib",
             "XDG_CACHE_HOME": f"{self.temp}/cache",
             "XDG_CONFIG_HOME": f"{self.temp}/config",

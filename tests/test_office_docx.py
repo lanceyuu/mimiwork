@@ -393,3 +393,24 @@ def test_new_revision_ids_skip_those_on_formatting_changes():
     change.set(qn("w:id"), "41")
     run._r.get_or_add_rPr().append(change)
     assert _next_revision_id(document) == 42
+
+
+def test_a_rewritten_sentence_is_tracked_in_readable_pieces(tools):
+    # Two words of the old sentence left standing inside the new one made the marked text
+    # impossible to read, and Mimi told the user to distrust it (2026-12-25).
+    toolbox, _ = tools
+    write, revise, read = toolbox["write_document"], toolbox["revise_document"], toolbox["read_document"]
+    old = ("Human cues caused higher purchase intention at low risk. At high risk the effect disappeared. "
+           "Trust explained part of the effect.")
+    new = ("In the analysis adjusted for age, [report the model and whether the pattern remained]. Trust "
+           "[mediated / did not mediate] the effect of human cues on purchase intention at [low risk / high risk / both].")
+    write("r.docx", [{"type": "paragraph", "text": old}, {"type": "paragraph", "text": "We ran a small test on the old site."}])
+    edits = [{"index": 0, "text": new}, {"index": 1, "text": "We ran one small test on the new site."}]
+    revise("r.docx", edits)
+    doc = read("r.docx", revisions=True)
+    assert doc["blocks"][0]["text"] == new
+    assert doc["revisions"][0]["inserted"].count(" … ") <= 1, doc["revisions"][0]
+    # A light edit still shows only the words that changed, and they are told apart.
+    assert (doc["revisions"][1]["deleted"], doc["revisions"][1]["inserted"]) == ("a … old", "one … new")
+    again = revise("r.docx", edits)
+    assert again["applied"] == 0 and "already" in again["note"]

@@ -131,7 +131,9 @@ _UNSOURCED_TEXT = (
     "Only if external research is permitted, use find_papers or cite_paper for papers and "
     "web_fetch for public pages. Keep private details out of searches. Check the exact DOI, "
     "authors, year, metric and units. Disclose retractions. If you lack evidence, withdraw the "
-    "claim or say plainly what remains unverified. Describe a search snippet only as a lead."
+    "claim or say plainly what remains unverified. Describe a search snippet only as a lead. "
+    "Then send your whole answer again with any correction in place: the user reads the last "
+    "message alone, and an answer about these details only would hide everything else."
 )
 
 _WRAP_UP_TEXT = (

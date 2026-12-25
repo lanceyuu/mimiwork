@@ -136,6 +136,8 @@ def make_check_references_tool(
     return decorate(check_references, name="check_references", schema=_SCHEMA)
 
 
+# What the check says of an entry whose exported details are not the printed ones.
+_DIFFERS = {"surname_differs", "title_differs", "year_differs", "edition", "doi_other_paper", "doi_not_found", "chapter_doi"}
 _AGAIN_AFTER = 1.5  # seconds before a registry that stumbled is asked once more
 
 _EXPORT_SCHEMA = {
@@ -147,7 +149,9 @@ _EXPORT_SCHEMA = {
             "reference managers import: .ris for Zotero, EndNote and Mendeley, .bib for LaTeX. "
             "Each entry is looked up as in check_references and takes its details from the "
             "publisher's registered record, never from memory. An entry without a record is "
-            "saved as printed, with a note in it, and listed under check_by_hand: tell the user."
+            "saved as printed, with a note in it, and listed under check_by_hand. Works cited in the "
+            "text but missing from the list are not in the file (cited_not_listed), and the record "
+            "can differ from the print (differs_from_the_print). Tell the user about all three."
         ),
         "parameters": {
             "type": "object",
@@ -238,6 +242,13 @@ def make_export_references_tool(
             "check_by_hand": [row["text"][:300] for row, (_, ok) in zip(rows, made) if not ok],
             "retracted": [row["text"][:300] for row in rows if row["group"] == "retracted"],
         }
+        out["differs_from_the_print"] = [
+            {"entry": row["text"][:300], "notes": notes}
+            for row, (_, ok) in zip(rows, made)
+            if ok and (notes := [refcheck.describe(c["code"], c["params"]) for c in row["codes"] if c["code"] in _DIFFERS])
+        ]
+        if lacking := (result.get("cited") or {}).get("cited_not_listed"):
+            out["cited_not_listed"] = lacking
         if missed := result["unread"] + result["not_checked"]:
             out["not_in_the_file"] = f"{missed} part(s) of the list could not be read and are missing."
         return out

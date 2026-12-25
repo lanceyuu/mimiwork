@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from coworker.research_evidence import ResearchEvidence
@@ -92,3 +94,37 @@ def test_numbers_from_supported_source_passages_keep_their_units(name, data):
     sources.observe(name, data)
     assert not sources.unmatched("Acceptance rate 9.5%.")
     assert sources.unmatched("Impact factor 9.5") and sources.unmatched("Acceptance rate 95%")
+
+
+def test_a_reference_list_and_the_check_of_it_are_sources_too():
+    # "Araujo (2018)" was questioned, and the answer about seven references ended in a
+    # note about that one, because the list writes the name as "Araujo, T." (2026-12-25).
+    entry = "Araujo, T. (2018). Living up to the hype. Computers, 85, 183–189. https://doi.org/10.1016/j.chb.2018.03.051"
+    pair = "Go, E., & Sundar, S. S. (2019). Humanizing chatbots. Computers, 97, 304–316."
+    for name, data in (
+        ("read_document", {"blocks": [{"text": entry}, {"text": pair}]}),
+        ("check_references", {"problems": [{"entry": entry, "notes": [], "record": "https://doi.org/10.1016/j.chb.2018.03.051"}], "listed_not_cited": [pair],
+                              "cited_not_listed": ["Longoni et al. (2019)"]}),
+    ):
+        sources = ResearchEvidence()
+        sources.observe(name, data)
+        assert not sources.unmatched("Araujo (2018) is listed but not cited, and so is Go & Sundar (2019).")
+        assert not sources.unmatched("The DOI is `10.1016/j.chb.2018.03.051`.")
+        assert sources.unmatched("Araujo (2017) says so.") and sources.unmatched("Sundar (2019) says so.")
+        assert bool(sources.unmatched("Longoni et al. (2019) is missing.")) == (name == "read_document")
+
+
+def test_a_reference_in_an_abstract_does_not_vouch_for_other_names_in_its_sentence():
+    sources = ResearchEvidence()
+    sources.observe("read_document", {"blocks": [{"text": "In Oslo, A. Berg met Smith (2020)."}]})
+    assert sources.unmatched("Oslo (2020) found this.")
+
+
+@pytest.mark.parametrize("text", [
+    "\n" * 120_000, "Ab, C. " * 17_000, "Ab Cd Ef Gh, C. & " * 6_000, "a-" * 60_000, "1. " * 40_000,
+    "Ab, C.; … , " * 10_000, ("Ab Cd Ef Gh, C. & " * 20 + "\n") * 330, "Ab, C. (\n" * 13_000,
+])
+def test_a_long_odd_document_does_not_hold_up_the_app(text):
+    start = time.perf_counter()
+    ResearchEvidence().observe("read_document", {"blocks": [{"text": text}]})
+    assert time.perf_counter() - start < 3

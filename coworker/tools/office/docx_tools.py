@@ -326,11 +326,17 @@ def _word_ops(old: str, new: str) -> Optional[list[tuple[str, int, int, int, int
     a, b = _TOKEN.findall(old), _TOKEN.findall(new)
     raw = SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
     # A single kept word between two changes is folded into one change: "the" surviving
-    # in the middle of a rewritten clause is noise to a reviewer, not information.
+    # in the middle of a rewritten clause is noise to a reviewer, not information. So are
+    # two or three of them when far more changed on both sides, up to the end of a sentence.
+    def noise(before: list, kept: list, after: Any) -> bool:
+        n = kept[2] - kept[1]
+        changed = sum(max(op[2] - op[1], op[4] - op[3]) for op in (before, after))
+        return n == 1 or (n <= 3 and changed >= 4 * n and not re.search(r"[.!?。！？]", "".join(a[kept[1] : kept[2]])))
+
     ops: list[list] = []
     for op in raw:
         tag, i1, i2, j1, j2 = op
-        if ops and tag != "equal" and ops[-1][0] == "equal" and ops[-1][2] - ops[-1][1] == 1 and len(ops) >= 2 and ops[-2][0] != "equal":
+        if ops and tag != "equal" and ops[-1][0] == "equal" and len(ops) >= 2 and ops[-2][0] != "equal" and noise(ops[-2], ops[-1], op):
             ops.pop()
             prev = ops.pop()
             ops.append(["replace", prev[1], i2, prev[3], j2])
@@ -517,6 +523,21 @@ def _list_revisions(document: Any) -> list[dict[str, Any]]:
     """Pending tracked changes, in read_document's index space: {index, author, deleted, inserted}."""
     from docx.oxml.ns import qn
 
+    def pieces(p: Any, change: str, text: str) -> str:
+        """Apart where unchanged words stand between them: run together, correct markup reads
+        as if the changes overlapped."""
+        found, apart = [""], False
+        for el in p:
+            if el.tag == qn(change):
+                words = "".join(t.text or "" for t in el.iter(qn(text)))
+                if apart and found[-1]:
+                    found.append("")
+                found[-1] += words
+                apart = False
+            elif el.tag == qn("w:r"):
+                apart = True
+        return " … ".join(piece.strip() for piece in found) if len(found) > 1 else found[0]
+
     out: list[dict[str, Any]] = []
     for index, para in enumerate(_indexed_blocks(document)):
         if para is None:
@@ -526,8 +547,7 @@ def _list_revisions(document: Any) -> list[dict[str, Any]]:
         inss = p.findall(qn("w:ins"))
         if not dels and not inss:
             continue
-        deleted = "".join((t.text or "") for d in dels for t in d.iter(qn("w:delText")))
-        inserted = "".join((t.text or "") for i in inss for t in i.iter(qn("w:t")))
+        deleted, inserted = pieces(p, "w:del", "w:delText"), pieces(p, "w:ins", "w:t")
         author = next(
             (el.get(qn("w:author")) for el in (dels + inss) if el.get(qn("w:author"))),
             "",
@@ -754,7 +774,7 @@ def docx_tools(context: Any) -> list:
         return {
             "path": display_path(target, roots),
             **result,
-            "note": (
+            "note": "Nothing was changed: these paragraphs already read exactly like that." if not result["applied"] else (
                 "Changes are tracked — the user accepts or rejects them in Word "
                 "(Review ▸ Track Changes). Tell the user what changed and why, in plain language."
             ),

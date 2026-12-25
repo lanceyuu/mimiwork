@@ -53,6 +53,21 @@ def test_find_papers_returns_real_records_with_rebuilt_abstracts():
     assert paper["venue"] == "arXiv (Cornell University)"
 
 
+def test_a_search_result_says_where_the_finished_reference_comes_from():
+    # Typed from a search result, one of six references had its title where the pages belong
+    # and another ended on the wrong page (2026-12-25).
+    _serve(lambda r: httpx.Response(200, json={"results": [OPENALEX_WORK]}))
+    find, _ = _tools()
+    assert "cite_paper" in find("attention transformer")["references"]
+    _serve(lambda r: httpx.Response(200, json={"results": []}))
+    assert "references" not in find("nothing like it")
+
+
+def test_an_ampersand_in_a_journal_name_arrives_as_one():
+    # doi.org capitalises the escaped form of some titles: "Travel &Amp; Tourism".
+    assert scholarly.clean("Journal of Travel &Amp; Tourism") == "Journal of Travel & Tourism"
+
+
 def test_find_papers_falls_back_to_crossref_with_a_note_when_openalex_is_spent():
     def handler(r):
         if r.url.host == "api.openalex.org":
@@ -144,3 +159,10 @@ def test_the_unsourced_facts_nudge_points_at_find_papers():
     from coworker.engine import _UNSOURCED_TEXT
 
     assert "find_papers" in _UNSOURCED_TEXT
+
+
+def test_the_nudge_asks_for_the_whole_answer_again():
+    # The user reads the last message. After this nudge it was about one reference of seven.
+    from coworker.engine import _UNSOURCED_TEXT
+
+    assert "whole answer" in _UNSOURCED_TEXT

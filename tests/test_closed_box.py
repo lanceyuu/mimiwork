@@ -332,6 +332,7 @@ def test_a_folder_inside_another_keeps_its_own_rule(place):
         "mkdir -p a/b && mv a c && rm -r c && rm old.txt",
         "cp ../shared/notes.txt . && chmod 600 notes.txt && touch -t 202601010000 notes.txt",
         "cat <(echo x) > y && echo x | tee /dev/null > /dev/fd/1 && echo x > /dev/stderr",
+        "echo 'x = 1' > t.py && python3 -m py_compile t.py && python3 -c 'import t; print(t.x)'",
         "echo 'print(1)' > t.py && cat <<< x && whoami && date && ls -la",
     ],
 )

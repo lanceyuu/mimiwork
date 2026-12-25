@@ -20,6 +20,10 @@ _CITATION = re.compile(
     rf"\b(?P<first>{_NAME})(?:\s+et\s+al\.?|\s+(?:&|and)\s+(?P<second>{_NAME}))?"
     r"(?:\s*\(\s*|,\s*|(?<=al\.)\s+)(?P<year>(?:19|20)\d{2})[a-z]?\b\)?", re.I
 )
+# A reference list turns the name around: "Go, E., & Sundar, S. S. (2019)."
+_AUTHOR = re.compile(rf"({_NAME}),\s?(?:[^\W\d_]\.[\s\-]?)+")
+_ENTRY = re.compile(rf"^[^\w\n]{{0,8}}(?:\d{{1,3}}[^\w\n]{{1,4}})?(?=(?:{_NAME} ){{0,3}}{_NAME},\s?[^\W\d_]\.)", re.M)
+_YEAR = re.compile(r"\(((?:19|20)\d{2})")
 _SINCE = re.compile(r"\bsince\s+((?:19|20)\d{2})\b", re.I)
 _METRIC = re.compile(
     r"(?P<label>\bacceptance rate\b|\bimpact factor\b|录用率|接受率|影响因子)"
@@ -44,7 +48,7 @@ _MAX_KEYS = 4096
 
 
 def _identifier(raw: str) -> str:
-    value = raw.rstrip(".,;:!?]*。，")
+    value = raw.rstrip(".,;:!?]*`。，")
     unmatched = value.count(")") - value.count("(")
     if unmatched > 0 and value.endswith(")"):
         value = value[:max(len(value) - unmatched, len(value.rstrip(")")))]
@@ -70,7 +74,7 @@ def _details(text: str):
             raw = match.group()
             key = _identifier(raw)
             if key:
-                yield key, raw.rstrip(".,;:")
+                yield key, raw.rstrip(".,;:`")
         # A URL can itself contain a fabricated claim in the query string.
         sentence = _LINK.sub("", sentence)
         for match in _CITATION.finditer(sentence):
@@ -86,6 +90,18 @@ def _details(text: str):
         for match in _DAYS.finditer(sentence):
             n = match[1].lower()
             yield ("first decision", int(n) if n.isdigit() else _NUMBERS.index(n)), match.group()
+
+
+def _listed(text: str):
+    """The author-year keys of the entries of a printed reference list."""
+    for entry in _ENTRY.finditer(text):
+        head = text[entry.end() : entry.end() + 400]
+        year = _YEAR.search(head)
+        names = _AUTHOR.findall(head[: year.start()]) if year else []
+        # Anything but names in between is a sentence, not an entry.
+        if names and not re.search(r"\w\w[\w ]*,|\w{3}", _AUTHOR.sub("", head[: year.start()]).replace("et al", "")):
+            for second in ("", *names[1:2]):
+                yield names[0].casefold(), second.casefold(), year[1]
 
 
 def _rows(items: Any):
@@ -120,6 +136,7 @@ class ResearchEvidence:
 
     def _add_text(self, text: Any) -> None:
         if isinstance(text, str):
+            self.keys.update(_listed(text[:120_000]))
             for key, _ in _details(text[:120_000]):
                 self.keys.add(key)
                 if len(self.keys) >= _MAX_KEYS:
@@ -164,6 +181,15 @@ class ResearchEvidence:
                             result.get("retraction") in ("retracted", "partly_retracted"))
                 self._add_text(result.get("reference"))
                 self._add_text(result.get("bibtex"))
+        elif name in {"check_references", "export_references"}:
+            # They show that the user's file names these works, not that a printed DOI is right.
+            printed = ResearchEvidence()
+            for row in _rows(result.get("problems")):
+                printed._add_text(row.get("entry"))
+                self._add_text(row.get("record"))
+            for line in [*(result.get("cited_not_listed") or []), *(result.get("listed_not_cited") or [])]:
+                printed._add_text(line)
+            self.keys.update(key for key in printed.keys if isinstance(key, tuple))
         elif name == "web_search":
             # A result can substantiate a link. Its snippet cannot establish a policy.
             for row in _rows(result.get("results")):
