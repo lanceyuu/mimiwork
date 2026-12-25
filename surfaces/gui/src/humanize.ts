@@ -58,7 +58,7 @@ function officeAction(name: string, a: any): HumanLine | undefined {
 
 // send_message targets are "platform:chat" or "platform:chat:thread" — show the platform
 // by name and the last human-ish segment of the chat id.
-function messageTarget(target: string): { platform: string; tail: string } {
+export function messageTarget(target: string): { platform: string; tail: string } {
   const [platform, ...rest] = String(target).split(":");
   const chat = rest[0] || "";
   const tail = chat.includes("/") ? chat.split("/").pop() || chat : chat;

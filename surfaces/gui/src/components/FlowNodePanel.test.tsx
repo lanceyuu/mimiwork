@@ -48,8 +48,8 @@ describe("FlowNodePanel", () => {
     fireEvent.click(screen.getByTestId("flow-note-submit"));
     await waitFor(() => expect(p.onRevise).toHaveBeenCalled());
     const [title, comment] = p.onRevise.mock.calls[0];
-    expect(title).toBe("Search the web");
-    expect(comment).toContain('Rename the step "Search the web" to "Scan yesterday\'s AI news"');
+    expect(title).toBe("Search the web for AI news");
+    expect(comment).toContain('Rename the step "Search the web for AI news" to "Scan yesterday\'s AI news"');
   });
 
   it("removes a step only after a second click", async () => {
@@ -58,7 +58,7 @@ describe("FlowNodePanel", () => {
     expect(p.onRevise).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("flow-remove-confirm"));
     await waitFor(() => expect(p.onRevise).toHaveBeenCalled());
-    expect(p.onRevise.mock.calls[0][1]).toContain('Remove the step "Write a 5-bullet"');
+    expect(p.onRevise.mock.calls[0][1]).toContain('Remove the step "Write a 5-bullet briefing"');
   });
 
   it("changes the schedule in place, without the model", async () => {

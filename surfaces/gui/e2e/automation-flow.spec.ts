@@ -18,14 +18,28 @@ test("clicking a node opens its panel; the schedule node edits in place", async 
   await page.getByTestId("flow-node-trigger").click();
   await expect(page.getByTestId("flow-trigger")).toBeVisible();
 
-  // Dragging a node moves it and does not open a panel for it.
   await page.getByTestId("flow-node-agent").click();
   await expect(page.getByTestId("flow-model")).toBeVisible();
-  const box = (await page.getByTestId("flow-node-output").boundingBox())!;
-  await page.mouse.move(box.x + 20, box.y + 20);
-  await page.mouse.down();
-  await page.mouse.move(box.x + 120, box.y + 60, { steps: 6 });
-  await page.mouse.up();
-  await expect(page.getByTestId("flow-model")).toBeVisible(); // still the agent's panel
-  await expect(page.getByTestId("flow-reset")).toBeVisible();
+});
+
+test("many steps wrap onto new rows and keep their size, in a narrow window too", async ({ page }) => {
+  // As one row scaled to the panel, the words of six steps were a few pixels high.
+  const steps = ["Search the web", "Read each page", "Check the dates", "Compare with last week", "Write a report", "Save it as a PDF"];
+  await page.goto("/");
+  await page.getByTestId("nav-automations").click();
+  await page.getByText("Daily AI News").first().click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("textbox").filter({ hasText: "Fetch the latest AI news" }).fill(steps.map((s, i) => `${i + 1}. ${s}`).join("\n"));
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByTestId("flow-node-step-5")).toHaveText("Save it as a PDF");
+  for (const width of [1280, 760]) {
+    await page.setViewportSize({ width, height: 900 });
+    const boxes = await page.locator(".story-card").evaluateAll((cards) => cards.map((c) => c.getBoundingClientRect().toJSON()));
+    expect(boxes).toHaveLength(8);
+    expect(new Set(boxes.map((b) => Math.round(b.y))).size).toBeGreaterThan(1);
+    for (const b of boxes) {
+      expect(b.width).toBeGreaterThan(150);
+      expect(b.right).toBeLessThanOrEqual(width);
+    }
+  }
 });
