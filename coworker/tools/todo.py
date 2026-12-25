@@ -23,7 +23,11 @@ _TODO_SCHEMA = {
     "type": "function",
     "function": {
         "name": "todo_write",
-        "description": "Replace the task list. Provide the full list of todos each call.",
+        "description": (
+            "Replace the task list. Provide the full list of todos each call. Send an update in "
+            "the same message as the tool calls of the next step, and leave the last item in "
+            "progress when you answer: the app ticks it off."
+        ),
         "parameters": {
             "type": "object",
             "properties": {

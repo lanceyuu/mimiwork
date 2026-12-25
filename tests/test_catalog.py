@@ -21,7 +21,6 @@ CODE_TOOLS = {
     "list_files",
     "list_directory",
     "write_file",
-    "apply_unified_diff",
     "apply_patch",
     "replace_in_file",
     "read_file",  # numbered/windowed (single-root)
@@ -46,7 +45,6 @@ COWORK_TOOLS = {
     "delete_file",
     "read_file_lines",
     "write_file",
-    "apply_unified_diff",
     "apply_patch",
     "replace_in_file",
     "grep",
@@ -154,3 +152,12 @@ def test_risk_summary():
 def test_unknown_capability_raises():
     with pytest.raises(KeyError):
         capability("does_not_exist")
+
+
+@pytest.mark.parametrize("capability_name", ["code_files", "files"])
+def test_the_edit_tool_that_never_worked_is_not_offered(tmp_path, capability_name):
+    """A unified diff needs exact line numbers and counts, which models do not get right:
+    18 of 18 real calls failed (2026-12-24). apply_patch finds the place by its text."""
+    names = _names(expand([capability_name], _full_context(tmp_path)))
+    assert "apply_unified_diff" not in names
+    assert {"apply_patch", "replace_in_file", "write_file"} <= names

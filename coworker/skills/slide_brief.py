@@ -3,11 +3,29 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+from pathlib import Path
 
+from ..attachments import content_to_text
 from ..providers import ToolCall
 
 
-def pending_slide_brief(messages):
+def _names_a_deck_in(folders, text):
+    """Whether the text names a PowerPoint file that is in one of the folders. Names hold
+    spaces and Chinese text has none, so every ending of what stands before ".pptx" is tried.
+    Nothing outside the folders is looked at: on Windows that alone can contact a server."""
+    for piece in re.split(r"\.pptx", text, maxsplit=20, flags=re.IGNORECASE)[:-1]:
+        before = piece[-150:]
+        for start in range(len(before)):
+            for folder in folders:
+                path = Path(os.path.normpath(folder / f"{before[start:]}.pptx"))
+                if path.is_relative_to(folder) and os.path.isfile(path):
+                    return True
+    return False
+
+
+def pending_slide_brief(messages, roots=list):
     # Only the batch that just finished can start an intake. The normal ask_user
     # transcript both persists the answer across restarts and consumes this trigger.
     if not messages or messages[-1].get("role") != "tool":
@@ -43,6 +61,10 @@ def pending_slide_brief(messages):
             for m in history
             for tc in m.get("tool_calls", [])
         ):
+            return None
+        # A deck they already have is there to be changed, not planned.
+        said = "\n".join(content_to_text(m.get("content")) for m in history if m.get("role") == "user")
+        if _names_a_deck_in([root for root, _writable in roots()], said):
             return None
         quote = str(args.get("slide_brief") or "").strip().casefold()
         sources = {

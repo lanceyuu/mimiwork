@@ -103,3 +103,15 @@ def test_walk_cap_notes_truncation(tmp_path, monkeypatch):
         _touch(tmp_path / f"f{i}.md")
     out = build_workspace_map(tmp_path)
     assert "walk capped" in out
+
+
+def test_the_map_saves_the_first_look_at_the_folder(tmp_path):
+    """All 14 measured tasks began by listing the folder again: the map said to verify it
+    first, with a tool name that does not exist (2026-12-24)."""
+    from coworker.agents.cowork import COWORK_INSTRUCTIONS
+
+    _touch(tmp_path / "report.docx")
+    out = build_workspace_map(tmp_path)
+    assert "read what you need directly" in out
+    assert "`list_directory`" in out and "list_dir " not in out
+    assert "start with `list_directory`" not in COWORK_INSTRUCTIONS

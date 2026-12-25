@@ -627,7 +627,7 @@ export function Transcript({ items, onApprove, runTask, unattended, running, sin
       else if ("turn" in b || ("item" in b && b.item.kind !== "assistant")) break;
     }
     const end = tsAt(bi + 1);
-    return start && end && end > start ? Math.round(end - start) : undefined;
+    return start && end && end > start ? Math.round(end - start) || undefined : undefined;
   };
   return (
     <div className="transcript">

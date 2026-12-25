@@ -105,6 +105,16 @@ describe("TurnGroup (Transcript §33)", () => {
     expect(screen.getByTestId("turn-head").textContent).toBe("Worked for 1m 24s");
   });
 
+  it("a turn that took no time counts its steps, without a stray 0 behind them", () => {
+    const items: Item[] = [
+      { kind: "user", text: "go", ts: 1000 },
+      { kind: "tool", id: "t1", name: "read_file", args: { path: "a.md" }, status: "ok" },
+      { kind: "assistant", text: "Done.", ts: 1000.2 },
+    ];
+    render(<Transcript items={items} onApprove={vi.fn()} />);
+    expect(screen.getByTestId("turn-head").parentElement?.textContent).toBe("1 step");
+  });
+
   it("a step that has not ended is not told as if it had, least of all while it waits for a yes", () => {
     const step = (status: string, resolved?: "once"): Item[] => [
       { kind: "user", text: "How many files?" },

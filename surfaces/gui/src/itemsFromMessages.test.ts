@@ -161,6 +161,16 @@ describe("itemsFromMessages engine prompts", () => {
     });
   });
 
+  it("does not show that Mimi was asked to do the step it had announced", () => {
+    const items = itemsFromMessages([
+      { role: "user", content: "write the summary" },
+      { role: "assistant", content: "Creating the summary…" },
+      { role: "user", content: "You announced a step but made no tool call", steering: "announced" },
+      { role: "assistant", content: "Saved." },
+    ] as any);
+    expect(items.map((i: any) => i.text)).toEqual(["write the summary", "Creating the summary…", "Saved."]);
+  });
+
   it("never shows the loop guard or fact check as something the user typed", () => {
     const items = itemsFromMessages([
       { role: "user", content: "which journals take registered reports?" },

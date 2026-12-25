@@ -109,3 +109,16 @@ test("long user pastes clamp with a more…/less… toggle", async ({ page }) =>
   await expect(page.getByText("short follow-up", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "more…" })).toHaveCount(1); // still only the paste's
 });
+
+// Mimi answers with the last step still in progress: a message only to tick it would keep the
+// person waiting. So the app ticks it, once the turn has really finished.
+for (const [say, last] of [["keep a task list", "done"], ["keep a task list then stop", "in_progress"], ["keep a task list with two steps left", "in_progress"]]) {
+  test(`after "${say}" the step Mimi was on shows as ${last}`, async ({ page }) => {
+    await page.goto("/");
+    await page.getByPlaceholder(/Ask Mimi/).fill(say);
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+    await expect(page.locator(".rail-todo", { hasText: "Read the notes" })).toHaveClass("rail-todo done");
+    await expect(page.locator(".rail-todo", { hasText: "Write the summary" })).toHaveClass(`rail-todo ${last}`);
+  });
+}

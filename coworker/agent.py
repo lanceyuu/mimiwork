@@ -149,9 +149,11 @@ Settings ▸ Memory. Never imply you saved, noted, or will remember anything new
 # for every persona); models that ignore it degrade gracefully to a turn with no narration.
 _NARRATION_GUIDANCE = """\
 Narration: before each batch of tool calls, write ONE short plain sentence saying what \
-you're doing and why (e.g. "Checking what merged since yesterday's digest."). It is shown \
-to the user as live progress. Don't narrate trivial single-call follow-ups, don't repeat \
-the previous line, and never let narration replace your final answer."""
+you're doing and why, ending in "…" (e.g. "Checking what merged since yesterday's digest…"). \
+It is shown to the user as live progress. The tool calls go in the same message: a message \
+without a tool call ends your turn, so a step you only announce never happens. Don't narrate \
+trivial single-call follow-ups, don't repeat the previous line, and never let narration \
+replace your final answer."""
 
 # Owner feedback 2026-10-18: open-ended "what would you prefer?" questions in chat made
 # users compose an answer from scratch, and final replies read as cluttered — emoji,

@@ -32,3 +32,16 @@ def test_legacy_items_key_still_executes():
     result, todo = _write(items=[{"content": "b", "status": "done"}])
     assert todo.items == [{"content": "b", "status": "done"}]
     assert result["count"] == 1
+
+
+def test_the_plan_stays_and_ticking_off_the_last_step_costs_no_message():
+    """Of 85 model requests in ten measured office tasks (2026-12-24), 31 only updated the list.
+    The plan itself stays: without one, Mimi left out the step that writes the file in 3 of 5
+    runs of the same task, and said twice that the file was there."""
+    from coworker.agents.code import CODE_INSTRUCTIONS
+    from coworker.agents.cowork import COWORK_INSTRUCTIONS
+
+    assert "Begin a task that needs tools with a short plan" in COWORK_INSTRUCTIONS
+    for words in (CODE_INSTRUCTIONS, COWORK_INSTRUCTIONS, _TODO_SCHEMA["function"]["description"]):
+        words = " ".join(words.split())
+        assert "in progress when you answer: the app ticks it off" in words  # see App.tsx

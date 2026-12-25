@@ -920,6 +920,20 @@ export async function mockApi(page: import("@playwright/test").Page) {
           send("turn_done");
           return;
         }
+        // A turn that leaves the last step of its list in progress, the way Mimi is told to:
+        // it either answers, or is stopped before it could.
+        if (/keep a task list/i.test(msg.text)) {
+          const more = /two steps left/i.test(msg.text) ? [{ content: "Send it round", status: "pending" }] : [];
+          send("tool_proposed", { name: "todo_write", arguments: { todos: [
+            { content: "Read the notes", status: "done" }, { content: "Write the summary", status: "in_progress" }, ...more,
+          ] } });
+          send("tool_finished", { name: "todo_write", status: "ok" });
+          const stopped = /then stop/i.test(msg.text);
+          if (stopped) send("interrupted", { iterations: 1 });
+          else send("assistant_message", { text: "The summary is written." });
+          send("turn_done", { completed: !stopped });
+          return;
+        }
         // A multi-step turn the way a real one streams: narration, runs of tool calls, a
         // step that takes a while, then the answer — the turn view's "which stage is it
         // at" shape (owner ask 2026-09-05). ~2 s end to end so specs can look mid-turn.

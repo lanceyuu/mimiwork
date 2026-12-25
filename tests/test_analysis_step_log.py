@@ -83,6 +83,8 @@ def test_run_python_names_the_step_log_in_its_result(tmp_path, monkeypatch):
     run, _ = _tools(tmp_path, monkeypatch, {"ok": True, "stdout": "1"})
     result = run(code="print(1)")
     assert result["files"] == ["analysis_steps.py"]
+    # Nobody was told about this file: without the note no answer named it (2026-12-25).
+    assert "analysis_steps.py" in result["note"] and "closing answer" in result["note"]
     assert "print(1)" in (tmp_path / "analysis_steps.py").read_text(encoding="utf-8")
 
 
@@ -96,7 +98,8 @@ def test_a_failed_run_is_logged_as_failed(tmp_path, monkeypatch):
 def test_a_lost_kernel_writes_a_restart_note_after_the_step(tmp_path, monkeypatch):
     reply = {"ok": False, "error": {"message": "died", "kind": "crash", "state_lost": True}}
     run, _ = _tools(tmp_path, monkeypatch, reply)
-    run(code="huge()")
+    result = run(code="huge()")
+    assert result["note"].startswith("the kernel restarted")
     text = (tmp_path / "analysis_steps.py").read_text(encoding="utf-8")
     assert text.index("# huge()") < text.index("restarted")
 
