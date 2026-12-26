@@ -104,14 +104,14 @@ export function PersonasTab({ onOpenPersona }: { onOpenPersona?: (id: string) =>
       <div className={CARD + " divide-y divide-line mb-6"}>
         {personas.map((p) => (
           <div key={p.id} className="px-4 py-3">
-            <div className="flex items-center gap-4">
-            <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="min-w-0 grow basis-full lg:basis-48">
               <div className="text-[13.5px] font-medium flex items-center gap-1.5">
                 <span className="truncate">{p.name}</span>
                 {p.default && <span className="text-accent" title="Default for new sessions"><Icon name="star" size={12} className="inline-block" /></span>}
-                {p.builtin && <span className="text-[11px] text-faint font-normal">· built-in</span>}
+                {p.builtin && <span className="text-[11px] text-faint font-normal shrink-0">Built-in</span>}
               </div>
-              <div className="text-[12px] text-muted truncate">{p.tagline}</div>
+              <div className="text-[12px] text-muted break-words">{p.tagline}</div>
             </div>
             <label className={CHECK}>
               <input
@@ -141,7 +141,7 @@ export function PersonasTab({ onOpenPersona }: { onOpenPersona?: (id: string) =>
             </button>
             {onOpenPersona && (
               <button
-                className="text-faint hover:text-ink shrink-0 p-1"
+                className="text-faint hover:text-ink shrink-0 p-2"
                 title={`Configure ${p.name}`}
                 aria-label={`Configure ${p.name}`}
                 data-testid={`persona-configure-${p.id}`}
@@ -166,7 +166,7 @@ export function PersonasTab({ onOpenPersona }: { onOpenPersona?: (id: string) =>
                 </span>
               ) : (
                 <button
-                  className="text-faint hover:text-danger shrink-0 p-1"
+                  className="text-faint hover:text-danger shrink-0 p-2"
                   title="Delete this persona"
                   aria-label={`Delete ${p.name}`}
                   data-testid={`persona-delete-${p.id}`}
@@ -211,13 +211,13 @@ export function PersonasTab({ onOpenPersona }: { onOpenPersona?: (id: string) =>
         snapshot), so the persona stays stable even if the source changes. No code runs — a persona only
         composes vetted tools.
       </p>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-stretch gap-2">
         <select className={SELECT} value={mode} onChange={(e) => setMode(e.target.value as "git" | "dir")}>
           <option value="git">GitHub URL</option>
           <option value="dir">Local directory</option>
         </select>
         <input
-          className={INPUT}
+          className={INPUT + " basis-40"}
           placeholder={mode === "git" ? "https://github.com/acme/ops-persona" : "/path/to/personas"}
           value={src}
           onChange={(e) => setSrc(e.target.value)}

@@ -118,7 +118,7 @@ export function MemoryGraph({
 
     const parent = canvas.parentElement!;
     const dpr = window.devicePixelRatio || 1;
-    const W = parent.clientWidth;
+    let W = parent.clientWidth;
     const H = HEIGHT;
     canvas.width = W * dpr;
     canvas.height = H * dpr;
@@ -238,7 +238,7 @@ export function MemoryGraph({
     // which cools in about two seconds.
     for (let i = 0; i < 400 && alpha > 0.003; i++) relax();
 
-    // Fit the settled map to the canvas once, with a margin, capped so a three-dot
+    // Fit the settled map to the canvas with a margin, capped so a three-dot
     // graph is not blown up to poster size.
     const fit = () => {
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -257,6 +257,20 @@ export function MemoryGraph({
     // Fitting is for the drawn canvas; without a context (jsdom) the layout keeps its
     // raw coordinates, which is what the pointer tests address.
     if (ctx) fit();
+
+    // Reuse the settled positions when the window or sidebar changes width. A CSS
+    // stretch alone leaves pointer hit testing in the old canvas coordinates.
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      const width = parent.clientWidth;
+      if (!width || width === W) return;
+      const shift = (width - W) / 2;
+      for (const n of nodes) n.x += shift;
+      W = width;
+      canvas.width = width * dpr;
+      canvas.style.width = `${width}px`;
+      if (ctx) fit();
+    });
+    resize?.observe(parent);
 
     // The float: a slow, tiny sway drawn on top of the settled layout — Obsidian's
     // graph is never quite still (owner ask 2026-09-17: "move a bit, like before") —
@@ -437,6 +451,7 @@ export function MemoryGraph({
     canvas.addEventListener("pointerleave", onLeave);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => {
+      resize?.disconnect();
       cancelAnimationFrame(raf);
       canvas.removeEventListener("contextmenu", onContext);
       canvas.removeEventListener("pointerdown", onDown);

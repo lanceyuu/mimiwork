@@ -216,7 +216,7 @@ function QuestionBlock({ spec, onAnswer }: { spec: QSpec; onAnswer: (a: string) 
         </div>
       )}
       {(spec.allowText || options.length === 0) && (
-        <div className="flex items-center gap-2 mt-2.5">
+        <div className="flex gap-2 mt-2.5">
           <input
             className={INPUT}
             placeholder={options.length ? "Or type your own answer…" : "Your answer…"}

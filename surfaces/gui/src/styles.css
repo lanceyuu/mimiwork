@@ -139,11 +139,13 @@ body {
 }
 
 .app {
+  /* Contain the offscreen sidebar so it cannot widen an RTL document. */
+  position: relative;
   display: grid;
   grid-template-columns: var(--nav-w) 1fr;
   grid-template-rows: minmax(0, 1fr); /* row fills viewport AND allows children to shrink */
   height: 100vh;
-  overflow: hidden;
+  overflow: clip;
 }
 
 /* ---------- sidebar ---------- */
@@ -170,9 +172,8 @@ body {
   z-index: 60;
   transform: translateX(-100%);
   transition: transform 0.18s ease;
-  box-shadow: var(--shadow-modal);
 }
-.app.nav-collapsed.nav-peek .sidebar { transform: translateX(0); }
+.app.nav-collapsed.nav-peek .sidebar { transform: translateX(0); box-shadow: var(--shadow-modal); }
 /* Thin left-edge zone that triggers the peek while collapsed. Starts BELOW the topbar row so the
    peek can never fire while the cursor is on the collapsed cluster's [sidebar][+][search] icons
    (§22 build note; the cluster's sidebar button docks the nav on click instead). */
@@ -213,11 +214,21 @@ body {
    it — to clear the traffic lights. 82 + half the 30px button = 97, the expanded control's
    center (left 86 + 11), so collapsing/expanding never makes the glyph jump. */
 .app.nav-collapsed.tauri-overlay .main-topbar { padding-left: 82px; }
-/* Full-page sub-navs (Settings / Connectors) start at the window top; while the main nav is
-   collapsed, the fixed reveal button (and, in the overlay build, the traffic lights) float over
-   that corner — push the sub-nav header below the strip so they never overlap. */
-.app.nav-collapsed .page-subnav { padding-top: 48px; }
-.app.nav-collapsed.tauri-overlay .page-subnav { padding-top: 56px; }
+/* The Back strip clears the window controls. Keep every expanded section reachable. */
+.page-subnav { overflow-y: auto; hyphens: auto; overflow-wrap: anywhere; }
+@media (max-width: 800px) {
+  .page-subnav { width: 164px; padding-inline: 8px; }
+  .page-subnav svg { flex: none; }
+}
+@media (max-width: 600px) {
+  main:has(> .page-subnav) { flex-direction: column; }
+  .page-subnav {
+    display: flex; flex-wrap: wrap; width: auto; max-height: 32vh; padding: 6px;
+    border-inline-end: 0; border-bottom: 1px solid var(--line);
+  }
+  .page-subnav > div { display: none; }
+  .page-subnav > button { width: auto; margin: 0; padding: 7px 10px; }
+}
 
 .tabs { display: flex; gap: 4px; background: var(--paper); padding: 4px; border-radius: 10px; }
 .tab {
@@ -230,8 +241,7 @@ body {
 
 /* -- Channel subscriptions: the per-session composer chip + popover -------- */
 .sub-chip { display: inline-flex; align-items: center; gap: 4px; }
-.chan-input { font: inherit; font-size: 13px; padding: 6px 9px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--ink); }
-.chan-input { min-width: 220px; }
+.chan-input { font: inherit; font-size: 13px; padding: 6px 9px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--ink); min-width: 0; min-height: 34px; }
 .sub-chip-wrap { position: relative; display: inline-flex; }
 .wschip.sub-chip.active { border-color: var(--accent); color: var(--accent); }
 .sub-pop { position: absolute; bottom: calc(100% + 8px); right: 0; width: 300px; z-index: 40; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14); padding: 12px; }
@@ -318,7 +328,9 @@ body {
    it closes the gap without moving the composer. Scoped with :has() (already used below for the
    artifact rail) so a real transcript still starts at the top and scrolls normally. */
 .main-scroll:has(> .intro),
-.main-scroll:has(> .hero) { display: flex; flex-direction: column; justify-content: center; }
+.main-scroll:has(> .hero) { display: flex; flex-direction: column; }
+/* Auto margins center only while there is room. Negative space must scroll from the greeting. */
+.main-scroll > :is(.intro, .hero) { flex: none; margin-block: auto; }
 
 /* idle hero (Code / Chat surfaces) — same 768px column as the intro, transcript, and composer.
    The old 6vh top margin fought the centring above and left the greeting floating high. */
@@ -487,8 +499,8 @@ body {
 }
 /* compact row (routine workspace writes) */
 .approval-row { padding: 9px 12px; }
-.approval-row-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.approval-row-line .approval-btns { margin-top: 0; flex-wrap: nowrap; }
+.approval-row-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+.approval-row-line .approval-btns { margin-top: 0; margin-inline-start: auto; }
 .approval-peek { font: inherit; font-size: 11.5px; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; flex: none; }
 /* owner call (UX-018): no solid fills — the primary action is a blue border */
 .approval .btn.approval-primary { border-color: var(--accent); color: var(--accent); font-weight: 600; }
@@ -1137,15 +1149,11 @@ button.btn.sm { padding: 5px 13px; font-size: 12.5px; }
 .conn-field-label em { color: var(--faint); font-style: normal; }
 .conn-field input { font: inherit; font-size: 13px; padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--paper); color: var(--ink); outline: none; }
 .conn-field input:focus { border-color: var(--accent); }
-/* Match the <select> (provider picker) to the text inputs: same box + a custom chevron so it
-   isn't the browser-default control. */
+/* Match the provider picker to the adjacent text inputs. */
 .conn-field select {
   font: inherit; font-size: 13px; padding: 8px 32px 8px 11px;
   border: 1px solid var(--line-strong); border-radius: 8px;
   background-color: var(--paper); color: var(--ink); outline: none; cursor: pointer;
-  appearance: none; -webkit-appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
-  background-repeat: no-repeat; background-position: right 11px center; background-size: 12px;
 }
 .conn-field select:focus { border-color: var(--accent); }
 .conn-field-help { font-size: 11.5px; color: var(--faint); }
@@ -1469,6 +1477,14 @@ button.btn.ghost:hover { color: var(--ink); }
 .tmpl-time, .tmpl-select { padding: 6px 9px; }
 /* WebKit otherwise gives the time field and the menus in the same form different heights. */
 .tmpl-time, .tmpl-sched .tmpl-select, .flow-fields .tmpl-select { height: 36px; min-width: 0; }
+/* Native WebKit menus can collapse to 20px even with the same padding as a text field. */
+select:not([multiple], [size], .schedule-select select) {
+  min-height: 34px; min-width: 0; max-width: 100%; padding-inline-end: 32px;
+  appearance: none; -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 11px center; background-size: 12px;
+}
+select:dir(rtl):not([multiple], [size]) { background-position: left 11px center; }
 .schedule-select { position: relative; display: flex; }
 .schedule-select select { appearance: none; width: 100%; padding-inline-end: 32px; }
 .schedule-select svg { position: absolute; inset-inline-end: 10px; align-self: center; pointer-events: none; }
@@ -1630,6 +1646,14 @@ html[data-theme="dark"] :not(.connector-badge) > .connector-icon[data-dark-mark]
   animation: hiw-prog-fill var(--hiw-dur, 8s) linear forwards; }
 @keyframes hiw-prog-fill { to { width: 100%; } }
 
+.hiw-guide { container-type: inline-size; }
+@container (max-width: 610px) {
+  .hiw-guide .hiw-scene { flex-direction: column; }
+  .hiw-guide .hiw-win { flex: none; }
+}
+@container (max-width: 360px) {
+  .hiw-slrail, .hiw-owrail { display: none; }
+}
 .hiw-scene { position: relative; display: flex; gap: 16px; }
 .hiw-win { border: 1px solid var(--line-strong); border-radius: 10px; overflow: hidden;
   display: flex; flex-direction: column; height: 252px; box-shadow: var(--shadow-pop); }
@@ -1950,13 +1974,17 @@ html[data-theme="dark"] .story-art { color: color-mix(in srgb, var(--hue) 78%, #
 .flow-note-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-block: -4px; margin-inline-end: -6px; }
 .flow-note-head h3 { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
 .flow-note-head h3 svg { flex: none; color: var(--teal-ink); }
+.flow-note-head > span { font-size: 13px; font-weight: 600; }
+.flow-note-head > .link { flex: none; margin-inline-end: 6px; }
+.flow-note-actions .btn { display: inline-flex; align-items: center; gap: 5px; }
 .flow-note-head .dim { font-weight: 400; }
 .flow-note-text { width: 100%; min-width: 0; overflow-x: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
 .flow-note-text::placeholder { color: var(--muted); }
 .flow-note-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .flow-fields { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
 .flow-fields .tmpl-field { min-width: 0; max-width: 100%; font-size: 12px; gap: 6px; }
-.flow-schedule-fields { display: flex; flex: 1 1 340px; max-width: 440px; min-width: 0; align-items: end; gap: 12px; flex-wrap: wrap; }
+/* Keep the screen reader preview anchored here when the panel scrolls below the fold. */
+.flow-schedule-fields { position: relative; display: flex; flex: 1 1 340px; max-width: 440px; min-width: 0; align-items: end; gap: 12px; flex-wrap: wrap; }
 .flow-schedule-fields .schedule-repeat { flex: 2 1 176px; }
 .flow-schedule-fields .schedule-time { flex: 1 1 144px; }
 .flow-schedule-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-inline-start: auto; }
@@ -2521,11 +2549,11 @@ ul.help-tip-list { list-style: disc; }
    that says where a link goes would stick to it, out of sight in a long email. */
 .mail-message { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; overflow: clip; }
 .mail-message-head {
-  width: 100%; display: flex; justify-content: space-between; gap: 10px; padding: 10px 14px;
+  width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; padding: 10px 14px;
   background: none; border: 0; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; text-align: left;
 }
 .mail-message-head:disabled { cursor: default; }
-.mail-message-from { font-weight: 600; }
+.mail-message-from { font-weight: 600; overflow-wrap: anywhere; }
 .mail-message-date { color: var(--faint); font-size: 12px; flex: none; }
 .mail-message-to { padding: 0 14px 8px; font-size: 12px; color: var(--faint); }
 .mail-message-to .mail-inline-link { margin-inline-start: 10px; }
@@ -2620,7 +2648,10 @@ ul.help-tip-list { list-style: disc; }
 .mail-selected-account { color: var(--accent); font-size: 12px; margin-bottom: 8px; overflow-wrap: anywhere; }
 .mail-offer { margin: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--accent-soft); font-size: 12.5px; color: var(--ink); }
 .mail-offer p { margin: 0; color: var(--muted); }
-.mail-offer-actions { display: flex; align-items: center; gap: 8px; }
+.mail-offer-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.mail-offer-actions > button { flex: 1 0 auto; max-width: 100%; }
+.mail-offer-actions > button.sm { padding-inline: 8px; }
+.mail-composer-actions > button { min-height: 36px; }
 .mail-settings { max-width: 1160px; margin: 0 auto 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font-size: 12.5px; color: var(--muted); }
 .mail-settings-head { display: flex; justify-content: space-between; align-items: center; color: var(--ink); font-size: 13px; }
 .mail-settings-switch { display: flex; align-items: center; gap: 8px; color: var(--ink); }

@@ -45,7 +45,7 @@ export interface ReadResult {
 const INPUT =
   "px-3 py-1.5 rounded-lg border border-line bg-paper text-[13px] text-ink outline-none focus:border-accent";
 const BTN =
-  "text-[12.5px] px-3 py-1.5 rounded-lg border border-line bg-paper text-ink hover:bg-panel shrink-0";
+  "inline-flex items-center justify-center gap-1.5 min-h-[34px] text-[12.5px] px-3 py-1.5 rounded-lg border border-line bg-paper text-ink hover:bg-panel shrink-0";
 
 
 function jsonPost(body: unknown): RequestInit {
@@ -288,7 +288,7 @@ export function WorkspaceView(props: {
   return (
     <main className="flex-1 min-w-0 flex bg-paper" data-testid="workspace-view">
       {/* Left: the tree */}
-      <div className="w-[340px] shrink-0 border-r border-line overflow-y-auto hairline-scroll">
+      <div className="w-[min(340px,36%)] shrink-0 border-r border-line overflow-y-auto hairline-scroll">
         <div className="px-4 pt-5 pb-3">
           <PanelHead
             title="Files"
@@ -304,7 +304,7 @@ export function WorkspaceView(props: {
             onChange={(e) => setFilter(e.target.value)}
             data-testid="workspace-filter"
           />
-          <button className={BTN} onClick={() => loadTree(tree?.path ?? ".")} disabled={busy}>
+          <button className={BTN} aria-label="Refresh files" onClick={() => loadTree(tree?.path ?? ".")} disabled={busy}>
             <Icon name="refresh" size={13} />
           </button>
         </div>
@@ -381,7 +381,7 @@ export function WorkspaceView(props: {
       </div>
 
       {/* Right: the viewer / editor */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col overflow-y-auto">
         {file ? (
           <>
             <div className="px-5 py-3 border-b border-line flex items-center gap-3 flex-wrap">
@@ -398,12 +398,12 @@ export function WorkspaceView(props: {
                   unsaved
                 </span>
               )}
-              <div className="ml-auto flex items-center gap-2">
-                {props.sessionId && file.data.full_path && (
-                  <button className={BTN} onClick={() => void revealFile(file.data.full_path!, "reveal")}>
-                    Show in folder
-                  </button>
-                )}
+              {props.sessionId && file.data.full_path && (
+                <button className={BTN + " ms-auto"} onClick={() => void revealFile(file.data.full_path!, "reveal")}>
+                  Show in folder
+                </button>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
                 {file.data.binary ? (
                   props.sessionId && (
                     <button className={BTN} onClick={() => void revealFile(file.data.full_path!, "open")}>
@@ -469,7 +469,7 @@ export function WorkspaceView(props: {
             {/* Proofread result card */}
             {proof && (
               <div className="mx-5 my-3 rounded-xl2 border border-line bg-panel p-4" data-testid="workspace-proofread">
-                <div className="flex items-center gap-2 mb-2">
+                <div className="flex flex-wrap items-center gap-2 mb-2">
                   <span className="text-[12.5px] font-semibold text-ink">
                     Proofread {proof.revised ? "— revision ready" : "— no revision returned"}
                   </span>
@@ -524,10 +524,10 @@ export function WorkspaceView(props: {
               </div>
             )}
 
-            <div className="flex-1 overflow-auto hairline-scroll">
+            <div className="flex-1 min-h-32 overflow-auto hairline-scroll">
               {editing ? (
                 <textarea
-                  className="w-full h-full min-h-[60vh] bg-transparent text-[12.5px] leading-[1.6] font-mono px-5 py-4 text-ink outline-none resize-none"
+                  className="block w-full h-full bg-transparent text-[12.5px] leading-[1.6] font-mono px-5 py-4 text-ink outline-none resize-none"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   spellCheck={false}

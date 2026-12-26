@@ -1137,7 +1137,7 @@ function TokenSavingsCard() {
         images cost more tokens and need a vision-capable model.
       </div>
 
-      <div className="mt-3 flex items-center gap-5">
+      <div className="mt-3 flex flex-wrap items-center gap-5">
         <label className="flex items-center gap-2.5">
           <span className="text-[13px] text-ink">Max pages</span>
           <input
@@ -1263,7 +1263,7 @@ function CompactionCard() {
         well before their nominal limit.
       </div>
 
-      <div className="mt-3 flex items-center gap-2.5">
+      <div className="mt-3 flex flex-wrap items-center gap-2.5">
         <span className="text-[13px] text-ink">Summarizer model</span>
         <select
           value={cfg.compaction_model}

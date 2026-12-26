@@ -27,7 +27,7 @@ import { Icon } from "./Icon";
 // via an inline configurator on the Inbox list.
 const CARD = "rounded-xl2 border border-line bg-panel";
 const SELECT = "px-2.5 py-1.5 rounded-lg border border-line bg-paper text-[13px] text-ink";
-const BTN_ACCENT_SM = "text-[12px] px-2.5 py-1 rounded-md bg-ink text-paper disabled:opacity-50";
+const BTN_ACCENT_SM = "text-[12.5px] min-h-[34px] px-3 py-1 rounded-lg bg-ink text-paper disabled:opacity-50";
 
 export function InboxConfigure() {
   const [slack, setSlack] = useState<Connector>();
@@ -42,7 +42,7 @@ export function InboxConfigure() {
 
   return (
     <div data-testid="inbox-configure">
-      <div className="grid grid-cols-2 gap-4 mb-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
         <InboxRoutingCard slack={slack} />
         <DmRouteCard />
       </div>
@@ -262,7 +262,7 @@ function SubscriptionsCard({ browserSlack }: { browserSlack: boolean }) {
       </div>
 
       {subs && subs.length > 0 ? (
-        <table className="w-full text-[13px]">
+        <table className="w-full text-[13px] max-sm:[&_td]:px-2 max-sm:[&_th]:px-2 [overflow-wrap:anywhere]">
           <thead className="text-[11px] text-faint">
             <tr className="text-left">
               <th className="font-medium px-4 py-2">Session</th>
@@ -318,7 +318,7 @@ function SubscriptionsCard({ browserSlack }: { browserSlack: boolean }) {
 
       <div className="border-t border-line px-4 py-3 flex items-center gap-2 flex-wrap">
         <select
-          className={"min-w-0 " + SELECT}
+          className={"min-w-0 basis-48 grow " + SELECT}
           value={addSession}
           onChange={(e) => setAddSession(e.target.value)}
         >

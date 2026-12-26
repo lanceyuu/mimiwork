@@ -167,6 +167,7 @@ function toFlowEdge(e: AgentEdge, selected: boolean, fromReview: boolean): Edge 
   };
 }
 
+const editorFit = { padding: 0.25, maxZoom: 1 };
 const normalFit = { padding: 0.075, maxZoom: 1.55 };
 // fitView measures nodes only. Reserve space below them for the return path at full zoom.
 const loopFit = { ...normalFit, padding: { x: 0.075, top: "14px", bottom: "72px" } } as const;
@@ -266,7 +267,7 @@ export function AgentCanvas({
     () => edges.map((e) => toFlowEdge(e, edgeId(e) === selectedEdge, reviews.split(" ").includes(e.from))),
     [edges, selectedEdge, reviews],
   );
-  const galleryFit = edges.some((e) => e.max_rounds != null) ? loopFit : normalFit;
+  const fit = readOnly ? (edges.some((e) => e.max_rounds != null) ? loopFit : normalFit) : editorFit;
 
   // Autosave. The timer reads the latest state from a ref the commit effect keeps current,
   // so a burst of edits (typing, dragging) becomes one PATCH.
@@ -275,17 +276,17 @@ export function AgentCanvas({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const instance = useRef<ReactFlowInstance<FlowNode> | null>(null);
   const diagram = useRef<HTMLDivElement>(null);
-  // A sidebar toggle or a narrow window can move the preview below its description.
+  // A sidebar toggle or a stacked inspector can leave the entire diagram outside the canvas.
   useEffect(() => {
-    if (!readOnly || !diagram.current || typeof ResizeObserver === "undefined") return;
+    if (!diagram.current || typeof ResizeObserver === "undefined") return;
     let frame = 0;
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => { void instance.current?.fitView(galleryFit); });
+      frame = requestAnimationFrame(() => { void instance.current?.fitView(fit); });
     });
     observer.observe(diagram.current);
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  }, [readOnly, galleryFit]);
+  }, [fit]);
   useEffect(() => {
     latest.current = { nodes, edges, entry };
     save.current = onSave;
@@ -479,7 +480,7 @@ export function AgentCanvas({
         onPaneClick={() => setSelectedId(null)}
         onInit={(rf) => (instance.current = rf)}
         fitView
-        fitViewOptions={readOnly ? galleryFit : { padding: 0.25, maxZoom: 1 }}
+        fitViewOptions={fit}
         // The default floor (0.5) stops a five-agent pattern shrinking into its gallery card.
         minZoom={readOnly ? 0.05 : 0.2}
         nodesDraggable={!readOnly}

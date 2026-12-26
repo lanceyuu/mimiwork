@@ -120,3 +120,12 @@ test("right-clicking empty space opens nothing", async ({ page }) => {
   await page.mouse.click(box.x + 12, box.y + 12, { button: "right" });
   await expect(page.getByTestId("memory-graph-menu")).toHaveCount(0);
 });
+
+test("the memory graph follows its panel when the window shrinks and grows", async ({ page }) => {
+  await openGraph(page);
+  const canvas = page.getByTestId("memory-graph-canvas");
+  for (const viewport of [{ width: 654, height: 427 }, { width: 1360, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await expect.poll(() => canvas.evaluate(el => el.clientWidth - el.parentElement!.clientWidth)).toBe(0);
+  }
+});

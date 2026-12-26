@@ -139,11 +139,11 @@ export function TransferGuide() {
         </div>
       </div>
 
-      <div className="rounded-xl2 border border-line bg-panel overflow-x-auto">
-        <table className="w-full text-left border-collapse min-w-[680px]">
+      <div className="rounded-xl2 border border-line bg-panel">
+        <table className="w-full [&_th]:max-lg:px-2 [&_td]:max-lg:px-2 text-left border-collapse table-fixed [overflow-wrap:anywhere]">
           <thead>
             <tr className="text-[11.5px] text-faint">
-              <th className="px-4 py-2.5 font-medium">In MimiWork</th>
+              <th className="w-[34%] px-4 py-2.5 font-medium">In MimiWork</th>
               <th className="px-4 py-2.5 font-medium">Claude Cowork</th>
               <th className="px-4 py-2.5 font-medium">Claude Code</th>
               <th className="px-4 py-2.5 font-medium">Codex</th>

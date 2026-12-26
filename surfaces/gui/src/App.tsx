@@ -1350,7 +1350,10 @@ export function App() {
     setFollowing(true);
   }, [sessionId]);
   useEffect(() => {
-    if (atBottomRef.current) scrollToBottom();
+    if (items.length === 0 && !streaming) {
+      // The welcome screen starts at its heading even when the previous chat was long.
+      scrollRef.current?.scrollTo({ top: 0 });
+    } else if (atBottomRef.current) scrollToBottom();
   }, [items, streaming]);
 
   // Track produced-file count for the topbar "Artifacts" affordance (works even when the rail is

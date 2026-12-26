@@ -36,7 +36,7 @@ function ClampedUserText({ text }: { text: string }) {
 // Lives in a ZERO-HEIGHT strip under the bubble (absolute, inside the transcript's 20px gap)
 // so revealing it on group-hover never shifts the layout. `ts` is unix seconds — canonical
 // messages carry it, pre-stamp history doesn't, so the time simply omits itself when absent.
-function BubbleMeta({ text, ts, align }: { text: string; ts?: number; align: "left" | "right" }) {
+function BubbleMeta({ text, ts, align }: { text: string; ts?: number; align: "start" | "end" }) {
   const [copied, setCopied] = useState(false);
   const when = typeof ts === "number" ? new Date(ts * 1000) : null;
   const copy = () => {
@@ -55,7 +55,7 @@ function BubbleMeta({ text, ts, align }: { text: string; ts?: number; align: "le
       <div
         className={
           "absolute top-1 flex items-center gap-1.5 text-[10.5px] leading-none text-faint whitespace-nowrap opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity " +
-          (align === "right" ? "right-0" : "left-0")
+          (align === "end" ? "end-0" : "start-0")
         }
       >
         <button
@@ -686,7 +686,7 @@ export function Transcript({ items, onApprove, runTask, unattended, running, sin
                   )}
                   <ClampedUserText text={item.text} />
                 </div>
-                <BubbleMeta text={item.text} ts={item.ts} align="right" />
+                <BubbleMeta text={item.text} ts={item.ts} align="end" />
               </div>
             );
           case "tool":
@@ -703,7 +703,7 @@ export function Transcript({ items, onApprove, runTask, unattended, running, sin
               <div className="group bubble-assistant" key={bi}>
                 {item.reasoning && <ThinkingBlock text={item.reasoning} />}
                 <Markdown text={item.text} />
-                <BubbleMeta text={item.text} ts={item.ts} align="left" />
+                <BubbleMeta text={item.text} ts={item.ts} align="start" />
               </div>
             );
           case "dirreq":

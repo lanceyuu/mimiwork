@@ -248,7 +248,7 @@ export function MailComposer({
         </details>
       )}
       <div className="mail-composer-actions">
-        <button className="btn-primary" data-testid="mail-send" disabled={!canSend} onClick={() => setReview(draft)}>
+        <button className="btn-primary sm" data-testid="mail-send" disabled={!canSend} onClick={() => setReview(draft)}>
           {busy === "sending" ? t("Sending…") : t("Review and send")}
         </button>
         {onAttach && (

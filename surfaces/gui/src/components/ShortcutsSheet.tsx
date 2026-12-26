@@ -39,7 +39,7 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center bg-black/30" onClick={onClose} data-testid="shortcuts-sheet">
       <div
-        className="w-[380px] max-w-[92vw] rounded-2xl border border-line bg-panel shadow-2xl p-5"
+        className="w-[380px] max-w-[92vw] max-h-[92vh] overflow-y-auto rounded-2xl border border-line bg-panel shadow-2xl p-5"
         role="dialog"
         aria-label={t("Keyboard shortcuts")}
         onClick={(e) => e.stopPropagation()}

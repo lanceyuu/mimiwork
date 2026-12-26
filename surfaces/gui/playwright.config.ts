@@ -23,12 +23,13 @@ export default defineConfig({
     // it can be read from outside and survives a press on a button. Chromium passing says
     // nothing about that, so the tests of Mail run in WebKit as well. Also exercise the
     // actual starter apps, agent editor, schedules, companion sprite decoding and delayed
-    // chat responses against the macOS web engine.
+    // chat responses against the macOS web engine. Layout and graph tests also catch
+    // WebKit differences in native controls and scrolling at desktop zoom levels.
     ...(process.env.CI || existsSync(webkit.executablePath())
       ? [{
           name: "webkit",
           use: { ...devices["Desktop Safari"] },
-          testMatch: /\/(mail|mail-safety|mail-comments|agents|apps|app-templates|ask-upgrades|automations-(manage|quickstart|run-settings)|session-history-race|companion-style|question-page)\.spec\.ts$/,
+          testMatch: /\/(page-layout|memory-graph|mail|mail-safety|mail-comments|agents|apps|app-templates|ask-upgrades|automations-(manage|quickstart|run-settings)|session-history-race|companion-style|question-page)\.spec\.ts$/,
         }]
       : []),
   ],

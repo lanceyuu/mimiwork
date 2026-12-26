@@ -24,7 +24,7 @@ export function MailSortingOffer({ onAnswer }: { onAnswer: (on: boolean) => void
         {t("Mimi reads each new email to sort it into Needs reply, FYI and Newsletters, and writes one line on what it is about. This spends credits, like the rest of the app. It stays off until you turn it on.")}
       </p>
       <div className="mail-offer-actions">
-        <button className="btn-primary" data-testid="mail-sorting-yes" disabled={answered} onClick={() => answer(true)}>
+        <button className="btn-primary sm" data-testid="mail-sorting-yes" disabled={answered} onClick={() => answer(true)}>
           {t("Turn on sorting")}
         </button>
         <button className="btn sm" data-testid="mail-sorting-no" disabled={answered} onClick={() => answer(false)}>

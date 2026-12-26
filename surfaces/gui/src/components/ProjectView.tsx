@@ -143,7 +143,7 @@ export function ProjectView(props: {
             onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
           />
           <button
-            className="btn sm"
+            className="btn icon-only min-h-[34px]"
             title={proj.pinned ? "Unpin" : "Pin to the top"}
             onClick={() => void patch({ pinned: !proj.pinned })}
           >
@@ -216,9 +216,9 @@ export function ProjectView(props: {
               ))}
             </div>
           )}
-          <div className="mt-2 flex items-center gap-2">
+          <div className="mt-2 flex gap-2">
             <input
-              className="flex-1 px-3 py-2 rounded-lg border border-line bg-panel text-[13px] text-ink outline-none focus:border-lineStrong"
+              className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-line bg-panel text-[13px] text-ink outline-none focus:border-lineStrong"
               value={newFact}
               data-testid="project-memory-new"
               placeholder={t("Teach Mimi something about this project")}

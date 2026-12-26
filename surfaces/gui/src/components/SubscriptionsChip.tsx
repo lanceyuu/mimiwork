@@ -139,7 +139,7 @@ export function ChannelPicker({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   return (
-    <div className="relative flex-1 min-w-0" ref={wrap}>
+    <div className="relative grow basis-48 min-w-0" ref={wrap}>
       <input
         ref={inputRef}
         className="chan-input w-full"
