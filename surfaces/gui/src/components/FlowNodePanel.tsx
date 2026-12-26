@@ -9,6 +9,7 @@
  *  cases where you want to think out loud before anything changes. */
 import { useState } from "react";
 import type { Automation } from "../api";
+import { useT } from "../i18n";
 import { flowNodes } from "./AutomationFlow";
 import { MODES, ScheduleFields, fromCron, toCron, useModelName } from "./RunSettings";
 import { ReportProblem } from "./ReportProblem";
@@ -37,11 +38,13 @@ export function FlowNodePanel({
   onRevoke: (entry: string) => Promise<void>;
   onDiscuss?: (prompt: string) => void;
 }) {
+  const t = useT();
   const modelName = useModelName();
   const f = flowNodes(task);
   const all = [f.trigger, f.agent, ...f.steps, ...f.subs, f.success, f.failure];
   const n = all.find((x) => x.id === nodeId);
   const [text, setText] = useState("");
+  const [showInstructions, setShowInstructions] = useState(false);
   const [action, setAction] = useState<"comment" | "rename" | "insert" | "remove">("comment");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -51,6 +54,7 @@ export function FlowNodePanel({
   if (!n) return null;
 
   const isStep = n.id.startsWith("step-");
+  const isSchedule = n.id === "trigger";
   const isGrant = n.id.startsWith("grant-");
   const grant = isGrant ? (task.always_allowed || [])[parseInt(n.id.slice(6), 10)] : undefined;
 
@@ -103,6 +107,7 @@ export function FlowNodePanel({
         autoFocus
         className="tmpl-input tmpl-textarea flow-note-text"
         data-testid="flow-note-text"
+        aria-label={placeholder}
         placeholder={placeholder}
         value={text}
         onChange={(e) => setText(e.target.value)}
@@ -112,11 +117,11 @@ export function FlowNodePanel({
       />
       <div className="flow-note-actions">
         <button className="btn-primary sm" data-testid="flow-note-submit" disabled={busy || (!text.trim() && action !== "remove")} onClick={submit}>
-          {busy ? "Updating…" : action === "rename" ? "Rename" : action === "insert" ? "Add the step" : "Ask Mimi to change it"}
+          {busy ? t("Updating…") : action === "rename" ? "Rename" : action === "insert" ? "Add the step" : t("Ask Mimi to change it")}
         </button>
         {onDiscuss && (
           <button className="btn sm" data-testid="flow-note-discuss" disabled={busy} onClick={discuss}>
-            Discuss with Mimi
+            {t("Discuss with Mimi")}
           </button>
         )}
         {action !== "comment" && (
@@ -131,25 +136,41 @@ export function FlowNodePanel({
   return (
     <div className="flow-note" data-testid="flow-note">
       <div className="flow-note-head">
-        <span>
-          <Icon name={n.icon} size={13} className="inline-block align-[-2px]" /> <b>{n.title}</b>
-          {n.sub ? <span className="dim"> · {n.sub}</span> : null}
-        </span>
-        <button className="link" onClick={onClose}>
-          close
+        <h3>
+          <Icon name={n.icon} size={17} />
+          <span>{isSchedule ? t("Schedule") : n.title}
+            {n.sub && <span className="dim">, {isSchedule ? t(n.sub) : n.sub}</span>}
+          </span>
+        </h3>
+        <button className="icon-btn" onClick={onClose} aria-label={t("Close")} title={t("Close")}>
+          <Icon name="x" size={18} />
         </button>
       </div>
 
-      {n.id === "trigger" && (
-        <div className="flow-fields" data-testid="flow-trigger">
-          <ScheduleFields schedule={task.schedule_raw} time={time} freq={freq} onTime={setTime} onFreq={setFreq} allowKeep={cron.freq === "keep"} />
-          <button className="btn-primary sm self-end" data-testid="flow-trigger-save" disabled={busy || freq === "keep" || !time} onClick={() => patch({ cron: toCron(time, freq) })}>
-            Save schedule
-          </button>
-          <button className="btn sm self-end" data-testid="flow-trigger-toggle" disabled={busy} onClick={() => patch({ enabled: !task.enabled })}>
-            {task.enabled ? "Pause" : "Resume"}
-          </button>
-        </div>
+      {isSchedule && (
+        <>
+          <div className="flow-fields" data-testid="flow-trigger">
+            <div className="flow-schedule-fields">
+              <ScheduleFields inPanel schedule={task.schedule_raw} time={time} freq={freq} onTime={setTime} onFreq={setFreq} allowKeep={cron.freq === "keep"} />
+            </div>
+            <div className="flow-schedule-actions">
+              <button className="btn sm" data-testid="flow-trigger-toggle" disabled={busy} onClick={() => patch({ enabled: !task.enabled })}>
+                {task.enabled ? t("Pause") : t("Resume")}
+              </button>
+              <button className="btn-primary sm" data-testid="flow-trigger-save" disabled={busy || freq === "keep" || !time} onClick={() => patch({ cron: toCron(time, freq) })}>
+                {t("Save schedule")}
+              </button>
+            </div>
+          </div>
+          <div className="flow-note-options">
+            <button type="button" className="flow-note-toggle" data-testid="flow-note-toggle"
+              aria-expanded={showInstructions} onClick={() => setShowInstructions(!showInstructions)}>
+              <Icon name="chat" size={15} />
+              {t("Edit instructions with Mimi")}
+              <Icon name="chevronDown" size={14} />
+            </button>
+          </div>
+        </>
       )}
 
       {(n.id === "agent" || n.id === "model") && (
@@ -219,7 +240,9 @@ export function FlowNodePanel({
         </div>
       )}
 
-      {action === "remove" ? (
+      {isSchedule ? (
+        showInstructions && commentBox(t("What should Mimi change in the instructions?"))
+      ) : action === "remove" ? (
         <div className="flow-note-actions">
           <span className="text-[12.5px]">Remove “{n.title}” from the instructions?</span>
           <button className="btn sm danger-btn" data-testid="flow-remove-confirm" disabled={busy} onClick={submit}>
@@ -239,7 +262,7 @@ export function FlowNodePanel({
                 ? "What should happen when a run fails? e.g. “try once more, then leave me a note”"
                 : n.id === "output"
                   ? "e.g. “save it as a PDF in the Reports folder, not markdown”"
-                  : n.id === "trigger" || n.id === "model" || n.id === "agent" || isGrant
+                  : n.id === "model" || n.id === "agent" || isGrant
                     ? "Anything else about this? Mimi folds it into the instructions."
                     : "What should be different here? e.g. “only sources from the last 24 hours”",
         )

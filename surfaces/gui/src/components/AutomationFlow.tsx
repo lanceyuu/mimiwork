@@ -195,11 +195,13 @@ export function AutomationFlow({
   running,
   onNodeClick,
   notedNodes,
+  activeNode,
 }: {
   task: Automation;
   running?: boolean;
   onNodeClick?: (id: string) => void;
   notedNodes?: Set<string>;
+  activeNode?: string | null;
 }) {
   const t = useT();
   const modelName = useModelName();
@@ -211,6 +213,7 @@ export function AutomationFlow({
   const press = (n: FlowNode) => ({
     type: "button" as const,
     title: n.title,
+    "aria-expanded": onNodeClick ? n.id === activeNode : undefined,
     onClick: () => onNodeClick?.(n.id),
     "data-changed": notedNodes?.has(n.id) || undefined,
   });
@@ -254,7 +257,7 @@ export function AutomationFlow({
         <Icon name={failure.icon} size={13} />
         <span>{failure.title}</span>
       </button>
-      {onNodeClick && <div className="story-hint">Click any part to change it.</div>}
+      {onNodeClick && !activeNode && <div className="story-hint">Click any part to change it.</div>}
     </div>
   );
 }

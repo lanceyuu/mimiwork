@@ -40,6 +40,40 @@ test("enable toggle pauses the task", async ({ page }) => {
   await expect(page.locator(".conn-meta").filter({ hasText: "Paused" })).toBeVisible();
 });
 
+test("the schedule controls line up and the optional instructions wrap in a narrow window", async ({ page }) => {
+  await openAutomations(page);
+  await page.locator(".sched-card", { hasText: "Daily AI News" }).click();
+  const trigger = page.getByTestId("flow-node-trigger");
+  await trigger.click();
+  const panel = page.getByTestId("flow-note");
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(panel.getByLabel("Repeat")).toBeFocused();
+  const instructions = panel.getByRole("textbox", { name: /What should Mimi change/ });
+  await expect(instructions).toHaveCount(0);
+  const controls = panel.getByTestId("flow-trigger").locator("input, select, button");
+  const bounds = await controls.evaluateAll((els) => els.map((el) => {
+    const { top, height } = el.getBoundingClientRect();
+    return [Math.round(top), Math.round(height)];
+  }));
+  expect(bounds).toHaveLength(4);
+  for (const rect of bounds) expect(rect).toEqual(bounds[0]);
+
+  await page.setViewportSize({ width: 420, height: 900 });
+  await panel.getByLabel("Repeat").selectOption("wednesday");
+  await panel.getByLabel("Local time").fill("08:00");
+  await panel.getByRole("button", { name: "Edit instructions with Mimi" }).click();
+  await expect(instructions).toBeFocused();
+  for (const value of ["", "a".repeat(500)]) {
+    await instructions.fill(value);
+    for (const element of [instructions, panel]) {
+      expect(await element.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+  }
+  await expect(panel.getByRole("button", { name: "Discuss with Mimi" })).toBeVisible();
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+});
+
 test("delete removes the task; deleting the last one shows the empty state", async ({ page }) => {
   await openAutomations(page);
   await page.locator(".sched-card", { hasText: "Daily AI News" }).click();

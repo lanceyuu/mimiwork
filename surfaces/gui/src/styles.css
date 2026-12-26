@@ -1467,6 +1467,11 @@ button.btn.ghost:hover { color: var(--ink); }
 .tmpl-sched { display: flex; gap: 14px; flex-wrap: wrap; }
 .tmpl-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
 .tmpl-time, .tmpl-select { padding: 6px 9px; }
+/* WebKit otherwise gives the time field and the menus in the same form different heights. */
+.tmpl-time, .tmpl-sched .tmpl-select, .flow-fields .tmpl-select { height: 36px; min-width: 0; }
+.schedule-select { position: relative; display: flex; }
+.schedule-select select { appearance: none; width: 100%; padding-inline-end: 32px; }
+.schedule-select svg { position: absolute; inset-inline-end: 10px; align-self: center; pointer-events: none; }
 .tmpl-form-actions { display: flex; align-items: center; gap: 12px; margin-top: 2px; }
 
 
@@ -1933,20 +1938,41 @@ html[data-theme="dark"] .story-art { color: color-mix(in srgb, var(--hue) 78%, #
 .story-fail { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12.5px; text-align: start; cursor: pointer; }
 .story-fail:hover { color: var(--ink); }
 .story-fail[data-failed] { color: var(--danger); }
+.story .story-card[aria-expanded="true"], .story .story-chip[aria-expanded="true"] { border-color: var(--accent); }
+.story-fail[aria-expanded="true"] { text-decoration: underline; text-underline-offset: 3px; }
 .story-hint { font-size: 11.5px; color: var(--faint); margin-top: 8px; }
 @media (prefers-reduced-motion: reduce) { .story[data-running] .story-cell::after { animation: none; } }
-/* A comment on one node of the diagram */
+/* Keep direct settings together, separate from requests to rewrite the instructions. */
 .flow-note {
-  border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 8px 0 12px;
-  background: var(--paper); display: flex; flex-direction: column; gap: 8px;
+  border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; margin-bottom: 8px;
+  background: var(--panel); display: flex; flex-direction: column; gap: 14px; overflow-wrap: anywhere;
 }
-.flow-note-head { display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
-.flow-note-text { min-height: 64px; }
-.flow-note-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.flow-note-actions .btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.flow-note-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-block: -4px; margin-inline-end: -6px; }
+.flow-note-head h3 { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
+.flow-note-head h3 svg { flex: none; color: var(--teal-ink); }
+.flow-note-head .dim { font-weight: 400; }
+.flow-note-text { width: 100%; min-width: 0; overflow-x: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-note-text::placeholder { color: var(--muted); }
+.flow-note-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .flow-fields { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
-/* button.btn-primary pins itself to flex-start; in a field row it sits on the baseline. */
-.flow-fields > .btn-primary { align-self: flex-end; }
+.flow-fields .tmpl-field { min-width: 0; max-width: 100%; font-size: 12px; gap: 6px; }
+.flow-schedule-fields { display: flex; flex: 1 1 340px; max-width: 440px; min-width: 0; align-items: end; gap: 12px; flex-wrap: wrap; }
+.flow-schedule-fields .schedule-repeat { flex: 2 1 176px; }
+.flow-schedule-fields .schedule-time { flex: 1 1 144px; }
+.flow-schedule-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-inline-start: auto; }
+.flow-schedule-actions button { min-height: 36px; }
+.flow-schedule-actions button.btn-primary, .flow-note-actions button.btn-primary {
+  background: var(--teal-ink); border-color: var(--teal-ink); color: var(--panel);
+}
+.flow-note-options { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 2px; }
+.flow-note-toggle {
+  display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12.5px;
+  min-height: 26px; text-align: start; vertical-align: middle;
+}
+.flow-note-toggle:hover, .flow-note-toggle[aria-expanded="true"] { color: var(--teal-ink); }
+.flow-note-toggle svg { flex: none; }
+.flow-note-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.flow-note button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .flow-quick { display: flex; gap: 6px; flex-wrap: wrap; }
 
 /* ================================================================

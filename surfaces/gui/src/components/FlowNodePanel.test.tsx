@@ -24,9 +24,9 @@ const TASK: Automation = {
   always_allowed: [{ entry: "e1", tool: "send_message", target: "slack:C9" }],
 };
 
-function mount(nodeId: string) {
+function mount(nodeId: string, task = TASK) {
   const props = {
-    task: TASK,
+    task,
     nodeId,
     models: ["a:b"],
     defaultModel: "a:b",
@@ -63,10 +63,41 @@ describe("FlowNodePanel", () => {
 
   it("changes the schedule in place, without the model", async () => {
     const p = mount("trigger");
+    expect(screen.queryByTestId("flow-note-text")).toBeNull();
     fireEvent.change(screen.getByDisplayValue("Every day"), { target: { value: "weekdays" } });
     fireEvent.click(screen.getByTestId("flow-trigger-save"));
     await waitFor(() => expect(p.onPatch).toHaveBeenCalledWith({ cron: "0 8 * * 1-5" }));
     expect(p.onRevise).not.toHaveBeenCalled();
+  });
+
+  it("keeps a custom schedule and its zone visible until a replacement is chosen", () => {
+    const p = mount("trigger", {
+      ...TASK,
+      schedule_raw: { kind: "once", fire_at: "2027-01-02T08:30", timezone: "Europe/Paris" },
+    });
+    expect(screen.queryByTestId("auto-time")).toBeNull();
+    expect(screen.getByTestId("schedule-preview").textContent).toBe("2027-01-02T08:30, Europe/Paris");
+    const save = screen.getByTestId("flow-trigger-save") as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Repeat"), { target: { value: "daily" } });
+    expect(screen.getByLabelText("Time, Europe/Paris")).toBeTruthy();
+    expect(save.disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText("Repeat"), { target: { value: "keep" } });
+    expect(save.disabled).toBe(true);
+    expect(p.onPatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps an instruction draft when collapsed and sends it separately from schedule changes", async () => {
+    const p = mount("trigger");
+    const toggle = screen.getByRole("button", { name: "Edit instructions with Mimi" });
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByTestId("flow-note-text"), { target: { value: "Include links" } });
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId("flow-note-text")).toBeNull();
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByTestId("flow-note-submit"));
+    await waitFor(() => expect(p.onRevise).toHaveBeenCalledWith("Every day at 08:00", "Include links"));
+    expect(p.onPatch).not.toHaveBeenCalled();
   });
 
   it("switches the finish note and revokes a grant in place", async () => {

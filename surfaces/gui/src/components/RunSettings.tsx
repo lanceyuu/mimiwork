@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { getSettings, type Blueprint } from "../api";
 import { tr, useT } from "../i18n";
 import { platformOS } from "../tauri";
+import { Icon } from "./Icon";
 
 const frequencies: Record<string, [string, string]> = {
   daily: ["Every day", "*"],
@@ -44,36 +45,49 @@ export function cronWords(cron: string): string {
   return freq === "keep" ? cron : tr("{day} at {time}").replace("{day}", tr(frequencies[freq][0])).replace("{time}", time);
 }
 
-export function ScheduleFields({ schedule, time, freq, onTime, onFreq, allowKeep = false }: {
+export function ScheduleFields({ schedule, time, freq, onTime, onFreq, allowKeep = false, inPanel = false }: {
   schedule?: Blueprint["schedule"];
   time: string;
   freq: string;
   onTime: (time: string) => void;
   onFreq: (freq: string) => void;
   allowKeep?: boolean;
+  inPanel?: boolean;
 }) {
   const t = useT();
-  const zone = schedule?.timezone && schedule.timezone !== "local" ? schedule.timezone : t("local time");
+  const zone = schedule?.timezone && schedule.timezone !== "local" ? schedule.timezone : null;
   const custom = schedule?.kind === "once" ? schedule.fire_at : schedule?.cron;
+  const timeLabel = zone ? `${t("Time")}, ${zone}` : t("Local time");
+  const preview = freq === "keep"
+    ? [!inPanel && t("Keep current schedule"), custom]
+    : [time ? cronWords(toCron(time, freq)) : t("Choose a time")];
+  const timeField = freq !== "keep" && (
+    <label className="tmpl-field schedule-time">
+      <span>{inPanel ? timeLabel : t("At")}</span>
+      {/* WebKit reverses the hour and minute fields when the page reads right to left. */}
+      <input type="time" dir="ltr" className="tmpl-input tmpl-time" value={time} onChange={(e) => onTime(e.target.value)} data-testid="auto-time" />
+    </label>
+  );
   return (
     <>
-      {freq !== "keep" && (
-        <label className="tmpl-field">
-          <span>{t("At")}</span>
-          <input type="time" className="tmpl-input tmpl-time" value={time} onChange={(e) => onTime(e.target.value)} data-testid="auto-time" />
-        </label>
-      )}
-      <label className="tmpl-field">
+      {!inPanel && timeField}
+      <label className="tmpl-field schedule-repeat">
         <span>{t("Repeat")}</span>
-        <select className="tmpl-input tmpl-select" value={freq} onChange={(e) => onFreq(e.target.value)}>
-          {allowKeep && <option value="keep">{t("Keep current schedule")}</option>}
-          {Object.entries(frequencies).map(([key, [label]]) => <option key={key} value={key}>{t(label)}</option>)}
-        </select>
+        <span className="schedule-select">
+          <select className="tmpl-input tmpl-select" value={freq} onChange={(e) => onFreq(e.target.value)} autoFocus={inPanel}>
+            {allowKeep && <option value="keep">{t("Keep current schedule")}</option>}
+            {Object.entries(frequencies).map(([key, [label]]) => <option key={key} value={key}>{t(label)}</option>)}
+          </select>
+          <Icon name="chevronDown" size={15} />
+        </span>
       </label>
-      <span className="self-end text-[12px] text-muted pb-2" aria-live="polite" data-testid="schedule-preview">
-        {freq === "keep" ? t("Keep current schedule") + (custom ? ", " + custom : "") :
-          time ? cronWords(toCron(time, freq)) : t("Choose a time")}
-        {", "}{zone}
+      {inPanel && timeField}
+      <span
+        className={inPanel && time && freq !== "keep" ? "sr-only" : "self-end text-[12px] text-muted pb-2"}
+        aria-live="polite"
+        data-testid="schedule-preview"
+      >
+        {[...preview, zone || t("local time")].filter(Boolean).join(", ")}
       </span>
     </>
   );

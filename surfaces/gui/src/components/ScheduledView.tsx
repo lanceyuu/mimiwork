@@ -803,6 +803,7 @@ function TaskDetail({
               task={task}
               running={task.last_status === "running"}
               notedNodes={noted}
+              activeNode={note}
               onNodeClick={(nid) => setNote((cur) => (cur === nid ? null : nid))}
             />
             {note && (
